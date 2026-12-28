@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "SchemaVersion": {
+      "description": "Version of the contract a record follows. A breaking change gets a new version.",
+      "type": "integer",
+      "enum": [1]
+    },
+    "TraceId": {
+      "description": "Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "Id": {
+      "description": "An opaque identifier assigned by the stage that creates the record.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "Sha256": {
+      "description": "A SHA-256 digest as 64 lowercase hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "minLength": 1
+    },
+    "SourceId": {
+      "description": "Names a log source. Safe to use as a path segment.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+    },
+    "Timestamp": {
+      "description": "UTC time in one fixed form with millisecond precision, such as 2026-01-31T09:30:00.000Z. The fixed form makes string order equal time order and keeps the text identical in every language.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
+    },
+    "BlobPath": {
+      "description": "A blob path under one of the prefixes in the storage layout.",
+      "type": "string",
+      "pattern": "^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
+    },
+    "Severity": {
+      "type": "string",
+      "enum": ["informational", "low", "medium", "high", "critical"]
+    },
+    "Priority": {
+      "description": "Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.",
+      "type": "string",
+      "enum": ["low", "normal", "high", "mandatory"]
+    },
+    "Stage": {
+      "description": "The part of the pipeline that did the work or spent the money.",
+      "type": "string",
+      "enum": ["ingest", "parse", "parser_repair", "store", "detect", "source_health", "score", "investigate", "console"]
+    },
+    "EntityType": {
+      "description": "Type of an entity, such as ip, hostname or user. Users can add their own types.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+    },
+    "Entity": {
+      "description": "A typed value that signals are grouped by. Two entities match when both type and value are equal, so the value is already normalized.",
+      "type": "object",
+      "required": ["type", "value"],
+      "properties": {
+        "type": { "$ref": "common.json#/$defs/EntityType" },
+        "value": { "$ref": "common.json#/$defs/NonEmptyText" }
+      }
+    },
+    "TimeWindow": {
+      "description": "Includes start, excludes end.",
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": {
+        "start": { "$ref": "common.json#/$defs/Timestamp" },
+        "end": { "$ref": "common.json#/$defs/Timestamp" }
+      }
+    },
+    "Confidence": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    }
+  }
+}

@@ -1,0 +1,13 @@
+[project]
+name = "contracts-tools"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = ["datamodel-code-generator", "jsonschema"]
+
+[project.scripts]
+contracts-codegen = "contracts_tools.codegen:main"
+check-cloud-imports = "contracts_tools.cloud_imports:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"

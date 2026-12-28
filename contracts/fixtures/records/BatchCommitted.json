@@ -1,0 +1,36 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "table": "events",
+      "raw_object_id": "raw-1",
+      "snapshot_id": "9223372036854775807",
+      "is_replay": false
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown table",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "table": "secrets",
+        "raw_object_id": "raw-1",
+        "snapshot_id": "9223372036854775807",
+        "is_replay": false
+      }
+    },
+    {
+      "why": "snapshot ID as a number",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "table": "events",
+        "raw_object_id": "raw-1",
+        "snapshot_id": 9223372036854775807,
+        "is_replay": false
+      }
+    }
+  ]
+}

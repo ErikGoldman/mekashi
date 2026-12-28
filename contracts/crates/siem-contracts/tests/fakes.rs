@@ -1,0 +1,133 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use siem_contracts::interfaces::{Budget, ModelGateway, QueryEngine};
+use siem_contracts::testing::suite::{
+    ADAPTER_SCENARIOS, Operations, arg, memory_target, run_scenarios,
+};
+use siem_contracts::testing::{FakeBudget, FakeModelGateway, FakeQueryEngine};
+use siem_contracts::{Id, QueryEstimate, Result};
+
+const GATEWAY_SCENARIOS: &str = include_str!("../../../suite/gateways.json");
+
+#[tokio::test]
+async fn fakes_pass_the_adapter_scenarios() {
+    run_scenarios(ADAPTER_SCENARIOS, memory_target).await;
+}
+
+#[tokio::test]
+async fn fakes_pass_the_gateway_scenarios() {
+    run_scenarios(GATEWAY_SCENARIOS, GatewayTarget::new).await;
+}
+
+struct GatewayTarget {
+    budget: Arc<FakeBudget>,
+    query: FakeQueryEngine,
+    model: FakeModelGateway,
+}
+
+impl GatewayTarget {
+    fn new() -> Self {
+        let budget = Arc::new(FakeBudget::default());
+        Self {
+            query: FakeQueryEngine::new(budget.clone()),
+            model: FakeModelGateway::new(budget.clone()),
+            budget,
+        }
+    }
+
+    async fn all_rows(&self, query_id: &Id) -> Result<Value> {
+        let mut rows = Vec::new();
+        let mut page = None;
+        loop {
+            let next = self
+                .query
+                .results(
+                    query_id,
+                    page.as_ref()
+                        .map(|token: &siem_contracts::NonEmptyText| token.as_str()),
+                )
+                .await?;
+            rows.extend(next.rows);
+            page = next.next_page;
+            if page.is_none() {
+                return Ok(json!(rows));
+            }
+        }
+    }
+}
+
+fn estimate(args: &Value) -> QueryEstimate {
+    QueryEstimate {
+        scanned_bytes: arg(args, "scanned_bytes"),
+        cost_microusd: arg(args, "cost"),
+    }
+}
+
+fn whole<T: serde::de::DeserializeOwned>(args: &Value) -> T {
+    serde_json::from_value(args.clone()).expect("a valid request")
+}
+
+#[async_trait]
+impl Operations for GatewayTarget {
+    async fn call(&self, op: &str, args: Value) -> Result<Value> {
+        let args = &args;
+        Ok(match op {
+            "budget.authorize" => json!(
+                self.budget
+                    .authorize(&arg(args, "context"), arg(args, "max_cost"))
+                    .await?
+            ),
+            "budget.settle" => json!(
+                self.budget
+                    .settle(&arg(args, "hold_id"), arg(args, "actual_cost"))
+                    .await?
+            ),
+            "budget.degrade_next" => json!(self.budget.degrade_next(arg(args, "tier"))),
+            "budget.defer_next" => json!(self.budget.defer_next(arg(args, "until"))),
+            "budget.deny_next" => json!(self.budget.deny_next(arg(args, "reason"))),
+            "budget.spent" => json!(self.budget.spent()),
+            "budget.unsettled_holds" => json!(self.budget.unsettled_holds()),
+            "query.given_result" => json!(self.query.plan_result(
+                &arg::<String>(args, "sql"),
+                arg(args, "columns"),
+                &arg::<Vec<Vec<Value>>>(args, "rows"),
+                arg(args, "rows_per_page"),
+                estimate(args),
+            )),
+            "query.given_endless" => json!(
+                self.query
+                    .plan_endless(&arg::<String>(args, "sql"), estimate(args))
+            ),
+            "query.estimate" => json!(self.query.estimate(&whole(args)).await?),
+            "query.run" => json!(self.query.run(&whole(args)).await?),
+            "query.status" => json!(self.query.status(&arg(args, "query_id")).await?),
+            "query.results" => self.all_rows(&arg(args, "query_id")).await?,
+            "query.cancel" => json!(self.query.cancel(&arg(args, "query_id")).await?),
+            "model.given_output" => json!(self.model.plan_output(
+                arg(args, "task"),
+                arg(args, "output"),
+                arg(args, "cost")
+            )),
+            "model.remove_models" => json!(self.model.remove_models(arg(args, "task"))),
+            "model.complete" => json!(self.model.complete(&whole(args)).await?),
+            "model.request_count" => json!(self.model.requests().len()),
+            "faults.fail_next" => {
+                let operation: String = arg(args, "operation");
+                let faults = match operation
+                    .split_once('.')
+                    .expect("an op like model.complete")
+                    .0
+                {
+                    "budget" => &self.budget.faults,
+                    "query" => &self.query.faults,
+                    "model" => &self.model.faults,
+                    _ => panic!("cannot inject a fault into {operation}"),
+                };
+                json!(faults.fail_next(&operation, arg(args, "kind"), arg(args, "timing")))
+            }
+            _ => panic!("unknown operation {op}"),
+        })
+    }
+}

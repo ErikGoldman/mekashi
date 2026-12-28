@@ -1,0 +1,35 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "task": "group_review",
+      "primary": "example-model"
+    },
+    {
+      "schema_version": 1,
+      "task": "investigate_complex",
+      "primary": "large",
+      "degraded": "small",
+      "fallback": "other"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown task",
+      "value": {
+        "schema_version": 1,
+        "task": "chat",
+        "primary": "example-model"
+      }
+    },
+    {
+      "why": "optional field set to null",
+      "value": {
+        "schema_version": 1,
+        "task": "group_review",
+        "primary": "example-model",
+        "degraded": null
+      }
+    }
+  ]
+}

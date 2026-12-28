@@ -1,0 +1,40 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "50c358dfe4d92f90d0262fd13516e66c",
+    "signal_id": "e2fa624a3394e2af386cd602a24859e4ae7f74d7e28f5aec8864ce535e8455c1",
+    "rule_id": "ssh_login_after_failures",
+    "rule_version": 1,
+    "window": {
+      "start": "2026-01-15T12:00:00.000Z",
+      "end": "2026-01-15T12:10:00.000Z"
+    },
+    "event_ids": [
+      "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+      "1c0deffa57092a34f0fbfe226c1885eff361240b3ed44c151f0edc544f676236",
+      "34fbd85909f9cbfe540ab001c656fb3b2488dcb1ab3ce5bbbde1de84f0473c9e",
+      "7cbe69098cfbcb23914a5680698d24a7f506ff75ef3773268abe5c89cb8b4d48",
+      "a0556b65dfa4c61e3f4d794fdff279eea183902facbfe974c94ae470d86a6e52",
+      "d8f342d4704b4c6c638913b2fe086753c9cb1c792e948036d1958693524b08ef"
+    ],
+    "source_id": "syslog",
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "severity": "high",
+    "mandatory": false,
+    "event_time": "2026-01-15T12:00:42.900Z",
+    "is_replay": false
+  }
+]

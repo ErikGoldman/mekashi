@@ -1,0 +1,49 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "global"
+      },
+      "window_hours": 24,
+      "keep_severe": 250,
+      "keep_newest": 250
+    },
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "entity_type",
+        "entity_type": "ip"
+      },
+      "window_hours": 1,
+      "keep_severe": 0,
+      "keep_newest": 2000
+    }
+  ],
+  "invalid": [
+    {
+      "why": "limit above 2000",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "window_hours": 24,
+        "keep_severe": 2001,
+        "keep_newest": 250
+      }
+    },
+    {
+      "why": "empty window",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "window_hours": 0,
+        "keep_severe": 250,
+        "keep_newest": 250
+      }
+    }
+  ]
+}

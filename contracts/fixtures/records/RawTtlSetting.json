@@ -1,0 +1,52 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "global"
+      },
+      "raw_ttl": {
+        "kind": "days",
+        "days": 30
+      }
+    },
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "source",
+        "source_id": "syslog"
+      },
+      "raw_ttl": {
+        "kind": "forever"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "zero days",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "raw_ttl": {
+          "kind": "days",
+          "days": 0
+        }
+      }
+    },
+    {
+      "why": "source scope without a source",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "source"
+        },
+        "raw_ttl": {
+          "kind": "days",
+          "days": 30
+        }
+      }
+    }
+  ]
+}

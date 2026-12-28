@@ -1,0 +1,13 @@
+{
+  "name": "@siem/sample-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@siem/contracts": "1.0.0"
+  }
+}

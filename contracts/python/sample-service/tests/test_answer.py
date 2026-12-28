@@ -1,0 +1,27 @@
+import pytest
+from pydantic import ValidationError
+from sample_service import answer
+from siem_contracts.generated import BatchCommitted, ParsedBatch
+
+BATCH = ParsedBatch(
+    schema_version=1,
+    trace_id="0" * 32,
+    raw_object_id="raw-1",
+    parser_id="syslog-parser",
+    promotion_seq=1,
+    staged_path="staged/events/raw-1.parquet",
+    event_count=7,
+    failure_count=0,
+)
+
+
+def test_the_answer_names_the_committed_object() -> None:
+    committed = BatchCommitted.from_json(answer(BATCH.to_json(), snapshot_id="42"))
+    assert committed.raw_object_id == "raw-1"
+    assert committed.snapshot_id == "42"
+    assert not committed.is_replay
+
+
+def test_a_malformed_request_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        answer("{}", snapshot_id="42")

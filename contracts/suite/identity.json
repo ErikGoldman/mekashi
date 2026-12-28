@@ -1,0 +1,109 @@
+{
+  "event_id": [
+    {
+      "record_id": "rec_1",
+      "position": 0,
+      "expected": "9f583dc5689596068edf15e72f02c9b4fd8e2d008fab37d47e67265a28b6eb7f"
+    },
+    {
+      "record_id": "rec_1",
+      "position": 1,
+      "expected": "42dc8b19ca23cd48f8d5f251f75407773dbba76c42740644b30b44a56a02ed55"
+    }
+  ],
+  "signal_id": [
+    {
+      "name": "events in order",
+      "rule_id": "rule-1",
+      "rule_version": 2,
+      "window": {
+        "start": "2026-01-01T00:00:00.000Z",
+        "end": "2026-01-01T00:05:00.000Z"
+      },
+      "event_ids": [
+        "42dc8b19ca23cd48f8d5f251f75407773dbba76c42740644b30b44a56a02ed55",
+        "9f583dc5689596068edf15e72f02c9b4fd8e2d008fab37d47e67265a28b6eb7f"
+      ],
+      "entities": [
+        {
+          "type": "hostname",
+          "value": "web-1"
+        }
+      ],
+      "expected": "5c9984a0e23c97d45e83d0d4761d6d5d9ce9ca3ca1d0305230cdf1d76c1d1a45"
+    },
+    {
+      "name": "events out of order give the same ID",
+      "rule_id": "rule-1",
+      "rule_version": 2,
+      "window": {
+        "start": "2026-01-01T00:00:00.000Z",
+        "end": "2026-01-01T00:05:00.000Z"
+      },
+      "event_ids": [
+        "9f583dc5689596068edf15e72f02c9b4fd8e2d008fab37d47e67265a28b6eb7f",
+        "42dc8b19ca23cd48f8d5f251f75407773dbba76c42740644b30b44a56a02ed55"
+      ],
+      "entities": [
+        {
+          "type": "hostname",
+          "value": "web-1"
+        }
+      ],
+      "expected": "5c9984a0e23c97d45e83d0d4761d6d5d9ce9ca3ca1d0305230cdf1d76c1d1a45"
+    },
+    {
+      "name": "entities do not matter when there are events",
+      "rule_id": "rule-1",
+      "rule_version": 2,
+      "window": {
+        "start": "2026-01-01T00:00:00.000Z",
+        "end": "2026-01-01T00:05:00.000Z"
+      },
+      "event_ids": [
+        "42dc8b19ca23cd48f8d5f251f75407773dbba76c42740644b30b44a56a02ed55",
+        "9f583dc5689596068edf15e72f02c9b4fd8e2d008fab37d47e67265a28b6eb7f"
+      ],
+      "entities": [],
+      "expected": "5c9984a0e23c97d45e83d0d4761d6d5d9ce9ca3ca1d0305230cdf1d76c1d1a45"
+    },
+    {
+      "name": "missing data from one machine",
+      "rule_id": "rule-1",
+      "rule_version": 2,
+      "window": {
+        "start": "2026-01-01T00:00:00.000Z",
+        "end": "2026-01-01T00:05:00.000Z"
+      },
+      "event_ids": [],
+      "entities": [
+        {
+          "type": "hostname",
+          "value": "web-1"
+        }
+      ],
+      "expected": "a7025c32b2c9841d107cfb460e522c59e07d332d79ae1bc7d3e16898e525ba2c"
+    },
+    {
+      "name": "missing data with two entities, one not ASCII",
+      "rule_id": "rule-1",
+      "rule_version": 2,
+      "window": {
+        "start": "2026-01-01T00:00:00.000Z",
+        "end": "2026-01-01T00:05:00.000Z"
+      },
+      "event_ids": [],
+      "entities": [
+        {
+          "type": "user",
+          "value": "zo\u00eb\nroot"
+        },
+        {
+          "type": "hostname",
+          "value": "web-1"
+        }
+      ],
+      "expected": "785ca254542065b6da17d0c1fc228e3eebd5fa89ef752572a6e47e9568d4bcc0"
+    }
+  ]
+}

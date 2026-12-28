@@ -1,0 +1,56 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "setting": "raw_ttl",
+      "changed_by": "admin@example.com",
+      "changed_at": "2026-01-15T10:00:00.000Z",
+      "old_value": {
+        "raw_ttl": {
+          "kind": "forever"
+        },
+        "note": null
+      },
+      "new_value": {
+        "raw_ttl": {
+          "kind": "days",
+          "days": 30
+        }
+      }
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "setting": "budget",
+      "changed_by": "admin@example.com",
+      "changed_at": "2026-01-15T10:00:00.000Z",
+      "new_value": {
+        "mode": "warn"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing changed_by",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "setting": "raw_ttl",
+        "changed_at": "2026-01-15T10:00:00.000Z",
+        "old_value": {
+          "raw_ttl": {
+            "kind": "forever"
+          },
+          "note": null
+        },
+        "new_value": {
+          "raw_ttl": {
+            "kind": "days",
+            "days": 30
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "entity_type": "ip",
+      "entity_value": "203.0.113.9",
+      "window_start": "2026-01-15T10:00:00.000Z",
+      "reviewed_at": "2026-01-15T10:06:00.000Z",
+      "math_score": 64,
+      "model_result": "not_run",
+      "reason": "budget deferred the review",
+      "budget_tier": "skipped"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown model result",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "entity_type": "ip",
+        "entity_value": "203.0.113.9",
+        "window_start": "2026-01-15T10:00:00.000Z",
+        "reviewed_at": "2026-01-15T10:06:00.000Z",
+        "math_score": 64,
+        "model_result": "benign",
+        "reason": "budget deferred the review",
+        "budget_tier": "skipped"
+      }
+    }
+  ]
+}

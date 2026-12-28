@@ -1,0 +1,375 @@
+{
+  "$defs": {
+    "EnvelopeBody": {
+      "description": "The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.",
+      "oneOf": [
+        {
+          "title": "InlineBody",
+          "type": "object",
+          "required": ["kind", "base64"],
+          "properties": {
+            "kind": { "type": "string", "const": "inline" },
+            "base64": { "type": "string", "contentEncoding": "base64" }
+          }
+        },
+        {
+          "title": "StoredBody",
+          "type": "object",
+          "required": ["kind", "path"],
+          "properties": {
+            "kind": { "type": "string", "const": "stored" },
+            "path": { "$ref": "common.json#/$defs/BlobPath" }
+          }
+        }
+      ]
+    },
+    "Envelope": {
+      "description": "One request body as received, before any parsing. Written by Ingest.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "record_id", "source_id", "received_at", "content_type", "body"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "record_id": { "$ref": "common.json#/$defs/Id" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "received_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "content_type": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "body": { "$ref": "records.json#/$defs/EnvelopeBody" }
+      }
+    },
+    "RawObjectRef": {
+      "description": "Points to one immutable batch of envelopes under raw/. Written by Ingest.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "raw_object_id", "path", "source_id", "record_count", "sha256"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "raw_object_id": { "$ref": "common.json#/$defs/Id" },
+        "path": { "$ref": "common.json#/$defs/BlobPath" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "record_count": { "type": "integer", "minimum": 0 },
+        "sha256": {
+          "description": "Digest of the stored object's bytes, after framing and compression.",
+          "$ref": "common.json#/$defs/Sha256"
+        }
+      }
+    },
+    "ParsedBatch": {
+      "description": "Events parsed from one raw object, staged for commit to the events table. Written by Parsers.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "raw_object_id", "parser_id", "promotion_seq", "staged_path", "event_count", "failure_count"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "raw_object_id": { "$ref": "common.json#/$defs/Id" },
+        "parser_id": { "$ref": "common.json#/$defs/Id" },
+        "promotion_seq": {
+          "description": "Increases with every parser promotion or rollback. The highest value wins.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "staged_path": { "$ref": "common.json#/$defs/BlobPath" },
+        "event_count": { "type": "integer", "minimum": 0 },
+        "failure_count": { "type": "integer", "minimum": 0 },
+        "is_replay": {
+          "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
+          "type": "boolean"
+        }
+      }
+    },
+    "ParseFailureState": {
+      "description": "Raw data is kept while a failure is open or in_repair. Only resolved and discarded release it.",
+      "type": "string",
+      "enum": ["open", "in_repair", "resolved", "discarded"]
+    },
+    "ParseFailure": {
+      "description": "One record the parser could not turn into events. Written by Parsers.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "raw_object_id", "record_index", "record_id", "source_id", "parser_id", "fingerprint", "error", "state"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "raw_object_id": { "$ref": "common.json#/$defs/Id" },
+        "record_index": {
+          "description": "Position of the envelope in the raw object, from zero.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "record_id": { "$ref": "common.json#/$defs/Id" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "parser_id": { "$ref": "common.json#/$defs/Id" },
+        "fingerprint": {
+          "description": "Same for failures with the same cause, so one repair job covers them all.",
+          "$ref": "common.json#/$defs/Sha256"
+        },
+        "error": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "state": { "$ref": "records.json#/$defs/ParseFailureState" }
+      }
+    },
+    "OcsfFields": {
+      "description": "The event in OCSF form. The listed fields are always present and every other OCSF attribute is kept as is. OCSF's own time attribute is left out because event_time carries it.",
+      "type": "object",
+      "required": ["category_uid", "class_uid", "activity_id", "type_uid", "severity_id", "metadata"],
+      "properties": {
+        "category_uid": { "type": "integer", "minimum": 0 },
+        "class_uid": { "type": "integer", "minimum": 0 },
+        "activity_id": { "type": "integer", "minimum": 0 },
+        "type_uid": {
+          "description": "class_uid * 100 + activity_id.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity_id": { "type": "integer", "minimum": 0 },
+        "metadata": { "$ref": "records.json#/$defs/OcsfMetadata" }
+      },
+      "additionalProperties": { "description": "Any other OCSF attribute." }
+    },
+    "OcsfMetadata": {
+      "type": "object",
+      "required": ["version", "product"],
+      "properties": {
+        "version": {
+          "description": "OCSF schema version.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "product": {
+          "type": "object",
+          "title": "OcsfProduct",
+          "required": ["name", "vendor_name"],
+          "properties": {
+            "name": { "$ref": "common.json#/$defs/NonEmptyText" },
+            "vendor_name": { "$ref": "common.json#/$defs/NonEmptyText" }
+          },
+          "additionalProperties": { "description": "Any other OCSF attribute." }
+        }
+      },
+      "additionalProperties": { "description": "Any other OCSF attribute." }
+    },
+    "Event": {
+      "description": "One normalized event, and one row of the events table. Written by Parsers.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "event_id", "record_id", "position", "raw_object_id", "source_id", "parser_id", "promotion_seq", "event_time", "ocsf", "entities", "unmapped"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "event_id": { "$ref": "common.json#/$defs/Sha256" },
+        "record_id": { "$ref": "common.json#/$defs/Id" },
+        "position": {
+          "description": "Position of this event in its record's parser output, from zero.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "raw_object_id": { "$ref": "common.json#/$defs/Id" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "parser_id": { "$ref": "common.json#/$defs/Id" },
+        "promotion_seq": { "type": "integer", "minimum": 0 },
+        "event_time": { "$ref": "common.json#/$defs/Timestamp" },
+        "ocsf": { "$ref": "records.json#/$defs/OcsfFields" },
+        "entities": {
+          "description": "Values of the source's group fields, without duplicates, sorted by type and then value.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "unmapped": {
+          "description": "Source fields with no OCSF attribute, unchanged.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "SnapshotId": {
+      "description": "Iceberg snapshot ID as decimal text. It is a 64-bit integer, which JavaScript numbers cannot hold exactly.",
+      "type": "string",
+      "pattern": "^[0-9]{1,19}$"
+    },
+    "BatchCommitted": {
+      "description": "One raw object's rows are visible in a table. Written by Storage.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "table", "raw_object_id", "snapshot_id", "is_replay"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "table": { "$ref": "tables.json#/$defs/TableName" },
+        "raw_object_id": { "$ref": "common.json#/$defs/Id" },
+        "snapshot_id": { "$ref": "records.json#/$defs/SnapshotId" },
+        "is_replay": { "type": "boolean" }
+      }
+    },
+    "Signal": {
+      "description": "A rule matched. Written by Detection, and by source health.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "signal_id", "rule_id", "rule_version", "window", "event_ids", "source_id", "entities", "severity", "mandatory", "event_time", "is_replay"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "signal_id": { "$ref": "common.json#/$defs/Sha256" },
+        "rule_id": { "$ref": "common.json#/$defs/Id" },
+        "rule_version": { "type": "integer", "minimum": 1 },
+        "window": { "$ref": "common.json#/$defs/TimeWindow" },
+        "event_ids": {
+          "description": "Sorted. Empty when the signal reports missing data.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Sha256" }
+        },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "entities": {
+          "description": "Entities of the matched events, without duplicates, sorted by type and then value.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "severity": { "$ref": "common.json#/$defs/Severity" },
+        "mandatory": {
+          "description": "When true, the signal always reaches a case or the human queue.",
+          "type": "boolean"
+        },
+        "event_time": {
+          "description": "Time of the newest matched event, or the window's end when there are no events.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
+        "is_replay": { "type": "boolean" }
+      }
+    },
+    "CaseSignalIds": {
+      "description": "At least one signal.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "common.json#/$defs/Sha256" }
+    },
+    "CaseRequest": {
+      "description": "Asks for an investigation. Written by Scoring.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "case_id", "signal_ids", "entities", "score", "reason", "priority"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "case_id": { "$ref": "common.json#/$defs/Id" },
+        "signal_ids": { "$ref": "records.json#/$defs/CaseSignalIds" },
+        "entities": {
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "score": { "$ref": "tables.json#/$defs/Score" },
+        "reason": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "priority": { "$ref": "common.json#/$defs/Priority" }
+      }
+    },
+    "ReportStatus": {
+      "description": "unfinished means the investigation stopped early, for example when its budget ran out.",
+      "type": "string",
+      "enum": ["root_cause_found", "inconclusive", "unfinished"]
+    },
+    "QueryEvidence": {
+      "type": "object",
+      "required": ["query", "result_path"],
+      "properties": {
+        "query": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "result_path": {
+          "description": "Saved result of the query, under reports/.",
+          "$ref": "common.json#/$defs/BlobPath"
+        }
+      }
+    },
+    "SupportingQueries": {
+      "description": "At least one query.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "records.json#/$defs/QueryEvidence" }
+    },
+    "SupportedClaim": {
+      "description": "A statement and the queries that support it. A claim without a query is not allowed.",
+      "type": "object",
+      "required": ["claim", "queries"],
+      "properties": {
+        "claim": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "queries": { "$ref": "records.json#/$defs/SupportingQueries" }
+      }
+    },
+    "Report": {
+      "description": "Result of an investigation. Written by Investigation.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "case_id", "status", "confidence", "evidence", "next_step", "cost_microusd"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "case_id": { "$ref": "common.json#/$defs/Id" },
+        "status": { "$ref": "records.json#/$defs/ReportStatus" },
+        "root_cause": {
+          "description": "Absent unless status is root_cause_found.",
+          "$ref": "records.json#/$defs/SupportedClaim"
+        },
+        "confidence": { "$ref": "common.json#/$defs/Confidence" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "records.json#/$defs/SupportedClaim" }
+        },
+        "next_step": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
+      }
+    },
+    "VerdictLabel": {
+      "type": "string",
+      "enum": ["true_positive", "false_positive", "benign_expected", "undetermined"]
+    },
+    "Verdict": {
+      "description": "A person's judgment of a case. Written by Console.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "case_id", "user", "decided_at", "label", "note"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "case_id": { "$ref": "common.json#/$defs/Id" },
+        "user": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "decided_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "label": { "$ref": "records.json#/$defs/VerdictLabel" },
+        "note": { "type": "string" }
+      }
+    },
+    "AlertKind": {
+      "type": "string",
+      "enum": ["budget_threshold", "ingest_cap_reached", "work_skipped", "human_review_needed", "report_ready"]
+    },
+    "Alert": {
+      "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "alert_id", "kind", "severity", "title", "body", "created_at"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "alert_id": {
+          "description": "The same for a retry of the same alert, so each channel receives it once in normal operation.",
+          "$ref": "common.json#/$defs/Id"
+        },
+        "kind": { "$ref": "records.json#/$defs/AlertKind" },
+        "severity": { "$ref": "common.json#/$defs/Severity" },
+        "title": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "body": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "link": {
+          "description": "Console page with the details. Its placeholder becomes empty text when it is absent.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "created_at": { "$ref": "common.json#/$defs/Timestamp" }
+      }
+    },
+    "StageStat": {
+      "description": "What one stage did for one source in one window. Written by every stage.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "stage", "source_id", "window", "records_in", "records_out", "failures", "skipped", "bytes"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "stage": { "$ref": "common.json#/$defs/Stage" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "window": { "$ref": "common.json#/$defs/TimeWindow" },
+        "records_in": { "type": "integer", "minimum": 0 },
+        "records_out": { "type": "integer", "minimum": 0 },
+        "failures": { "type": "integer", "minimum": 0 },
+        "skipped": {
+          "description": "Records not processed because of a budget or because no model was usable.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

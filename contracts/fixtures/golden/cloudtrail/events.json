@@ -1,0 +1,254 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
+    "event_id": "27d23076b28238ceba933e3989c6adad747b25f680203377b7a5f6f6faa07023",
+    "record_id": "cloudtrail-record-0",
+    "position": 0,
+    "raw_object_id": "cloudtrail-raw-0",
+    "source_id": "cloudtrail",
+    "parser_id": "cloudtrail-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T10:00:05.000Z",
+    "ocsf": {
+      "category_uid": 6,
+      "class_uid": 6003,
+      "activity_id": 2,
+      "type_uid": 600302,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS"
+        },
+        "uid": "0e1f0000-0000-4000-8000-000000000001",
+        "log_version": "1.09"
+      },
+      "status_id": 1,
+      "cloud": {
+        "provider": "AWS",
+        "region": "us-east-1",
+        "account": {
+          "uid": "123456789012"
+        }
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.9"
+      },
+      "http_request": {
+        "user_agent": "aws-cli/2.17.0"
+      },
+      "api": {
+        "operation": "DescribeInstances",
+        "service": {
+          "name": "ec2.amazonaws.com"
+        },
+        "request": {
+          "uid": "0f1f0000-0000-4000-8000-000000000001"
+        }
+      },
+      "actor": {
+        "user": {
+          "name": "Alice",
+          "type": "IAMUser",
+          "uid": "AIDAEXAMPLEALICE",
+          "uid_alt": "arn:aws:iam::123456789012:user/Alice",
+          "account": {
+            "uid": "123456789012"
+          },
+          "credential_uid": "AKIAEXAMPLE"
+        }
+      }
+    },
+    "entities": [
+      {
+        "type": "ip",
+        "value": "203.0.113.9"
+      },
+      {
+        "type": "user",
+        "value": "alice"
+      }
+    ],
+    "unmapped": {
+      "requestParameters": {
+        "maxResults": 50
+      },
+      "responseElements": null,
+      "readOnly": true,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "eventCategory": "Management"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
+    "event_id": "6f96670f49762e98389e942ae7044950fd75a5c0fb068feb9bb559a815c407a1",
+    "record_id": "cloudtrail-record-0",
+    "position": 1,
+    "raw_object_id": "cloudtrail-raw-0",
+    "source_id": "cloudtrail",
+    "parser_id": "cloudtrail-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T10:02:41.000Z",
+    "ocsf": {
+      "category_uid": 6,
+      "class_uid": 6003,
+      "activity_id": 3,
+      "type_uid": 600303,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS"
+        },
+        "uid": "0e1f0000-0000-4000-8000-000000000002",
+        "log_version": "1.09"
+      },
+      "status_id": 1,
+      "cloud": {
+        "provider": "AWS",
+        "region": "us-east-1",
+        "account": {
+          "uid": "123456789012"
+        }
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.9"
+      },
+      "http_request": {
+        "user_agent": "aws-cli/2.17.0"
+      },
+      "api": {
+        "operation": "StopLogging",
+        "service": {
+          "name": "cloudtrail.amazonaws.com"
+        },
+        "request": {
+          "uid": "0f1f0000-0000-4000-8000-000000000002"
+        }
+      },
+      "actor": {
+        "user": {
+          "name": "Alice",
+          "type": "IAMUser",
+          "uid": "AIDAEXAMPLEALICE",
+          "uid_alt": "arn:aws:iam::123456789012:user/Alice",
+          "account": {
+            "uid": "123456789012"
+          },
+          "credential_uid": "AKIAEXAMPLE"
+        }
+      }
+    },
+    "entities": [
+      {
+        "type": "ip",
+        "value": "203.0.113.9"
+      },
+      {
+        "type": "user",
+        "value": "alice"
+      }
+    ],
+    "unmapped": {
+      "requestParameters": {
+        "name": "org-trail"
+      },
+      "responseElements": null,
+      "readOnly": false,
+      "eventType": "AwsApiCall",
+      "managementEvent": true,
+      "eventCategory": "Management"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "21bef7e6908b93eeb28aebb273b6bef8",
+    "event_id": "0bf9eb2917e6052ca89a8bf55963902ee03ea2da9bbba355e89c6ec35389cd8c",
+    "record_id": "cloudtrail-record-1",
+    "position": 0,
+    "raw_object_id": "cloudtrail-raw-0",
+    "source_id": "cloudtrail",
+    "parser_id": "cloudtrail-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T10:05:00.000Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "CloudTrail",
+          "vendor_name": "AWS"
+        },
+        "uid": "0e1f0000-0000-4000-8000-000000000003",
+        "log_version": "1.09"
+      },
+      "status_id": 1,
+      "cloud": {
+        "provider": "AWS",
+        "region": "us-east-1",
+        "account": {
+          "uid": "123456789012"
+        }
+      },
+      "src_endpoint": {
+        "ip": "198.51.100.23"
+      },
+      "http_request": {
+        "user_agent": "Mozilla/5.0"
+      },
+      "api": {
+        "operation": "ConsoleLogin",
+        "service": {
+          "name": "signin.amazonaws.com"
+        },
+        "request": {
+          "uid": "0f1f0000-0000-4000-8000-000000000003"
+        }
+      },
+      "user": {
+        "name": "root",
+        "type": "Root",
+        "uid": "123456789012",
+        "uid_alt": "arn:aws:iam::123456789012:root",
+        "account": {
+          "uid": "123456789012"
+        }
+      },
+      "is_mfa": false
+    },
+    "entities": [
+      {
+        "type": "ip",
+        "value": "198.51.100.23"
+      },
+      {
+        "type": "user",
+        "value": "root"
+      }
+    ],
+    "unmapped": {
+      "requestParameters": null,
+      "responseElements": {
+        "ConsoleLogin": "Success"
+      },
+      "additionalEventData": {
+        "LoginTo": "https://console.aws.amazon.com/",
+        "MobileVersion": "No",
+        "MFAUsed": "No"
+      },
+      "readOnly": false,
+      "eventType": "AwsConsoleSignIn",
+      "managementEvent": true,
+      "eventCategory": "Management"
+    }
+  }
+]

@@ -1,0 +1,303 @@
+[
+  {
+    "name": "blob: an object reads back byte for byte",
+    "steps": [
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "\u0000\u00ff\r\nz"}},
+      {"op": "blob.get", "args": {"path": "raw/a/1"}, "returns": "\u0000\u00ff\r\nz"}
+    ]
+  },
+  {
+    "name": "blob: an empty object is an object",
+    "steps": [
+      {"op": "blob.put_new", "args": {"path": "tmp/empty", "data": ""}},
+      {"op": "blob.get", "args": {"path": "tmp/empty"}, "returns": ""},
+      {"op": "blob.get_range", "args": {"path": "tmp/empty", "offset": 0, "length": 5}, "returns": ""}
+    ]
+  },
+  {
+    "name": "blob: put_new never replaces an object",
+    "steps": [
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "first"}},
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "second"}, "fails": "conflict"},
+      {"op": "blob.get", "args": {"path": "raw/a/1"}, "returns": "first"}
+    ]
+  },
+  {
+    "name": "blob: reading a missing object is not_found",
+    "steps": [
+      {"op": "blob.get", "args": {"path": "tmp/none"}, "fails": "not_found"},
+      {"op": "blob.get_range", "args": {"path": "tmp/none", "offset": 0, "length": 1}, "fails": "not_found"}
+    ]
+  },
+  {
+    "name": "blob: get_range returns only bytes that exist",
+    "steps": [
+      {"op": "blob.put_new", "args": {"path": "tmp/a", "data": "abcdef"}},
+      {"op": "blob.get_range", "args": {"path": "tmp/a", "offset": 1, "length": 3}, "returns": "bcd"},
+      {"op": "blob.get_range", "args": {"path": "tmp/a", "offset": 4, "length": 10}, "returns": "ef"},
+      {"op": "blob.get_range", "args": {"path": "tmp/a", "offset": 6, "length": 1}, "returns": ""},
+      {"op": "blob.get_range", "args": {"path": "tmp/a", "offset": 2, "length": 0}, "returns": ""}
+    ]
+  },
+  {
+    "name": "blob: list follows pages in order and respects the prefix",
+    "steps": [
+      {"op": "blob.put_new", "args": {"path": "raw/b/3", "data": "x"}},
+      {"op": "blob.put_new", "args": {"path": "raw/a/2", "data": "x"}},
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "x"}},
+      {"op": "blob.put_new", "args": {"path": "raw/ab/9", "data": "x"}},
+      {"op": "blob.put_new", "args": {"path": "tmp/a/1", "data": "x"}},
+      {"op": "blob.list", "args": {"prefix": "raw/a/", "limit": 1}, "returns": ["raw/a/1", "raw/a/2"]},
+      {"op": "blob.list", "args": {"prefix": "raw/", "limit": 3}, "returns": ["raw/a/1", "raw/a/2", "raw/ab/9", "raw/b/3"]},
+      {"op": "blob.list", "args": {"prefix": "staged/", "limit": 3}, "returns": []}
+    ]
+  },
+  {
+    "name": "blob: delete can be repeated and frees the path",
+    "steps": [
+      {"op": "blob.put_new", "args": {"path": "tmp/a", "data": "1"}},
+      {"op": "blob.delete", "args": {"path": "tmp/a"}},
+      {"op": "blob.delete", "args": {"path": "tmp/a"}},
+      {"op": "blob.get", "args": {"path": "tmp/a"}, "fails": "not_found"},
+      {"op": "blob.put_new", "args": {"path": "tmp/a", "data": "2"}}
+    ]
+  },
+  {
+    "name": "blob: a write can land although the caller sees a timeout",
+    "steps": [
+      {"op": "faults.fail_next", "args": {"operation": "blob.put_new", "kind": "retryable", "timing": "after"}},
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "x"}, "fails": "retryable"},
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "x"}, "fails": "conflict"},
+      {"op": "blob.get", "args": {"path": "raw/a/1"}, "returns": "x"}
+    ]
+  },
+  {
+    "name": "blob: a throttled write does not land",
+    "steps": [
+      {"op": "faults.fail_next", "args": {"operation": "blob.put_new", "kind": "retryable", "timing": "before"}},
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "x"}, "fails": "retryable"},
+      {"op": "blob.get", "args": {"path": "raw/a/1"}, "fails": "not_found"},
+      {"op": "blob.put_new", "args": {"path": "raw/a/1", "data": "x"}}
+    ]
+  },
+  {
+    "name": "queue: a succeeded message does not return",
+    "steps": [
+      {"op": "queue.send", "args": {"body": "a"}},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["a", 1]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": []}
+    ]
+  },
+  {
+    "name": "queue: a retried message returns with a higher attempt",
+    "steps": [
+      {"op": "queue.send", "args": {"body": "a"}},
+      {"op": "queue.deliver", "args": {"outcomes": {"a": "retry"}}, "returns": [["a", 1]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["a", 2]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": []}
+    ]
+  },
+  {
+    "name": "queue: a dead letter is kept and does not return",
+    "steps": [
+      {"op": "queue.send", "args": {"body": "a"}},
+      {"op": "queue.deliver", "args": {"outcomes": {"a": "dead_letter"}}, "returns": [["a", 1]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": []},
+      {"op": "queue.dead_letters", "args": {}, "returns": ["a"]}
+    ]
+  },
+  {
+    "name": "queue: one batch can end three ways",
+    "steps": [
+      {"op": "queue.send_batch", "args": {"bodies": ["ok", "again", "bad"]}, "returns": []},
+      {"op": "queue.deliver", "args": {"outcomes": {"again": "retry", "bad": "dead_letter"}}, "returns": [["ok", 1], ["again", 1], ["bad", 1]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["again", 2]]},
+      {"op": "queue.dead_letters", "args": {}, "returns": ["bad"]}
+    ]
+  },
+  {
+    "name": "queue: an incomplete disposition loses nothing",
+    "steps": [
+      {"op": "queue.send_batch", "args": {"bodies": ["a", "b"]}, "returns": []},
+      {"op": "queue.deliver", "args": {"outcomes": {"b": "unlisted"}}, "fails": "permanent"},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["a", 2], ["b", 2]]}
+    ]
+  },
+  {
+    "name": "queue: a duplicate arrives in a separate batch",
+    "steps": [
+      {"op": "queue.duplicate_next", "args": {}},
+      {"op": "queue.send", "args": {"body": "a"}},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["a", 1]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["a", 1]]},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": []}
+    ]
+  },
+  {
+    "name": "queue: messages can arrive out of order",
+    "steps": [
+      {"op": "queue.send_batch", "args": {"bodies": ["a", "b", "c"]}, "returns": []},
+      {"op": "queue.reverse_next", "args": {}},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["c", 1], ["b", 1], ["a", 1]]}
+    ]
+  },
+  {
+    "name": "queue: a message must be smaller than 200000 bytes",
+    "steps": [
+      {"op": "queue.send", "args": {"body": "x", "repeat": 199999}},
+      {"op": "queue.send", "args": {"body": "x", "repeat": 200000}, "fails": "permanent"}
+    ]
+  },
+  {
+    "name": "queue: the size limit counts UTF-8 bytes",
+    "steps": [
+      {"op": "queue.send", "args": {"body": "\u00e9", "repeat": 100000}, "fails": "permanent"}
+    ]
+  },
+  {
+    "name": "queue: an empty batch is allowed",
+    "steps": [
+      {"op": "queue.send_batch", "args": {"bodies": []}, "returns": []},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": []}
+    ]
+  },
+  {
+    "name": "queue: a send can land although the caller sees a timeout",
+    "steps": [
+      {"op": "faults.fail_next", "args": {"operation": "queue.send", "kind": "retryable", "timing": "after"}},
+      {"op": "queue.send", "args": {"body": "a"}, "fails": "retryable"},
+      {"op": "queue.deliver", "args": {"outcomes": {}}, "returns": [["a", 1]]}
+    ]
+  },
+  {
+    "name": "kv: a record reads back with its version",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1"}, "save_as": "v1"},
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "returns": ["1", "$v1"]}
+    ]
+  },
+  {
+    "name": "kv: a missing record is not_found",
+    "steps": [
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "fails": "not_found"}
+    ]
+  },
+  {
+    "name": "kv: put_if_absent keeps the first value",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1"}, "save_as": "v1"},
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "2"}, "fails": "conflict"},
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "returns": ["1", "$v1"]}
+    ]
+  },
+  {
+    "name": "kv: only one of two competing writers wins",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1"}, "save_as": "v1"},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "2"}, "save_as": "v2"},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "3"}, "fails": "conflict"},
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "returns": ["2", "$v2"]}
+    ]
+  },
+  {
+    "name": "kv: writing an equal value still changes the version",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1"}, "save_as": "v1"},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "1"}},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "1"}, "fails": "conflict"}
+    ]
+  },
+  {
+    "name": "kv: compare_and_set on a missing record is a conflict",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "other", "value": "1"}, "save_as": "v1"},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "2"}, "fails": "conflict"}
+    ]
+  },
+  {
+    "name": "kv: a record is gone at its expiry time",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1", "expires_at": "2026-01-01T00:00:01.000Z"}, "save_as": "v1"},
+      {"op": "clock.advance", "args": {"ms": 999}},
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "returns": ["1", "$v1"]},
+      {"op": "clock.advance", "args": {"ms": 1}},
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "fails": "not_found"},
+      {"op": "kv.query", "args": {"partition": "p", "sort_prefix": "", "limit": 10}, "returns": []},
+      {"op": "kv.batch_get", "args": {"keys": [["p", "s"]]}, "returns": [null]},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "2"}, "fails": "conflict"},
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "3"}}
+    ]
+  },
+  {
+    "name": "kv: compare_and_set replaces the expiry",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1", "expires_at": "2026-01-01T00:00:01.000Z"}, "save_as": "v1"},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "2"}, "save_as": "v2"},
+      {"op": "clock.advance", "args": {"ms": 5000}},
+      {"op": "kv.get", "args": {"partition": "p", "sort": "s"}, "returns": ["2", "$v2"]}
+    ]
+  },
+  {
+    "name": "kv: query follows pages in order within one partition",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "b#2", "value": "3"}},
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "a#2", "value": "2"}},
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "a#1", "value": "1"}},
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "a#3", "value": "4"}},
+      {"op": "kv.put_if_absent", "args": {"partition": "q", "sort": "a#1", "value": "9"}},
+      {"op": "kv.query", "args": {"partition": "p", "sort_prefix": "a#", "limit": 2}, "returns": [["a#1", "1"], ["a#2", "2"], ["a#3", "4"]]},
+      {"op": "kv.query", "args": {"partition": "p", "sort_prefix": "", "limit": 1}, "returns": [["a#1", "1"], ["a#2", "2"], ["a#3", "4"], ["b#2", "3"]]},
+      {"op": "kv.query", "args": {"partition": "none", "sort_prefix": "", "limit": 1}, "returns": []}
+    ]
+  },
+  {
+    "name": "kv: batch_get keeps the order of its keys",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "1", "value": "one"}},
+      {"op": "kv.put_if_absent", "args": {"partition": "q", "sort": "2", "value": "two"}},
+      {"op": "kv.batch_get", "args": {"keys": [["q", "2"], ["p", "none"], ["p", "1"]]}, "returns": ["two", null, "one"]},
+      {"op": "kv.batch_get", "args": {"keys": []}, "returns": []}
+    ]
+  },
+  {
+    "name": "kv: a value can hold 350000 bytes and no more",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "1", "value": "x", "repeat": 350000}},
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "2", "value": "x", "repeat": 350001}, "fails": "permanent"}
+    ]
+  },
+  {
+    "name": "kv: a write can land although the caller sees a timeout",
+    "steps": [
+      {"op": "kv.put_if_absent", "args": {"partition": "p", "sort": "s", "value": "1"}, "save_as": "v1"},
+      {"op": "faults.fail_next", "args": {"operation": "kv.compare_and_set", "kind": "retryable", "timing": "after"}},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "2"}, "fails": "retryable"},
+      {"op": "kv.compare_and_set", "args": {"partition": "p", "sort": "s", "expected_version": "$v1", "value": "2"}, "fails": "conflict"},
+      {"op": "kv.batch_get", "args": {"keys": [["p", "s"]]}, "returns": ["2"]}
+    ]
+  },
+  {
+    "name": "secrets: a known secret reads back and an unknown one is not_found",
+    "steps": [
+      {"op": "secrets.given", "args": {"name": "token", "value": "s3cret"}},
+      {"op": "secrets.get", "args": {"name": "token"}, "returns": "s3cret"},
+      {"op": "secrets.get", "args": {"name": "none"}, "fails": "not_found"}
+    ]
+  },
+  {
+    "name": "secrets: a missing permission is denied",
+    "steps": [
+      {"op": "secrets.given", "args": {"name": "token", "value": "s3cret"}},
+      {"op": "faults.fail_next", "args": {"operation": "secrets.get", "kind": "denied", "timing": "before"}},
+      {"op": "secrets.get", "args": {"name": "token"}, "fails": "denied"}
+    ]
+  },
+  {
+    "name": "clock: now returns UTC with milliseconds",
+    "steps": [
+      {"op": "clock.now", "args": {}, "returns": "2026-01-01T00:00:00.000Z"},
+      {"op": "clock.advance", "args": {"ms": 86400001}},
+      {"op": "clock.now", "args": {}, "returns": "2026-01-02T00:00:00.001Z"}
+    ]
+  }
+]

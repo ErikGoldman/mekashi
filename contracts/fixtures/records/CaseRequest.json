@@ -1,0 +1,81 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "case_id": "case-1",
+      "signal_ids": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "entities": [
+        {
+          "type": "ip",
+          "value": "203.0.113.9"
+        }
+      ],
+      "score": 87,
+      "reason": "three related signals",
+      "priority": "high"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "score above 100",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "signal_ids": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "entities": [
+          {
+            "type": "ip",
+            "value": "203.0.113.9"
+          }
+        ],
+        "score": 101,
+        "reason": "three related signals",
+        "priority": "high"
+      }
+    },
+    {
+      "why": "negative score",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "signal_ids": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        "entities": [
+          {
+            "type": "ip",
+            "value": "203.0.113.9"
+          }
+        ],
+        "score": -1,
+        "reason": "three related signals",
+        "priority": "high"
+      }
+    },
+    {
+      "why": "no signals",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "signal_ids": [],
+        "entities": [
+          {
+            "type": "ip",
+            "value": "203.0.113.9"
+          }
+        ],
+        "score": 87,
+        "reason": "three related signals",
+        "priority": "high"
+      }
+    }
+  ]
+}

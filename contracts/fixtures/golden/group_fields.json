@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "scope": {
+    "kind": "global"
+  },
+  "group_fields": [
+    {
+      "field": "src_endpoint.ip",
+      "entity_type": "ip"
+    },
+    {
+      "field": "device.hostname",
+      "entity_type": "hostname"
+    },
+    {
+      "field": "actor.user.name",
+      "entity_type": "user"
+    },
+    {
+      "field": "user.name",
+      "entity_type": "user"
+    }
+  ]
+}

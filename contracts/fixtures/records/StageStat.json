@@ -1,0 +1,56 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "stage": "parse",
+      "source_id": "syslog",
+      "window": {
+        "start": "2026-01-15T10:00:00.000Z",
+        "end": "2026-01-15T10:05:00.000Z"
+      },
+      "records_in": 10,
+      "records_out": 8,
+      "failures": 1,
+      "skipped": 1,
+      "bytes": 4096
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing skipped",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "stage": "parse",
+        "source_id": "syslog",
+        "window": {
+          "start": "2026-01-15T10:00:00.000Z",
+          "end": "2026-01-15T10:05:00.000Z"
+        },
+        "records_in": 10,
+        "records_out": 8,
+        "failures": 1,
+        "bytes": 4096
+      }
+    },
+    {
+      "why": "unknown stage",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "stage": "magic",
+        "source_id": "syslog",
+        "window": {
+          "start": "2026-01-15T10:00:00.000Z",
+          "end": "2026-01-15T10:05:00.000Z"
+        },
+        "records_in": 10,
+        "records_out": 8,
+        "failures": 1,
+        "skipped": 1,
+        "bytes": 4096
+      }
+    }
+  ]
+}

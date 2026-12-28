@@ -1,0 +1,274 @@
+{
+  "$defs": {
+    "SourceScope": {
+      "description": "Where a setting applies. A source without its own value follows the global value.",
+      "oneOf": [
+        {
+          "title": "AllSources",
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "type": "string", "const": "global" } }
+        },
+        {
+          "title": "OneSource",
+          "type": "object",
+          "required": ["kind", "source_id"],
+          "properties": {
+            "kind": { "type": "string", "const": "source" },
+            "source_id": { "$ref": "common.json#/$defs/SourceId" }
+          }
+        }
+      ]
+    },
+    "RawTtl": {
+      "oneOf": [
+        {
+          "title": "KeepForever",
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "type": "string", "const": "forever" } }
+        },
+        {
+          "title": "KeepDays",
+          "type": "object",
+          "required": ["kind", "days"],
+          "properties": {
+            "kind": { "type": "string", "const": "days" },
+            "days": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "RawTtlSetting": {
+      "description": "How long raw data is kept. The sweeper reads it at each run.",
+      "type": "object",
+      "required": ["schema_version", "scope", "raw_ttl"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/SourceScope" },
+        "raw_ttl": { "$ref": "settings.json#/$defs/RawTtl" }
+      }
+    },
+    "FieldPath": {
+      "description": "Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
+    },
+    "GroupField": {
+      "type": "object",
+      "required": ["field", "entity_type"],
+      "properties": {
+        "field": { "$ref": "settings.json#/$defs/FieldPath" },
+        "entity_type": { "$ref": "common.json#/$defs/EntityType" }
+      }
+    },
+    "GroupFieldsSetting": {
+      "description": "Fields copied into entities. A source's list replaces the global list.",
+      "type": "object",
+      "required": ["schema_version", "scope", "group_fields"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/SourceScope" },
+        "group_fields": {
+          "type": "array",
+          "items": { "$ref": "settings.json#/$defs/GroupField" }
+        }
+      }
+    },
+    "EntityTypeScope": {
+      "description": "Where a grouping setting applies. An entity type without its own value follows the global value.",
+      "oneOf": [
+        {
+          "title": "AllEntityTypes",
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "type": "string", "const": "global" } }
+        },
+        {
+          "title": "OneEntityType",
+          "type": "object",
+          "required": ["kind", "entity_type"],
+          "properties": {
+            "kind": { "type": "string", "const": "entity_type" },
+            "entity_type": { "$ref": "common.json#/$defs/EntityType" }
+          }
+        }
+      ]
+    },
+    "KeepLimit": {
+      "description": "How many signal IDs a live group record keeps.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2000
+    },
+    "GroupingSetting": {
+      "description": "Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.",
+      "type": "object",
+      "required": ["schema_version", "scope", "window_hours", "keep_severe", "keep_newest"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/EntityTypeScope" },
+        "window_hours": { "type": "integer", "minimum": 1 },
+        "keep_severe": { "$ref": "settings.json#/$defs/KeepLimit" },
+        "keep_newest": { "$ref": "settings.json#/$defs/KeepLimit" }
+      }
+    },
+    "BudgetScope": {
+      "oneOf": [
+        {
+          "title": "TotalBudget",
+          "type": "object",
+          "required": ["kind"],
+          "properties": { "kind": { "type": "string", "const": "total" } }
+        },
+        {
+          "title": "StageBudget",
+          "type": "object",
+          "required": ["kind", "stage"],
+          "properties": {
+            "kind": { "type": "string", "const": "stage" },
+            "stage": { "$ref": "common.json#/$defs/Stage" }
+          }
+        },
+        {
+          "title": "SourceBudget",
+          "type": "object",
+          "required": ["kind", "source_id"],
+          "properties": {
+            "kind": { "type": "string", "const": "source" },
+            "source_id": { "$ref": "common.json#/$defs/SourceId" }
+          }
+        }
+      ]
+    },
+    "BudgetMode": {
+      "description": "warn counts and alerts but never stops work. enforce can degrade, defer or deny.",
+      "type": "string",
+      "enum": ["warn", "enforce"]
+    },
+    "BudgetSetting": {
+      "type": "object",
+      "required": ["schema_version", "scope", "monthly_limit_microusd", "mode", "alert_percents", "alert_every_percent_after"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/BudgetScope" },
+        "monthly_limit_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
+        "mode": { "$ref": "settings.json#/$defs/BudgetMode" },
+        "alert_percents": {
+          "description": "Ascending. Default 50, 80, 100.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "alert_every_percent_after": {
+          "description": "After the last listed percent, alert again at each further step of this size. Default 50.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "ModelTask": {
+      "description": "What a model call is for. Code names a task and never a model.",
+      "type": "string",
+      "enum": ["parser_repair", "group_review", "investigate_simple", "investigate_complex", "draft_alert_payload"]
+    },
+    "ModelFeature": {
+      "type": "string",
+      "enum": ["structured_output", "tool_use"]
+    },
+    "RegisteredModel": {
+      "type": "object",
+      "required": ["schema_version", "name", "provider", "endpoint", "credential_ref", "input_microusd_per_million_tokens", "output_microusd_per_million_tokens", "context_limit_tokens", "features", "enabled", "may_receive_log_content"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "name": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "provider": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "endpoint": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "credential_ref": {
+          "description": "Name of a secret in the secret store. Never the secret itself.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "input_microusd_per_million_tokens": { "$ref": "gateways.json#/$defs/Microusd" },
+        "output_microusd_per_million_tokens": { "$ref": "gateways.json#/$defs/Microusd" },
+        "context_limit_tokens": { "type": "integer", "minimum": 1 },
+        "features": {
+          "type": "array",
+          "items": { "$ref": "settings.json#/$defs/ModelFeature" }
+        },
+        "enabled": { "type": "boolean" },
+        "may_receive_log_content": {
+          "description": "New models start with false.",
+          "type": "boolean"
+        }
+      }
+    },
+    "TaskAssignment": {
+      "description": "Names registered models for one task.",
+      "type": "object",
+      "required": ["schema_version", "task", "primary"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "task": { "$ref": "settings.json#/$defs/ModelTask" },
+        "primary": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "degraded": {
+          "description": "Used when the budget returns degraded.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "fallback": {
+          "description": "Used when the primary's provider is down.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        }
+      }
+    },
+    "AlertPayload": {
+      "description": "The JSON body a channel posts. Placeholders inside its text values are replaced: {{alert_id}}, {{kind}}, {{severity}}, {{title}}, {{body}}, {{link}} and {{created_at}}. The sender replaces them in the parsed JSON and never in its text form, so an alert cannot change the structure. The writer refuses an unknown placeholder before saving.",
+      "type": "object",
+      "additionalProperties": true
+    },
+    "AlertChannel": {
+      "description": "A webhook that receives alerts. Slack is a channel with a Slack-shaped payload. Every enabled channel receives every alert in version 1.",
+      "type": "object",
+      "required": ["schema_version", "channel_id", "name", "enabled", "url_ref", "payload"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "channel_id": { "$ref": "common.json#/$defs/Id" },
+        "name": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "enabled": { "type": "boolean" },
+        "url_ref": {
+          "description": "Name of the secret that holds the webhook URL. The URL is a secret because anyone who has a Slack webhook URL can post to it.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "authorization_ref": {
+          "description": "Name of the secret sent as the Authorization header. Absent when the URL is enough.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "payload": { "$ref": "settings.json#/$defs/AlertPayload" }
+      }
+    },
+    "SettingName": {
+      "type": "string",
+      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel"]
+    },
+    "SettingChange": {
+      "description": "History of one change to a setting. Values are the whole setting record before and after.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "setting", "changed_by", "changed_at"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "setting": { "$ref": "settings.json#/$defs/SettingName" },
+        "changed_by": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "changed_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "old_value": {
+          "description": "Absent when the setting did not exist before.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "new_value": {
+          "description": "Absent when an override was removed.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    }
+  }
+}

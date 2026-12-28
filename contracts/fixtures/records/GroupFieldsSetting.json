@@ -1,0 +1,83 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "global"
+      },
+      "group_fields": [
+        {
+          "field": "src_endpoint.ip",
+          "entity_type": "ip"
+        },
+        {
+          "field": "device.hostname",
+          "entity_type": "hostname"
+        },
+        {
+          "field": "actor.user.name",
+          "entity_type": "user"
+        },
+        {
+          "field": "user.name",
+          "entity_type": "user"
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing type",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "group_fields": [
+          {
+            "field": "src_endpoint.ip"
+          },
+          {
+            "field": "device.hostname",
+            "entity_type": "hostname"
+          },
+          {
+            "field": "actor.user.name",
+            "entity_type": "user"
+          },
+          {
+            "field": "user.name",
+            "entity_type": "user"
+          }
+        ]
+      }
+    },
+    {
+      "why": "field path with an empty part",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "group_fields": [
+          {
+            "field": "a..b",
+            "entity_type": "ip"
+          },
+          {
+            "field": "device.hostname",
+            "entity_type": "hostname"
+          },
+          {
+            "field": "actor.user.name",
+            "entity_type": "user"
+          },
+          {
+            "field": "user.name",
+            "entity_type": "user"
+          }
+        ]
+      }
+    }
+  ]
+}

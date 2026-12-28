@@ -1,0 +1,372 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+      "event_id": "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+      "record_id": "syslog-record-0",
+      "position": 1,
+      "raw_object_id": "syslog-raw-0",
+      "source_id": "syslog",
+      "parser_id": "syslog-parser",
+      "promotion_seq": 1,
+      "event_time": "2026-01-15T12:00:10.050Z",
+      "ocsf": {
+        "category_uid": 3,
+        "class_uid": 3002,
+        "activity_id": 1,
+        "type_uid": 300201,
+        "severity_id": 1,
+        "metadata": {
+          "version": "1.3.0",
+          "product": {
+            "name": "syslog",
+            "vendor_name": "IETF"
+          }
+        },
+        "message": "Failed password for deploy from 203.0.113.200 port 51000 ssh2",
+        "device": {
+          "hostname": "Web-1.example.com"
+        },
+        "status_id": 2,
+        "user": {
+          "name": "deploy"
+        },
+        "src_endpoint": {
+          "ip": "203.0.113.200",
+          "port": 51000
+        },
+        "unlisted_attribute": null
+      },
+      "entities": [
+        {
+          "type": "hostname",
+          "value": "web-1.example.com"
+        },
+        {
+          "type": "ip",
+          "value": "203.0.113.200"
+        },
+        {
+          "type": "user",
+          "value": "deploy"
+        }
+      ],
+      "unmapped": {
+        "facility": 4,
+        "severity": 6,
+        "app_name": "sshd",
+        "proc_id": "4021"
+      }
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
+      "event_id": "27d23076b28238ceba933e3989c6adad747b25f680203377b7a5f6f6faa07023",
+      "record_id": "cloudtrail-record-0",
+      "position": 0,
+      "raw_object_id": "cloudtrail-raw-0",
+      "source_id": "cloudtrail",
+      "parser_id": "cloudtrail-parser",
+      "promotion_seq": 1,
+      "event_time": "2026-01-15T10:00:05.000Z",
+      "ocsf": {
+        "category_uid": 6,
+        "class_uid": 6003,
+        "activity_id": 2,
+        "type_uid": 600302,
+        "severity_id": 1,
+        "metadata": {
+          "version": "1.3.0",
+          "product": {
+            "name": "CloudTrail",
+            "vendor_name": "AWS"
+          },
+          "uid": "0e1f0000-0000-4000-8000-000000000001",
+          "log_version": "1.09"
+        },
+        "status_id": 1,
+        "cloud": {
+          "provider": "AWS",
+          "region": "us-east-1",
+          "account": {
+            "uid": "123456789012"
+          }
+        },
+        "src_endpoint": {
+          "ip": "203.0.113.9"
+        },
+        "http_request": {
+          "user_agent": "aws-cli/2.17.0"
+        },
+        "api": {
+          "operation": "DescribeInstances",
+          "service": {
+            "name": "ec2.amazonaws.com"
+          },
+          "request": {
+            "uid": "0f1f0000-0000-4000-8000-000000000001"
+          }
+        },
+        "actor": {
+          "user": {
+            "name": "Alice",
+            "type": "IAMUser",
+            "uid": "AIDAEXAMPLEALICE",
+            "uid_alt": "arn:aws:iam::123456789012:user/Alice",
+            "account": {
+              "uid": "123456789012"
+            },
+            "credential_uid": "AKIAEXAMPLE"
+          }
+        }
+      },
+      "entities": [
+        {
+          "type": "ip",
+          "value": "203.0.113.9"
+        },
+        {
+          "type": "user",
+          "value": "alice"
+        }
+      ],
+      "unmapped": {
+        "requestParameters": {
+          "maxResults": 50
+        },
+        "responseElements": null,
+        "readOnly": true,
+        "eventType": "AwsApiCall",
+        "managementEvent": true,
+        "eventCategory": "Management"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing entities",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "event_id": "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+        "record_id": "syslog-record-0",
+        "position": 1,
+        "raw_object_id": "syslog-raw-0",
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 1,
+        "event_time": "2026-01-15T12:00:10.050Z",
+        "ocsf": {
+          "category_uid": 3,
+          "class_uid": 3002,
+          "activity_id": 1,
+          "type_uid": 300201,
+          "severity_id": 1,
+          "metadata": {
+            "version": "1.3.0",
+            "product": {
+              "name": "syslog",
+              "vendor_name": "IETF"
+            }
+          },
+          "message": "Failed password for deploy from 203.0.113.200 port 51000 ssh2",
+          "device": {
+            "hostname": "Web-1.example.com"
+          },
+          "status_id": 2,
+          "user": {
+            "name": "deploy"
+          },
+          "src_endpoint": {
+            "ip": "203.0.113.200",
+            "port": 51000
+          }
+        },
+        "unmapped": {
+          "facility": 4,
+          "severity": 6,
+          "app_name": "sshd",
+          "proc_id": "4021"
+        }
+      }
+    },
+    {
+      "why": "missing OCSF class",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "event_id": "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+        "record_id": "syslog-record-0",
+        "position": 1,
+        "raw_object_id": "syslog-raw-0",
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 1,
+        "event_time": "2026-01-15T12:00:10.050Z",
+        "ocsf": {
+          "category_uid": 3,
+          "activity_id": 1,
+          "type_uid": 300201,
+          "severity_id": 1,
+          "metadata": {
+            "version": "1.3.0",
+            "product": {
+              "name": "syslog",
+              "vendor_name": "IETF"
+            }
+          },
+          "message": "Failed password for deploy from 203.0.113.200 port 51000 ssh2",
+          "device": {
+            "hostname": "Web-1.example.com"
+          },
+          "status_id": 2,
+          "user": {
+            "name": "deploy"
+          },
+          "src_endpoint": {
+            "ip": "203.0.113.200",
+            "port": 51000
+          }
+        },
+        "entities": [
+          {
+            "type": "hostname",
+            "value": "web-1.example.com"
+          },
+          {
+            "type": "ip",
+            "value": "203.0.113.200"
+          },
+          {
+            "type": "user",
+            "value": "deploy"
+          }
+        ],
+        "unmapped": {
+          "facility": 4,
+          "severity": 6,
+          "app_name": "sshd",
+          "proc_id": "4021"
+        }
+      }
+    },
+    {
+      "why": "empty entity value",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "event_id": "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+        "record_id": "syslog-record-0",
+        "position": 1,
+        "raw_object_id": "syslog-raw-0",
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 1,
+        "event_time": "2026-01-15T12:00:10.050Z",
+        "ocsf": {
+          "category_uid": 3,
+          "class_uid": 3002,
+          "activity_id": 1,
+          "type_uid": 300201,
+          "severity_id": 1,
+          "metadata": {
+            "version": "1.3.0",
+            "product": {
+              "name": "syslog",
+              "vendor_name": "IETF"
+            }
+          },
+          "message": "Failed password for deploy from 203.0.113.200 port 51000 ssh2",
+          "device": {
+            "hostname": "Web-1.example.com"
+          },
+          "status_id": 2,
+          "user": {
+            "name": "deploy"
+          },
+          "src_endpoint": {
+            "ip": "203.0.113.200",
+            "port": 51000
+          }
+        },
+        "entities": [
+          {
+            "type": "hostname",
+            "value": ""
+          },
+          {
+            "type": "ip",
+            "value": "203.0.113.200"
+          },
+          {
+            "type": "user",
+            "value": "deploy"
+          }
+        ],
+        "unmapped": {
+          "facility": 4,
+          "severity": 6,
+          "app_name": "sshd",
+          "proc_id": "4021"
+        }
+      }
+    },
+    {
+      "why": "unmapped is not an object",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "event_id": "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+        "record_id": "syslog-record-0",
+        "position": 1,
+        "raw_object_id": "syslog-raw-0",
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 1,
+        "event_time": "2026-01-15T12:00:10.050Z",
+        "ocsf": {
+          "category_uid": 3,
+          "class_uid": 3002,
+          "activity_id": 1,
+          "type_uid": 300201,
+          "severity_id": 1,
+          "metadata": {
+            "version": "1.3.0",
+            "product": {
+              "name": "syslog",
+              "vendor_name": "IETF"
+            }
+          },
+          "message": "Failed password for deploy from 203.0.113.200 port 51000 ssh2",
+          "device": {
+            "hostname": "Web-1.example.com"
+          },
+          "status_id": 2,
+          "user": {
+            "name": "deploy"
+          },
+          "src_endpoint": {
+            "ip": "203.0.113.200",
+            "port": 51000
+          }
+        },
+        "entities": [
+          {
+            "type": "hostname",
+            "value": "web-1.example.com"
+          },
+          {
+            "type": "ip",
+            "value": "203.0.113.200"
+          },
+          {
+            "type": "user",
+            "value": "deploy"
+          }
+        ],
+        "unmapped": []
+      }
+    }
+  ]
+}

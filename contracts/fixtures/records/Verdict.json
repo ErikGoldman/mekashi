@@ -1,0 +1,27 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "case_id": "case-1",
+      "user": "analyst@example.com",
+      "decided_at": "2026-01-15T10:00:00.000Z",
+      "label": "true_positive",
+      "note": ""
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown label",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "user": "analyst@example.com",
+        "decided_at": "2026-01-15T10:00:00.000Z",
+        "label": "maybe",
+        "note": ""
+      }
+    }
+  ]
+}

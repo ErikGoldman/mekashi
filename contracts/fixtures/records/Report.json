@@ -1,0 +1,130 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "case_id": "case-1",
+      "status": "root_cause_found",
+      "root_cause": {
+        "claim": "A guessed password.",
+        "queries": [
+          {
+            "query": "SELECT 1",
+            "result_path": "reports/case-1/q1.json"
+          }
+        ]
+      },
+      "confidence": "high",
+      "evidence": [
+        {
+          "claim": "Five failures, then a success.",
+          "queries": [
+            {
+              "query": "SELECT 1",
+              "result_path": "reports/case-1/q1.json"
+            }
+          ]
+        }
+      ],
+      "next_step": "Reset the password.",
+      "cost_microusd": 125000
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "case_id": "case-1",
+      "status": "unfinished",
+      "confidence": "low",
+      "evidence": [],
+      "next_step": "Reset the password.",
+      "cost_microusd": 125000
+    }
+  ],
+  "invalid": [
+    {
+      "why": "claim without a query",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "status": "root_cause_found",
+        "root_cause": {
+          "claim": "A guessed password.",
+          "queries": [
+            {
+              "query": "SELECT 1",
+              "result_path": "reports/case-1/q1.json"
+            }
+          ]
+        },
+        "confidence": "high",
+        "evidence": [
+          {
+            "claim": "Five failures, then a success.",
+            "queries": []
+          }
+        ],
+        "next_step": "Reset the password.",
+        "cost_microusd": 125000
+      }
+    },
+    {
+      "why": "root cause without a query",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "status": "root_cause_found",
+        "root_cause": {
+          "claim": "A guessed password."
+        },
+        "confidence": "high",
+        "evidence": [
+          {
+            "claim": "Five failures, then a success.",
+            "queries": [
+              {
+                "query": "SELECT 1",
+                "result_path": "reports/case-1/q1.json"
+              }
+            ]
+          }
+        ],
+        "next_step": "Reset the password.",
+        "cost_microusd": 125000
+      }
+    },
+    {
+      "why": "negative cost",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "case_id": "case-1",
+        "status": "root_cause_found",
+        "root_cause": {
+          "claim": "A guessed password.",
+          "queries": [
+            {
+              "query": "SELECT 1",
+              "result_path": "reports/case-1/q1.json"
+            }
+          ]
+        },
+        "confidence": "high",
+        "evidence": [
+          {
+            "claim": "Five failures, then a success.",
+            "queries": [
+              {
+                "query": "SELECT 1",
+                "result_path": "reports/case-1/q1.json"
+              }
+            ]
+          }
+        ],
+        "next_step": "Reset the password.",
+        "cost_microusd": -1
+      }
+    }
+  ]
+}

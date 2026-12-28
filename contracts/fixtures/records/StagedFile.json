@@ -1,0 +1,24 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "batch_id": "detect-1",
+      "table": "signal_entities",
+      "staged_path": "staged/signal_entities/detect-1.parquet",
+      "row_count": 3
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing batch_id",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "table": "signal_entities",
+        "staged_path": "staged/signal_entities/detect-1.parquet",
+        "row_count": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,187 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "c06c56c2a7792ec72cf680c066b4de93",
+    "event_id": "60d68cab7188cd9580bd8dfee03d719ada1939c4d51444c46f8dce77b4c9b3ff",
+    "record_id": "google_workspace-record-0",
+    "position": 0,
+    "raw_object_id": "google_workspace-raw-0",
+    "source_id": "google_workspace",
+    "parser_id": "google_workspace-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T11:00:00.101Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "Workspace",
+          "vendor_name": "Google"
+        },
+        "uid": "-1000000000000000001",
+        "log_name": "login",
+        "tenant_uid": "C00example"
+      },
+      "status_id": 1,
+      "src_endpoint": {
+        "ip": "192.0.2.44"
+      },
+      "user": {
+        "name": "Bob@example.com",
+        "email_addr": "Bob@example.com",
+        "uid": "100000000000000000001"
+      }
+    },
+    "entities": [
+      {
+        "type": "ip",
+        "value": "192.0.2.44"
+      },
+      {
+        "type": "user",
+        "value": "bob@example.com"
+      }
+    ],
+    "unmapped": {
+      "type": "login",
+      "name": "login_success",
+      "parameters": [
+        {
+          "name": "login_type",
+          "value": "google_password"
+        },
+        {
+          "name": "login_challenge_method",
+          "multiValue": [
+            "password",
+            "security_key"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "c06c56c2a7792ec72cf680c066b4de93",
+    "event_id": "a274548d5bfba937f988723869af30d8e02ff15882deccbbd202c7b483e8b13a",
+    "record_id": "google_workspace-record-0",
+    "position": 1,
+    "raw_object_id": "google_workspace-raw-0",
+    "source_id": "google_workspace",
+    "parser_id": "google_workspace-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T11:30:12.500Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "Workspace",
+          "vendor_name": "Google"
+        },
+        "uid": "-1000000000000000002",
+        "log_name": "login",
+        "tenant_uid": "C00example"
+      },
+      "status_id": 2,
+      "src_endpoint": {
+        "ip": "203.0.113.77"
+      },
+      "user": {
+        "name": "Bob@example.com",
+        "email_addr": "Bob@example.com",
+        "uid": "100000000000000000001"
+      }
+    },
+    "entities": [
+      {
+        "type": "ip",
+        "value": "203.0.113.77"
+      },
+      {
+        "type": "user",
+        "value": "bob@example.com"
+      }
+    ],
+    "unmapped": {
+      "type": "login",
+      "name": "login_failure",
+      "parameters": [
+        {
+          "name": "login_type",
+          "value": "google_password"
+        },
+        {
+          "name": "login_failure_type",
+          "value": "login_failure_invalid_password"
+        }
+      ]
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "ac42c2ff20afd41ee21547e9ca3afe7d",
+    "event_id": "a3e040ced027c471dddaaf4b791fc149c6065d6332b9759ae09ad218cffffde7",
+    "record_id": "google_workspace-record-1",
+    "position": 0,
+    "raw_object_id": "google_workspace-raw-0",
+    "source_id": "google_workspace",
+    "parser_id": "google_workspace-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T11:31:40.007Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "Workspace",
+          "vendor_name": "Google"
+        },
+        "uid": "-1000000000000000003",
+        "log_name": "login",
+        "tenant_uid": "C00example"
+      },
+      "status_id": 0,
+      "src_endpoint": {
+        "ip": "203.0.113.77"
+      },
+      "user": {
+        "name": "Bob@example.com",
+        "email_addr": "Bob@example.com",
+        "uid": "100000000000000000001"
+      }
+    },
+    "entities": [
+      {
+        "type": "ip",
+        "value": "203.0.113.77"
+      },
+      {
+        "type": "user",
+        "value": "bob@example.com"
+      }
+    ],
+    "unmapped": {
+      "type": "login",
+      "name": "suspicious_login",
+      "parameters": [
+        {
+          "name": "affected_email_address",
+          "value": "bob@example.com"
+        }
+      ]
+    }
+  }
+]

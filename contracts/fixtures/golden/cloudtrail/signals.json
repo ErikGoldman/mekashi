@@ -1,0 +1,60 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
+    "signal_id": "f29b58011e7e3c7ff968f1acc5c72b459675b111888b2826614d894c7e2ff69c",
+    "rule_id": "aws_cloudtrail_stopped",
+    "rule_version": 1,
+    "window": {
+      "start": "2026-01-15T10:02:00.000Z",
+      "end": "2026-01-15T10:03:00.000Z"
+    },
+    "event_ids": [
+      "6f96670f49762e98389e942ae7044950fd75a5c0fb068feb9bb559a815c407a1"
+    ],
+    "source_id": "cloudtrail",
+    "entities": [
+      {
+        "type": "ip",
+        "value": "203.0.113.9"
+      },
+      {
+        "type": "user",
+        "value": "alice"
+      }
+    ],
+    "severity": "high",
+    "mandatory": true,
+    "event_time": "2026-01-15T10:02:41.000Z",
+    "is_replay": false
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "21bef7e6908b93eeb28aebb273b6bef8",
+    "signal_id": "a3ba8b77960cd8ea2682e982ab4eb22eed1e0393b6236db4d90d0ab6af062d92",
+    "rule_id": "aws_root_login_without_mfa",
+    "rule_version": 1,
+    "window": {
+      "start": "2026-01-15T10:05:00.000Z",
+      "end": "2026-01-15T10:06:00.000Z"
+    },
+    "event_ids": [
+      "0bf9eb2917e6052ca89a8bf55963902ee03ea2da9bbba355e89c6ec35389cd8c"
+    ],
+    "source_id": "cloudtrail",
+    "entities": [
+      {
+        "type": "ip",
+        "value": "198.51.100.23"
+      },
+      {
+        "type": "user",
+        "value": "root"
+      }
+    ],
+    "severity": "medium",
+    "mandatory": false,
+    "event_time": "2026-01-15T10:05:00.000Z",
+    "is_replay": false
+  }
+]

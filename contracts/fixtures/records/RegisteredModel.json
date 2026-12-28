@@ -1,0 +1,58 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "name": "example-model",
+      "provider": "example",
+      "endpoint": "https://models.example.com/v1",
+      "credential_ref": "models/example",
+      "input_microusd_per_million_tokens": 3000000,
+      "output_microusd_per_million_tokens": 15000000,
+      "context_limit_tokens": 200000,
+      "features": [
+        "structured_output",
+        "tool_use"
+      ],
+      "enabled": true,
+      "may_receive_log_content": false
+    }
+  ],
+  "invalid": [
+    {
+      "why": "log content switch left out",
+      "value": {
+        "schema_version": 1,
+        "name": "example-model",
+        "provider": "example",
+        "endpoint": "https://models.example.com/v1",
+        "credential_ref": "models/example",
+        "input_microusd_per_million_tokens": 3000000,
+        "output_microusd_per_million_tokens": 15000000,
+        "context_limit_tokens": 200000,
+        "features": [
+          "structured_output",
+          "tool_use"
+        ],
+        "enabled": true
+      }
+    },
+    {
+      "why": "unknown feature",
+      "value": {
+        "schema_version": 1,
+        "name": "example-model",
+        "provider": "example",
+        "endpoint": "https://models.example.com/v1",
+        "credential_ref": "models/example",
+        "input_microusd_per_million_tokens": 3000000,
+        "output_microusd_per_million_tokens": 15000000,
+        "context_limit_tokens": 200000,
+        "features": [
+          "telepathy"
+        ],
+        "enabled": true,
+        "may_receive_log_content": false
+      }
+    }
+  ]
+}

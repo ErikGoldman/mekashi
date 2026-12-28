@@ -1,0 +1,6 @@
+<78>1 2026-01-15T12:00:01.000Z Web-1.example.com cron 880 - - (root) CMD (run-parts /etc/cron.hourly)
+<38>1 2026-01-15T12:00:10.050Z Web-1.example.com sshd 4021 - - Failed password for deploy from 203.0.113.200 port 51000 ssh2
+<38>1 2026-01-15T12:00:14.150Z Web-1.example.com sshd 4021 - - Failed password for deploy from 203.0.113.200 port 51001 ssh2
+<38>1 2026-01-15T12:00:18.250Z Web-1.example.com sshd 4021 - - Failed password for deploy from 203.0.113.200 port 51002 ssh2
+<38>1 2026-01-15T12:00:22.350Z Web-1.example.com sshd 4021 - - Failed password for deploy from 203.0.113.200 port 51003 ssh2
+<38>1 2026-01-15T12:00:26.450Z Web-1.example.com sshd 4021 - - Failed password for deploy from 203.0.113.200 port 51004 ssh2

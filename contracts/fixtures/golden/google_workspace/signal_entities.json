@@ -1,0 +1,24 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "ac42c2ff20afd41ee21547e9ca3afe7d",
+    "entity_type": "ip",
+    "entity_value": "203.0.113.77",
+    "event_time": "2026-01-15T11:31:40.007Z",
+    "signal_id": "275c1bbb6ae57e09723e3a7aaca08102b136291dc6f39ebbe86de3a73e5a1a62",
+    "source_id": "google_workspace",
+    "rule_id": "google_suspicious_login",
+    "severity": "high"
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "ac42c2ff20afd41ee21547e9ca3afe7d",
+    "entity_type": "user",
+    "entity_value": "bob@example.com",
+    "event_time": "2026-01-15T11:31:40.007Z",
+    "signal_id": "275c1bbb6ae57e09723e3a7aaca08102b136291dc6f39ebbe86de3a73e5a1a62",
+    "source_id": "google_workspace",
+    "rule_id": "google_suspicious_login",
+    "severity": "high"
+  }
+]

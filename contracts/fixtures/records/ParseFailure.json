@@ -1,0 +1,48 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "raw_object_id": "raw-1",
+      "record_index": 0,
+      "record_id": "rec-1",
+      "source_id": "syslog",
+      "parser_id": "syslog-parser",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "error": "no timestamp",
+      "state": "open"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown state",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "raw_object_id": "raw-1",
+        "record_index": 0,
+        "record_id": "rec-1",
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "error": "no timestamp",
+        "state": "ignored"
+      }
+    },
+    {
+      "why": "empty error",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "raw_object_id": "raw-1",
+        "record_index": 0,
+        "record_id": "rec-1",
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "error": "",
+        "state": "open"
+      }
+    }
+  ]
+}

@@ -1,0 +1,2137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Alert": {
+      "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "alert_id",
+        "kind",
+        "severity",
+        "title",
+        "body",
+        "created_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "alert_id": {
+          "description": "The same for a retry of the same alert, so each channel receives it once in normal operation.",
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "$ref": "#/$defs/AlertKind"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "title": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "body": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "link": {
+          "description": "Console page with the details. Its placeholder becomes empty text when it is absent.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      }
+    },
+    "AlertChannel": {
+      "description": "A webhook that receives alerts. Slack is a channel with a Slack-shaped payload. Every enabled channel receives every alert in version 1.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "channel_id",
+        "name",
+        "enabled",
+        "url_ref",
+        "payload"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "channel_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "name": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "url_ref": {
+          "description": "Name of the secret that holds the webhook URL. The URL is a secret because anyone who has a Slack webhook URL can post to it.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "authorization_ref": {
+          "description": "Name of the secret sent as the Authorization header. Absent when the URL is enough.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "payload": {
+          "$ref": "#/$defs/AlertPayload"
+        }
+      }
+    },
+    "AlertKind": {
+      "type": "string",
+      "enum": [
+        "budget_threshold",
+        "ingest_cap_reached",
+        "work_skipped",
+        "human_review_needed",
+        "report_ready"
+      ]
+    },
+    "AlertPayload": {
+      "description": "The JSON body a channel posts. Placeholders inside its text values are replaced: {{alert_id}}, {{kind}}, {{severity}}, {{title}}, {{body}}, {{link}} and {{created_at}}. The sender replaces them in the parsed JSON and never in its text form, so an alert cannot change the structure. The writer refuses an unknown placeholder before saving.",
+      "type": "object",
+      "additionalProperties": true
+    },
+    "Authorization": {
+      "oneOf": [
+        {
+          "title": "FullAuthorization",
+          "type": "object",
+          "required": [
+            "decision",
+            "hold_id"
+          ],
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "full"
+            },
+            "hold_id": {
+              "$ref": "#/$defs/Id"
+            }
+          }
+        },
+        {
+          "title": "DegradedAuthorization",
+          "type": "object",
+          "required": [
+            "decision",
+            "hold_id",
+            "tier"
+          ],
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "degraded"
+            },
+            "hold_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "tier": {
+              "$ref": "#/$defs/DegradedTier"
+            }
+          }
+        },
+        {
+          "title": "DeferredAuthorization",
+          "type": "object",
+          "required": [
+            "decision",
+            "until"
+          ],
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "defer"
+            },
+            "until": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          }
+        },
+        {
+          "title": "DeniedAuthorization",
+          "type": "object",
+          "required": [
+            "decision",
+            "reason"
+          ],
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "deny"
+            },
+            "reason": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          }
+        }
+      ]
+    },
+    "BatchCommitted": {
+      "description": "One raw object's rows are visible in a table. Written by Storage.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "table",
+        "raw_object_id",
+        "snapshot_id",
+        "is_replay"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "raw_object_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "snapshot_id": {
+          "$ref": "#/$defs/SnapshotId"
+        },
+        "is_replay": {
+          "type": "boolean"
+        }
+      }
+    },
+    "BlobPath": {
+      "description": "A blob path under one of the prefixes in the storage layout.",
+      "type": "string",
+      "pattern": "^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
+    },
+    "BudgetMode": {
+      "description": "warn counts and alerts but never stops work. enforce can degrade, defer or deny.",
+      "type": "string",
+      "enum": [
+        "warn",
+        "enforce"
+      ]
+    },
+    "BudgetScope": {
+      "oneOf": [
+        {
+          "title": "TotalBudget",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "total"
+            }
+          }
+        },
+        {
+          "title": "StageBudget",
+          "type": "object",
+          "required": [
+            "kind",
+            "stage"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stage"
+            },
+            "stage": {
+              "$ref": "#/$defs/Stage"
+            }
+          }
+        },
+        {
+          "title": "SourceBudget",
+          "type": "object",
+          "required": [
+            "kind",
+            "source_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "source"
+            },
+            "source_id": {
+              "$ref": "#/$defs/SourceId"
+            }
+          }
+        }
+      ]
+    },
+    "BudgetSetting": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "monthly_limit_microusd",
+        "mode",
+        "alert_percents",
+        "alert_every_percent_after"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/BudgetScope"
+        },
+        "monthly_limit_microusd": {
+          "$ref": "#/$defs/Microusd"
+        },
+        "mode": {
+          "$ref": "#/$defs/BudgetMode"
+        },
+        "alert_percents": {
+          "description": "Ascending. Default 50, 80, 100.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "alert_every_percent_after": {
+          "description": "After the last listed percent, alert again at each further step of this size. Default 50.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "BudgetTier": {
+      "description": "How the budget let the work run. skipped covers both defer and deny.",
+      "type": "string",
+      "enum": [
+        "full",
+        "degraded",
+        "skipped"
+      ]
+    },
+    "CaseChange": {
+      "type": "string",
+      "enum": [
+        "opened",
+        "signals_added",
+        "merged",
+        "report_received",
+        "verdict_recorded",
+        "closed",
+        "reopened"
+      ]
+    },
+    "CaseHistory": {
+      "description": "Row of case_history.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "case_id",
+        "changed_at",
+        "change",
+        "signal_ids",
+        "actor"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "case_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "changed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "change": {
+          "$ref": "#/$defs/CaseChange"
+        },
+        "signal_ids": {
+          "description": "Signals this change added. Empty for changes that add none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Sha256"
+          }
+        },
+        "actor": {
+          "description": "The stage or user that made the change.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "merged_into_case_id": {
+          "description": "Present only when change is merged.",
+          "$ref": "#/$defs/Id"
+        }
+      }
+    },
+    "CaseRequest": {
+      "description": "Asks for an investigation. Written by Scoring.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "case_id",
+        "signal_ids",
+        "entities",
+        "score",
+        "reason",
+        "priority"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "case_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "signal_ids": {
+          "$ref": "#/$defs/CaseSignalIds"
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
+        "score": {
+          "$ref": "#/$defs/Score"
+        },
+        "reason": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        }
+      }
+    },
+    "CaseSignalIds": {
+      "description": "At least one signal.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/Sha256"
+      }
+    },
+    "Confidence": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "CostLogEntry": {
+      "description": "Row of cost_log. One per settled hold.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "hold_id",
+        "request_id",
+        "stage",
+        "settled_at",
+        "max_cost_microusd",
+        "actual_cost_microusd",
+        "overrun"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "hold_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "request_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage"
+        },
+        "source_id": {
+          "description": "Absent when the spending belongs to no single source.",
+          "$ref": "#/$defs/SourceId"
+        },
+        "settled_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "max_cost_microusd": {
+          "$ref": "#/$defs/Microusd"
+        },
+        "actual_cost_microusd": {
+          "$ref": "#/$defs/Microusd"
+        },
+        "overrun": {
+          "type": "boolean"
+        },
+        "model_name": {
+          "description": "Present only for model calls.",
+          "$ref": "#/$defs/NonEmptyText"
+        }
+      }
+    },
+    "DegradedTier": {
+      "description": "Degradation level. 1 is the mildest.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "Entity": {
+      "description": "A typed value that signals are grouped by. Two entities match when both type and value are equal, so the value is already normalized.",
+      "type": "object",
+      "required": [
+        "type",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "value": {
+          "$ref": "#/$defs/NonEmptyText"
+        }
+      }
+    },
+    "EntityType": {
+      "description": "Type of an entity, such as ip, hostname or user. Users can add their own types.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+    },
+    "EntityTypeScope": {
+      "description": "Where a grouping setting applies. An entity type without its own value follows the global value.",
+      "oneOf": [
+        {
+          "title": "AllEntityTypes",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "global"
+            }
+          }
+        },
+        {
+          "title": "OneEntityType",
+          "type": "object",
+          "required": [
+            "kind",
+            "entity_type"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "entity_type"
+            },
+            "entity_type": {
+              "$ref": "#/$defs/EntityType"
+            }
+          }
+        }
+      ]
+    },
+    "Envelope": {
+      "description": "One request body as received, before any parsing. Written by Ingest.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "record_id",
+        "source_id",
+        "received_at",
+        "content_type",
+        "body"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "record_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "received_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "content_type": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "body": {
+          "$ref": "#/$defs/EnvelopeBody"
+        }
+      }
+    },
+    "EnvelopeBody": {
+      "description": "The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.",
+      "oneOf": [
+        {
+          "title": "InlineBody",
+          "type": "object",
+          "required": [
+            "kind",
+            "base64"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "inline"
+            },
+            "base64": {
+              "type": "string",
+              "contentEncoding": "base64"
+            }
+          }
+        },
+        {
+          "title": "StoredBody",
+          "type": "object",
+          "required": [
+            "kind",
+            "path"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "stored"
+            },
+            "path": {
+              "$ref": "#/$defs/BlobPath"
+            }
+          }
+        }
+      ]
+    },
+    "ErrorKind": {
+      "description": "Every error from a portable interface is one of these. retryable: try again later, and the write may or may not have happened. conflict: another writer won. not_found: no such object. denied: missing permission. permanent: the same call will never work.",
+      "type": "string",
+      "enum": [
+        "retryable",
+        "conflict",
+        "not_found",
+        "denied",
+        "permanent"
+      ]
+    },
+    "Event": {
+      "description": "One normalized event, and one row of the events table. Written by Parsers.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "event_id",
+        "record_id",
+        "position",
+        "raw_object_id",
+        "source_id",
+        "parser_id",
+        "promotion_seq",
+        "event_time",
+        "ocsf",
+        "entities",
+        "unmapped"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "event_id": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "record_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "position": {
+          "description": "Position of this event in its record's parser output, from zero.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "raw_object_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "parser_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "promotion_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "event_time": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "ocsf": {
+          "$ref": "#/$defs/OcsfFields"
+        },
+        "entities": {
+          "description": "Values of the source's group fields, without duplicates, sorted by type and then value.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
+        "unmapped": {
+          "description": "Source fields with no OCSF attribute, unchanged.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "FieldPath": {
+      "description": "Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
+    },
+    "GroupField": {
+      "type": "object",
+      "required": [
+        "field",
+        "entity_type"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/FieldPath"
+        },
+        "entity_type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      }
+    },
+    "GroupFieldsSetting": {
+      "description": "Fields copied into entities. A source's list replaces the global list.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "group_fields"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/SourceScope"
+        },
+        "group_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupField"
+          }
+        }
+      }
+    },
+    "GroupModelResult": {
+      "description": "not_run means no model gave an answer. It never means the group is benign.",
+      "type": "string",
+      "enum": [
+        "escalate",
+        "do_not_escalate",
+        "not_run"
+      ]
+    },
+    "GroupReview": {
+      "description": "Row of group_reviews.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "entity_type",
+        "entity_value",
+        "window_start",
+        "reviewed_at",
+        "math_score",
+        "model_result",
+        "reason",
+        "budget_tier"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "entity_type": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "entity_value": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "window_start": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "reviewed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "math_score": {
+          "$ref": "#/$defs/Score"
+        },
+        "model_result": {
+          "$ref": "#/$defs/GroupModelResult"
+        },
+        "reason": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "budget_tier": {
+          "$ref": "#/$defs/BudgetTier"
+        }
+      }
+    },
+    "GroupingSetting": {
+      "description": "Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "window_hours",
+        "keep_severe",
+        "keep_newest"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/EntityTypeScope"
+        },
+        "window_hours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "keep_severe": {
+          "$ref": "#/$defs/KeepLimit"
+        },
+        "keep_newest": {
+          "$ref": "#/$defs/KeepLimit"
+        }
+      }
+    },
+    "Id": {
+      "description": "An opaque identifier assigned by the stage that creates the record.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "KeepLimit": {
+      "description": "How many signal IDs a live group record keeps.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2000
+    },
+    "Microusd": {
+      "description": "Money in millionths of a US dollar.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "ModelFeature": {
+      "type": "string",
+      "enum": [
+        "structured_output",
+        "tool_use"
+      ]
+    },
+    "ModelInput": {
+      "description": "Log content only ever goes in untrusted, where the gateway marks it as data and never as an instruction.",
+      "type": "object",
+      "required": [
+        "instructions",
+        "untrusted"
+      ],
+      "properties": {
+        "instructions": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "untrusted": {
+          "type": "array",
+          "items": {
+            "title": "UntrustedContent",
+            "type": "object",
+            "required": [
+              "label",
+              "content"
+            ],
+            "properties": {
+              "label": {
+                "description": "Names the content for the model. Chosen by code, never copied from a log.",
+                "$ref": "#/$defs/NonEmptyText"
+              },
+              "content": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ModelOutcome": {
+      "description": "Only completed carries an answer. The other three mean the work was skipped, and the caller records that.",
+      "oneOf": [
+        {
+          "title": "ModelCompleted",
+          "type": "object",
+          "required": [
+            "outcome",
+            "output",
+            "cost_microusd"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "completed"
+            },
+            "output": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "cost_microusd": {
+              "$ref": "#/$defs/Microusd"
+            },
+            "degraded_tier": {
+              "description": "Present when the budget returned degraded.",
+              "$ref": "#/$defs/DegradedTier"
+            }
+          }
+        },
+        {
+          "title": "ModelDeferred",
+          "type": "object",
+          "required": [
+            "outcome",
+            "until"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "deferred"
+            },
+            "until": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          }
+        },
+        {
+          "title": "ModelDenied",
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "denied"
+            },
+            "reason": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          }
+        },
+        {
+          "title": "ModelUnavailable",
+          "description": "No assigned model is usable.",
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "no_usable_model"
+            },
+            "reason": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          }
+        }
+      ]
+    },
+    "ModelRequest": {
+      "type": "object",
+      "required": [
+        "context",
+        "purpose",
+        "input",
+        "output_schema",
+        "max_cost_microusd"
+      ],
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/SpendContext"
+        },
+        "purpose": {
+          "$ref": "#/$defs/ModelTask"
+        },
+        "input": {
+          "$ref": "#/$defs/ModelInput"
+        },
+        "output_schema": {
+          "description": "JSON Schema the output must satisfy.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "max_cost_microusd": {
+          "$ref": "#/$defs/Microusd"
+        }
+      }
+    },
+    "ModelTask": {
+      "description": "What a model call is for. Code names a task and never a model.",
+      "type": "string",
+      "enum": [
+        "parser_repair",
+        "group_review",
+        "investigate_simple",
+        "investigate_complex",
+        "draft_alert_payload"
+      ]
+    },
+    "NonEmptyText": {
+      "type": "string",
+      "minLength": 1
+    },
+    "OcsfFields": {
+      "description": "The event in OCSF form. The listed fields are always present and every other OCSF attribute is kept as is. OCSF's own time attribute is left out because event_time carries it.",
+      "type": "object",
+      "required": [
+        "category_uid",
+        "class_uid",
+        "activity_id",
+        "type_uid",
+        "severity_id",
+        "metadata"
+      ],
+      "properties": {
+        "category_uid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "class_uid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activity_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "type_uid": {
+          "description": "class_uid * 100 + activity_id.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "severity_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "metadata": {
+          "$ref": "#/$defs/OcsfMetadata"
+        }
+      },
+      "additionalProperties": {
+        "description": "Any other OCSF attribute."
+      }
+    },
+    "OcsfMetadata": {
+      "type": "object",
+      "required": [
+        "version",
+        "product"
+      ],
+      "properties": {
+        "version": {
+          "description": "OCSF schema version.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "product": {
+          "type": "object",
+          "title": "OcsfProduct",
+          "required": [
+            "name",
+            "vendor_name"
+          ],
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/NonEmptyText"
+            },
+            "vendor_name": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          },
+          "additionalProperties": {
+            "description": "Any other OCSF attribute."
+          }
+        }
+      },
+      "additionalProperties": {
+        "description": "Any other OCSF attribute."
+      }
+    },
+    "ParseFailure": {
+      "description": "One record the parser could not turn into events. Written by Parsers.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "raw_object_id",
+        "record_index",
+        "record_id",
+        "source_id",
+        "parser_id",
+        "fingerprint",
+        "error",
+        "state"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "raw_object_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "record_index": {
+          "description": "Position of the envelope in the raw object, from zero.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "record_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "parser_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "fingerprint": {
+          "description": "Same for failures with the same cause, so one repair job covers them all.",
+          "$ref": "#/$defs/Sha256"
+        },
+        "error": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "state": {
+          "$ref": "#/$defs/ParseFailureState"
+        }
+      }
+    },
+    "ParseFailureState": {
+      "description": "Raw data is kept while a failure is open or in_repair. Only resolved and discarded release it.",
+      "type": "string",
+      "enum": [
+        "open",
+        "in_repair",
+        "resolved",
+        "discarded"
+      ]
+    },
+    "ParsedBatch": {
+      "description": "Events parsed from one raw object, staged for commit to the events table. Written by Parsers.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "raw_object_id",
+        "parser_id",
+        "promotion_seq",
+        "staged_path",
+        "event_count",
+        "failure_count"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "raw_object_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "parser_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "promotion_seq": {
+          "description": "Increases with every parser promotion or rollback. The highest value wins.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "staged_path": {
+          "$ref": "#/$defs/BlobPath"
+        },
+        "event_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failure_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "is_replay": {
+          "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
+          "type": "boolean"
+        }
+      }
+    },
+    "Priority": {
+      "description": "Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.",
+      "type": "string",
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "mandatory"
+      ]
+    },
+    "QueryEstimate": {
+      "type": "object",
+      "required": [
+        "scanned_bytes",
+        "cost_microusd"
+      ],
+      "properties": {
+        "scanned_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_microusd": {
+          "$ref": "#/$defs/Microusd"
+        }
+      }
+    },
+    "QueryEvidence": {
+      "type": "object",
+      "required": [
+        "query",
+        "result_path"
+      ],
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "result_path": {
+          "description": "Saved result of the query, under reports/.",
+          "$ref": "#/$defs/BlobPath"
+        }
+      }
+    },
+    "QueryPage": {
+      "description": "Rows in result order. Each row has one value per column.",
+      "type": "object",
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "properties": {
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {}
+          }
+        },
+        "next_page": {
+          "description": "Pass to results for the next page. Absent on the last page.",
+          "$ref": "#/$defs/NonEmptyText"
+        }
+      }
+    },
+    "QueryRequest": {
+      "type": "object",
+      "required": [
+        "context",
+        "sql",
+        "max_cost_microusd"
+      ],
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/SpendContext"
+        },
+        "sql": {
+          "description": "One read-only statement in DuckDB's dialect. Storage translates it for the large engines.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "max_cost_microusd": {
+          "$ref": "#/$defs/Microusd"
+        }
+      }
+    },
+    "QueryStart": {
+      "description": "Only started runs the query. The other two mean it was skipped, and the caller records that.",
+      "oneOf": [
+        {
+          "title": "QueryStarted",
+          "type": "object",
+          "required": [
+            "outcome",
+            "query_id"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "started"
+            },
+            "query_id": {
+              "$ref": "#/$defs/Id"
+            },
+            "degraded_tier": {
+              "description": "Present when the budget returned degraded.",
+              "$ref": "#/$defs/DegradedTier"
+            }
+          }
+        },
+        {
+          "title": "QueryDeferred",
+          "type": "object",
+          "required": [
+            "outcome",
+            "until"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "deferred"
+            },
+            "until": {
+              "$ref": "#/$defs/Timestamp"
+            }
+          }
+        },
+        {
+          "title": "QueryDenied",
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "denied"
+            },
+            "reason": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          }
+        }
+      ]
+    },
+    "QueryStatus": {
+      "oneOf": [
+        {
+          "title": "QueryRunning",
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "running"
+            }
+          }
+        },
+        {
+          "title": "QuerySucceeded",
+          "type": "object",
+          "required": [
+            "state",
+            "cost_microusd"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "succeeded"
+            },
+            "cost_microusd": {
+              "$ref": "#/$defs/Microusd"
+            }
+          }
+        },
+        {
+          "title": "QueryFailed",
+          "type": "object",
+          "required": [
+            "state",
+            "error"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "failed"
+            },
+            "error": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          }
+        },
+        {
+          "title": "QueryCancelled",
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          }
+        }
+      ]
+    },
+    "RawObjectRef": {
+      "description": "Points to one immutable batch of envelopes under raw/. Written by Ingest.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "raw_object_id",
+        "path",
+        "source_id",
+        "record_count",
+        "sha256"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "raw_object_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "path": {
+          "$ref": "#/$defs/BlobPath"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "record_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "description": "Digest of the stored object's bytes, after framing and compression.",
+          "$ref": "#/$defs/Sha256"
+        }
+      }
+    },
+    "RawTtl": {
+      "oneOf": [
+        {
+          "title": "KeepForever",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "forever"
+            }
+          }
+        },
+        {
+          "title": "KeepDays",
+          "type": "object",
+          "required": [
+            "kind",
+            "days"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "days"
+            },
+            "days": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      ]
+    },
+    "RawTtlSetting": {
+      "description": "How long raw data is kept. The sweeper reads it at each run.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "raw_ttl"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/SourceScope"
+        },
+        "raw_ttl": {
+          "$ref": "#/$defs/RawTtl"
+        }
+      }
+    },
+    "RegisteredModel": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "name",
+        "provider",
+        "endpoint",
+        "credential_ref",
+        "input_microusd_per_million_tokens",
+        "output_microusd_per_million_tokens",
+        "context_limit_tokens",
+        "features",
+        "enabled",
+        "may_receive_log_content"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "name": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "provider": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "credential_ref": {
+          "description": "Name of a secret in the secret store. Never the secret itself.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "input_microusd_per_million_tokens": {
+          "$ref": "#/$defs/Microusd"
+        },
+        "output_microusd_per_million_tokens": {
+          "$ref": "#/$defs/Microusd"
+        },
+        "context_limit_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelFeature"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "may_receive_log_content": {
+          "description": "New models start with false.",
+          "type": "boolean"
+        }
+      }
+    },
+    "Report": {
+      "description": "Result of an investigation. Written by Investigation.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "case_id",
+        "status",
+        "confidence",
+        "evidence",
+        "next_step",
+        "cost_microusd"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "case_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "status": {
+          "$ref": "#/$defs/ReportStatus"
+        },
+        "root_cause": {
+          "description": "Absent unless status is root_cause_found.",
+          "$ref": "#/$defs/SupportedClaim"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SupportedClaim"
+          }
+        },
+        "next_step": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "cost_microusd": {
+          "$ref": "#/$defs/Microusd"
+        }
+      }
+    },
+    "ReportStatus": {
+      "description": "unfinished means the investigation stopped early, for example when its budget ran out.",
+      "type": "string",
+      "enum": [
+        "root_cause_found",
+        "inconclusive",
+        "unfinished"
+      ]
+    },
+    "SchemaVersion": {
+      "description": "Version of the contract a record follows. A breaking change gets a new version.",
+      "type": "integer",
+      "enum": [
+        1
+      ]
+    },
+    "Score": {
+      "description": "0 is harmless and 100 is certain compromise.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "SettingChange": {
+      "description": "History of one change to a setting. Values are the whole setting record before and after.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "setting",
+        "changed_by",
+        "changed_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "setting": {
+          "$ref": "#/$defs/SettingName"
+        },
+        "changed_by": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "changed_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "old_value": {
+          "description": "Absent when the setting did not exist before.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "new_value": {
+          "description": "Absent when an override was removed.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "SettingName": {
+      "type": "string",
+      "enum": [
+        "raw_ttl",
+        "group_fields",
+        "grouping",
+        "budget",
+        "registered_model",
+        "task_assignment",
+        "alert_channel"
+      ]
+    },
+    "Settlement": {
+      "description": "overrun means the actual cost was above the hold's max_cost. The spending is counted either way.",
+      "type": "string",
+      "enum": [
+        "settled",
+        "overrun"
+      ]
+    },
+    "Severity": {
+      "type": "string",
+      "enum": [
+        "informational",
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "Sha256": {
+      "description": "A SHA-256 digest as 64 lowercase hex digits.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Signal": {
+      "description": "A rule matched. Written by Detection, and by source health.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "signal_id",
+        "rule_id",
+        "rule_version",
+        "window",
+        "event_ids",
+        "source_id",
+        "entities",
+        "severity",
+        "mandatory",
+        "event_time",
+        "is_replay"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "signal_id": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "rule_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "window": {
+          "$ref": "#/$defs/TimeWindow"
+        },
+        "event_ids": {
+          "description": "Sorted. Empty when the signal reports missing data.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Sha256"
+          }
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "entities": {
+          "description": "Entities of the matched events, without duplicates, sorted by type and then value.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "mandatory": {
+          "description": "When true, the signal always reaches a case or the human queue.",
+          "type": "boolean"
+        },
+        "event_time": {
+          "description": "Time of the newest matched event, or the window's end when there are no events.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "is_replay": {
+          "type": "boolean"
+        }
+      }
+    },
+    "SignalEntity": {
+      "description": "Row of signal_entities. Unique by signal_id, entity_type and entity_value.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "entity_type",
+        "entity_value",
+        "event_time",
+        "signal_id",
+        "source_id",
+        "rule_id",
+        "severity"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "entity_type": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "entity_value": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "event_time": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "signal_id": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "rule_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      }
+    },
+    "SnapshotId": {
+      "description": "Iceberg snapshot ID as decimal text. It is a 64-bit integer, which JavaScript numbers cannot hold exactly.",
+      "type": "string",
+      "pattern": "^[0-9]{1,19}$"
+    },
+    "SourceId": {
+      "description": "Names a log source. Safe to use as a path segment.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+    },
+    "SourceScope": {
+      "description": "Where a setting applies. A source without its own value follows the global value.",
+      "oneOf": [
+        {
+          "title": "AllSources",
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "global"
+            }
+          }
+        },
+        {
+          "title": "OneSource",
+          "type": "object",
+          "required": [
+            "kind",
+            "source_id"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "source"
+            },
+            "source_id": {
+              "$ref": "#/$defs/SourceId"
+            }
+          }
+        }
+      ]
+    },
+    "SpendContext": {
+      "description": "Who is spending and why. Every paid call carries one, and the gateways pass it to authorize.",
+      "type": "object",
+      "required": [
+        "request_id",
+        "trace_id",
+        "stage",
+        "priority"
+      ],
+      "properties": {
+        "request_id": {
+          "description": "Same on every retry of the same call. A retry reuses the hold if it is not settled yet, and gets a new hold if it is, so repeated spending is always counted.",
+          "$ref": "#/$defs/Id"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage"
+        },
+        "source_id": {
+          "description": "Absent when the work belongs to no single source.",
+          "$ref": "#/$defs/SourceId"
+        },
+        "priority": {
+          "$ref": "#/$defs/Priority"
+        }
+      }
+    },
+    "Stage": {
+      "description": "The part of the pipeline that did the work or spent the money.",
+      "type": "string",
+      "enum": [
+        "ingest",
+        "parse",
+        "parser_repair",
+        "store",
+        "detect",
+        "source_health",
+        "score",
+        "investigate",
+        "console"
+      ]
+    },
+    "StageStat": {
+      "description": "What one stage did for one source in one window. Written by every stage.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "stage",
+        "source_id",
+        "window",
+        "records_in",
+        "records_out",
+        "failures",
+        "skipped",
+        "bytes"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "stage": {
+          "$ref": "#/$defs/Stage"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "window": {
+          "$ref": "#/$defs/TimeWindow"
+        },
+        "records_in": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "records_out": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "description": "Records not processed because of a budget or because no model was usable.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "StagedFile": {
+      "description": "Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "batch_id",
+        "table",
+        "staged_path",
+        "row_count"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "batch_id": {
+          "description": "Same on every retry of the same rows, so Storage can tell whether they already landed.",
+          "$ref": "#/$defs/Id"
+        },
+        "table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "staged_path": {
+          "$ref": "#/$defs/BlobPath"
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "SupportedClaim": {
+      "description": "A statement and the queries that support it. A claim without a query is not allowed.",
+      "type": "object",
+      "required": [
+        "claim",
+        "queries"
+      ],
+      "properties": {
+        "claim": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "queries": {
+          "$ref": "#/$defs/SupportingQueries"
+        }
+      }
+    },
+    "SupportingQueries": {
+      "description": "At least one query.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/QueryEvidence"
+      }
+    },
+    "TableName": {
+      "type": "string",
+      "enum": [
+        "events",
+        "parse_failures",
+        "signals",
+        "stage_stats",
+        "cost_log",
+        "value_index",
+        "signal_entities",
+        "group_reviews",
+        "case_history"
+      ]
+    },
+    "TaskAssignment": {
+      "description": "Names registered models for one task.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "task",
+        "primary"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "task": {
+          "$ref": "#/$defs/ModelTask"
+        },
+        "primary": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "degraded": {
+          "description": "Used when the budget returns degraded.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "fallback": {
+          "description": "Used when the primary's provider is down.",
+          "$ref": "#/$defs/NonEmptyText"
+        }
+      }
+    },
+    "TimeWindow": {
+      "description": "Includes start, excludes end.",
+      "type": "object",
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "end": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      }
+    },
+    "Timestamp": {
+      "description": "UTC time in one fixed form with millisecond precision, such as 2026-01-31T09:30:00.000Z. The fixed form makes string order equal time order and keeps the text identical in every language.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
+    },
+    "TraceId": {
+      "description": "Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "Verdict": {
+      "description": "A person's judgment of a case. Written by Console.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "case_id",
+        "user",
+        "decided_at",
+        "label",
+        "note"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "case_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "user": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "decided_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "label": {
+          "$ref": "#/$defs/VerdictLabel"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "VerdictLabel": {
+      "type": "string",
+      "enum": [
+        "true_positive",
+        "false_positive",
+        "benign_expected",
+        "undetermined"
+      ]
+    }
+  }
+}

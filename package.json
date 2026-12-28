@@ -1,0 +1,16 @@
+{
+  "name": "siem-workspace",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "*/ts/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "json-schema-to-typescript": "^17.0.2",
+    "typescript": "^7.1.2"
+  }
+}

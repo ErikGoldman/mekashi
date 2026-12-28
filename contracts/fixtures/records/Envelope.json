@@ -1,0 +1,133 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+      "record_id": "syslog-record-0",
+      "source_id": "syslog",
+      "received_at": "2026-01-15T12:00:31.000Z",
+      "content_type": "text/plain",
+      "body": {
+        "kind": "inline",
+        "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+      }
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+      "record_id": "syslog-record-0",
+      "source_id": "syslog",
+      "received_at": "2026-01-15T12:00:31.000Z",
+      "content_type": "text/plain",
+      "body": {
+        "kind": "stored",
+        "path": "inbox/2026-01-15/abc"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown schema version",
+      "value": {
+        "schema_version": 2,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "record_id": "syslog-record-0",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "inline",
+          "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+        }
+      }
+    },
+    {
+      "why": "missing record_id",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "inline",
+          "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+        }
+      }
+    },
+    {
+      "why": "trace_id is not hex",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "record_id": "syslog-record-0",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "inline",
+          "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+        }
+      }
+    },
+    {
+      "why": "source_id would escape its path",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "record_id": "syslog-record-0",
+        "source_id": "../etc",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "inline",
+          "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+        }
+      }
+    },
+    {
+      "why": "time without milliseconds",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "record_id": "syslog-record-0",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T10:00:00Z",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "inline",
+          "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+        }
+      }
+    },
+    {
+      "why": "time with an offset",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "record_id": "syslog-record-0",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T10:00:00.000+01:00",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "inline",
+          "base64": "PDc4PjEgMjAyNi0wMS0xNVQxMjowMDowMS4wMDBaIFdlYi0xLmV4YW1wbGUuY29tIGNyb24gODgwIC0gLSAocm9vdCkgQ01EIChydW4tcGFydHMgL2V0Yy9jcm9uLmhvdXJseSkKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoxMC4wNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDAgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjE0LjE1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwMSBzc2gyCjwzOD4xIDIwMjYtMDEtMTVUMTI6MDA6MTguMjUwWiBXZWItMS5leGFtcGxlLmNvbSBzc2hkIDQwMjEgLSAtIEZhaWxlZCBwYXNzd29yZCBmb3IgZGVwbG95IGZyb20gMjAzLjAuMTEzLjIwMCBwb3J0IDUxMDAyIHNzaDIKPDM4PjEgMjAyNi0wMS0xNVQxMjowMDoyMi4zNTBaIFdlYi0xLmV4YW1wbGUuY29tIHNzaGQgNDAyMSAtIC0gRmFpbGVkIHBhc3N3b3JkIGZvciBkZXBsb3kgZnJvbSAyMDMuMC4xMTMuMjAwIHBvcnQgNTEwMDMgc3NoMgo8Mzg+MSAyMDI2LTAxLTE1VDEyOjAwOjI2LjQ1MFogV2ViLTEuZXhhbXBsZS5jb20gc3NoZCA0MDIxIC0gLSBGYWlsZWQgcGFzc3dvcmQgZm9yIGRlcGxveSBmcm9tIDIwMy4wLjExMy4yMDAgcG9ydCA1MTAwNCBzc2gyCg=="
+        }
+      }
+    },
+    {
+      "why": "unknown body kind",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "record_id": "syslog-record-0",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": "text/plain",
+        "body": {
+          "kind": "ftp"
+        }
+      }
+    }
+  ]
+}

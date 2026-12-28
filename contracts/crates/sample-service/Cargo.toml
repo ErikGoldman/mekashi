@@ -1,0 +1,17 @@
+[package]
+name = "sample-service"
+version = "1.0.0"
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1"
+serde_json = "1"
+siem-contracts = { path = "../siem-contracts" }
+
+[dev-dependencies]
+siem-contracts = { path = "../siem-contracts", features = ["testing"] }
+tokio = { version = "1", features = ["macros", "rt"] }

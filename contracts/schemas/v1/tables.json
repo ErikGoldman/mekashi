@@ -1,0 +1,126 @@
+{
+  "$defs": {
+    "TableName": {
+      "type": "string",
+      "enum": ["events", "parse_failures", "signals", "stage_stats", "cost_log", "value_index", "signal_entities", "group_reviews", "case_history"]
+    },
+    "StagedFile": {
+      "description": "Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "batch_id", "table", "staged_path", "row_count"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "batch_id": {
+          "description": "Same on every retry of the same rows, so Storage can tell whether they already landed.",
+          "$ref": "common.json#/$defs/Id"
+        },
+        "table": { "$ref": "tables.json#/$defs/TableName" },
+        "staged_path": { "$ref": "common.json#/$defs/BlobPath" },
+        "row_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "SignalEntity": {
+      "description": "Row of signal_entities. Unique by signal_id, entity_type and entity_value.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "entity_type", "entity_value", "event_time", "signal_id", "source_id", "rule_id", "severity"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "entity_type": { "$ref": "common.json#/$defs/EntityType" },
+        "entity_value": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "event_time": { "$ref": "common.json#/$defs/Timestamp" },
+        "signal_id": { "$ref": "common.json#/$defs/Sha256" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "rule_id": { "$ref": "common.json#/$defs/Id" },
+        "severity": { "$ref": "common.json#/$defs/Severity" }
+      }
+    },
+    "Score": {
+      "description": "0 is harmless and 100 is certain compromise.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "BudgetTier": {
+      "description": "How the budget let the work run. skipped covers both defer and deny.",
+      "type": "string",
+      "enum": ["full", "degraded", "skipped"]
+    },
+    "GroupModelResult": {
+      "description": "not_run means no model gave an answer. It never means the group is benign.",
+      "type": "string",
+      "enum": ["escalate", "do_not_escalate", "not_run"]
+    },
+    "GroupReview": {
+      "description": "Row of group_reviews.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "entity_type", "entity_value", "window_start", "reviewed_at", "math_score", "model_result", "reason", "budget_tier"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "entity_type": { "$ref": "common.json#/$defs/EntityType" },
+        "entity_value": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "window_start": { "$ref": "common.json#/$defs/Timestamp" },
+        "reviewed_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "math_score": { "$ref": "tables.json#/$defs/Score" },
+        "model_result": { "$ref": "tables.json#/$defs/GroupModelResult" },
+        "reason": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "budget_tier": { "$ref": "tables.json#/$defs/BudgetTier" }
+      }
+    },
+    "CaseChange": {
+      "type": "string",
+      "enum": ["opened", "signals_added", "merged", "report_received", "verdict_recorded", "closed", "reopened"]
+    },
+    "CaseHistory": {
+      "description": "Row of case_history.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "case_id", "changed_at", "change", "signal_ids", "actor"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "case_id": { "$ref": "common.json#/$defs/Id" },
+        "changed_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "change": { "$ref": "tables.json#/$defs/CaseChange" },
+        "signal_ids": {
+          "description": "Signals this change added. Empty for changes that add none.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Sha256" }
+        },
+        "actor": {
+          "description": "The stage or user that made the change.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "merged_into_case_id": {
+          "description": "Present only when change is merged.",
+          "$ref": "common.json#/$defs/Id"
+        }
+      }
+    },
+    "CostLogEntry": {
+      "description": "Row of cost_log. One per settled hold.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "hold_id", "request_id", "stage", "settled_at", "max_cost_microusd", "actual_cost_microusd", "overrun"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "hold_id": { "$ref": "common.json#/$defs/Id" },
+        "request_id": { "$ref": "common.json#/$defs/Id" },
+        "stage": { "$ref": "common.json#/$defs/Stage" },
+        "source_id": {
+          "description": "Absent when the spending belongs to no single source.",
+          "$ref": "common.json#/$defs/SourceId"
+        },
+        "settled_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "max_cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
+        "actual_cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
+        "overrun": { "type": "boolean" },
+        "model_name": {
+          "description": "Present only for model calls.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        }
+      }
+    }
+  }
+}

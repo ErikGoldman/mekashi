@@ -1,0 +1,169 @@
+//! The portable interfaces. Application code depends on these and never on a cloud SDK.
+//!
+//! Every error is an [`InterfaceError`](crate::InterfaceError). After a `retryable` error a write
+//! may or may not have happened, so callers must be able to repeat it.
+
+use async_trait::async_trait;
+
+use crate::{
+    Authorization, BlobPath, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest,
+    QueryEstimate, QueryPage, QueryRequest, QueryStart, QueryStatus, Result, Settlement,
+    SpendContext, Timestamp,
+};
+
+/// A queue message must be smaller than this. Larger content travels as a blob path.
+pub const MAX_MESSAGE_BYTES: usize = 200_000;
+
+/// Largest KV value. DynamoDB's 400 KB item limit is the tightest of the targets, and the rest
+/// is left for keys and bookkeeping.
+pub const MAX_KV_VALUE_BYTES: usize = 350_000;
+
+#[async_trait]
+pub trait BlobStore: Send + Sync {
+    /// Writes a new object. Returns `conflict` if the path already holds one.
+    async fn put_new(&self, path: &BlobPath, data: &[u8]) -> Result<()>;
+    async fn get(&self, path: &BlobPath) -> Result<Vec<u8>>;
+    /// Returns the bytes that exist in the range, so the result can be short or empty.
+    async fn get_range(&self, path: &BlobPath, offset: u64, length: u64) -> Result<Vec<u8>>;
+    /// Lists paths in ascending order. A page can hold fewer than `limit` paths and still have a
+    /// next page.
+    async fn list(&self, prefix: &str, page: Option<&str>, limit: usize) -> Result<BlobPage>;
+    /// Succeeds if the object is already gone.
+    async fn delete(&self, path: &BlobPath) -> Result<()>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlobPage {
+    pub paths: Vec<BlobPath>,
+    pub next_page: Option<String>,
+}
+
+/// One queue. Messages can arrive twice, late and in any order.
+#[async_trait]
+pub trait Queue: Send + Sync {
+    /// Returns `permanent` if the body is not smaller than [`MAX_MESSAGE_BYTES`].
+    async fn send(&self, body: &str) -> Result<()>;
+    /// Sends each body on its own and returns the ones that failed. An error means none were sent.
+    async fn send_batch(&self, bodies: &[String]) -> Result<Vec<SendFailure>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendFailure {
+    pub index: usize,
+    pub error: InterfaceError,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// Same on every delivery of one message. Unique within a batch.
+    pub message_id: String,
+    pub body: String,
+    /// Starts at 1.
+    pub attempt: u32,
+}
+
+/// Where each message of a batch goes. Every message ID appears in exactly one list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Disposition {
+    pub succeeded: Vec<String>,
+    pub retry: Vec<String>,
+    pub dead_letter: Vec<String>,
+}
+
+/// Application code that processes messages. The adapter calls it and applies the result.
+#[async_trait]
+pub trait Handler: Send + Sync {
+    /// A batch may hold only one message.
+    async fn handle(&self, messages: &[Message]) -> Disposition;
+}
+
+/// `partition` groups records that are queried together. `sort` orders them within it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KvKey {
+    pub partition: String,
+    pub sort: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KvRecord {
+    pub key: KvKey,
+    pub value: String,
+    /// Opaque. Changes on every write.
+    pub version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KvPage {
+    pub records: Vec<KvRecord>,
+    pub next_page: Option<String>,
+}
+
+/// Every write touches one record. A record is gone at its `expires_at`, even if the database
+/// removes it later. Values over [`MAX_KV_VALUE_BYTES`] are `permanent` errors.
+#[async_trait]
+pub trait Kv: Send + Sync {
+    async fn get(&self, key: &KvKey) -> Result<KvRecord>;
+    /// Returns the new version, or `conflict` if the record exists.
+    async fn put_if_absent(
+        &self,
+        key: &KvKey,
+        value: &str,
+        expires_at: Option<&Timestamp>,
+    ) -> Result<String>;
+    /// Replaces the value and the expiry, and returns the new version. Returns `conflict` if the
+    /// current version is different or the record is gone.
+    async fn compare_and_set(
+        &self,
+        key: &KvKey,
+        expected_version: &str,
+        value: &str,
+        expires_at: Option<&Timestamp>,
+    ) -> Result<String>;
+    /// Returns records in ascending `sort` order. A page can hold fewer than `limit` records and
+    /// still have a next page.
+    async fn query(
+        &self,
+        partition: &str,
+        sort_prefix: &str,
+        page: Option<&str>,
+        limit: usize,
+    ) -> Result<KvPage>;
+    /// Returns one entry per key, in the order of `keys`. A missing record is `None`.
+    async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>>;
+}
+
+/// Authorizes each run with the budget, and settles it. Callers handle every [`QueryStart`].
+#[async_trait]
+pub trait QueryEngine: Send + Sync {
+    async fn estimate(&self, request: &QueryRequest) -> Result<QueryEstimate>;
+    async fn run(&self, request: &QueryRequest) -> Result<QueryStart>;
+    async fn status(&self, query_id: &Id) -> Result<QueryStatus>;
+    /// Returns `retryable` while the query runs, and `permanent` if it failed or was cancelled.
+    async fn results(&self, query_id: &Id, page: Option<&str>) -> Result<QueryPage>;
+    /// Does nothing if the query already ended.
+    async fn cancel(&self, query_id: &Id) -> Result<()>;
+}
+
+/// Authorizes each call with the budget, and settles it. Callers handle every [`ModelOutcome`].
+#[async_trait]
+pub trait ModelGateway: Send + Sync {
+    async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome>;
+}
+
+/// Called by [`ModelGateway`] and [`QueryEngine`]. Other code has no reason to call it unless it
+/// pays for something else.
+#[async_trait]
+pub trait Budget: Send + Sync {
+    async fn authorize(&self, context: &SpendContext, max_cost: Microusd) -> Result<Authorization>;
+    /// Settling a hold again changes nothing and returns the first result.
+    async fn settle(&self, hold_id: &Id, actual_cost: Microusd) -> Result<Settlement>;
+}
+
+#[async_trait]
+pub trait Secrets: Send + Sync {
+    async fn get(&self, name: &str) -> Result<String>;
+}
+
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Timestamp;
+}

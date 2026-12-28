@@ -1,0 +1,107 @@
+# Decisions
+
+Choices made where the spec was unclear, or where following it exactly would have caused a defect.
+
+## Languages
+
+Approved by the project owner on 2026-12-28. This replaces the spec's language split.
+
+| Language | Used for |
+| --- | --- |
+| Rattle | Every decision that needs no I/O and no foreign library |
+| Rust | Everything that touches a queue, a store, a model or the network, including the console API |
+| Python | A worker process inside Storage: Iceberg commits, SQL translation and running queries |
+| TypeScript | The console's browser code |
+
+- **Only Rust has the portable interfaces and fakes.** Python and TypeScript get record types and
+  validation. Workstream B writes its adapters once, in Rust.
+- **Python never reads a queue or asks a budget.** A Rust service starts the worker, sends it work and
+  handles its failures, as with the Rattle program.
+- **Storage publishes `QueryEngine` as a Rust crate.** It starts the Python worker in the caller's own
+  container, so Detection and Investigation do not call another stage. Storage's own service is the
+  only one that commits.
+
+### What goes in Rattle
+
+The rule: if it decides and does not do, write it in Rattle. The Rust service collects the facts, asks
+the Rattle program, and carries out the answer. Rattle's library has no JSON or SHA-256, so Rust also
+parses records and creates IDs.
+
+The spec's V1 to V7 stay as they are. These join them, in order of what a mistake would cost. The
+properties are proposals for Workstream D to refine.
+
+| ID | Module | Used by | Property to prove |
+| --- | --- | --- | --- |
+| V8 | Model choice | E | A model that is disabled or may not receive log content is never chosen |
+| V9 | Nested holds | E | If any level refuses, every hold taken above it is released |
+| V10 | Live group update | J | The total count is exact, and a less severe signal never pushes out a more severe one from the severe list |
+| V11 | Case merging | J | No signal is lost, and groups that share a signal end in one case |
+| V12 | Report check | K | A report with a claim that lacks a saved query result is refused |
+| V13 | Silence check | I | A silent machine raises one signal per silence, and a retired machine raises none |
+| V14 | Query routing | H | A file that is not in the value index is always scanned |
+| V15 | Investigation depth | K | A case with a mandatory signal starts as complex |
+| V16 | Math score | J | The score stays between 0 and 100, and never overflows |
+
+These cannot be in Rattle:
+
+| Part | Reason |
+| --- | --- |
+| Cloud adapters, HTTPS endpoints, model calls | They need cloud SDKs. A foreign function's contract is an unproved axiom, and one false axiom voids every guarantee |
+| Parser runtime | VRL is a Rust library |
+| Iceberg, SQL translation, DuckDB | Python and C++ libraries |
+| Browser code | Rattle builds only x86-64 Linux programs |
+
+This raises the stakes of the spec's warning. Rattle is an unmaintained research preview that says not
+to use it for deployment, and it now makes 16 decisions instead of 7. The project owner accepted that
+risk for all decision logic on 2026-12-28. The spec's safeguards apply to all of them: safe failure,
+tests of the finished program, a pinned toolchain, and an entry in `core/UNPROVED.md` until the proof
+passes. V1 to V7 come first, because gates 2 to 4 depend on them.
+
+## Differences from the spec
+
+| Decision | Reason |
+| --- | --- |
+| `signal_id` hashes the entities when a signal has no events | The spec hashes the rule, version, window and event IDs. A silent-machine signal has no events, so two machines silent in one window would share an ID and one alert would be lost |
+| KV keys have a `partition` and a `sort` part | `query` needs a partition on DynamoDB. With one flat key it would have to scan the table |
+| KV writes take an optional `expires_at` | Live group records must expire, and the interface has no delete |
+| `ModelGateway.complete` and `QueryEngine.run` also take a `SpendContext` | They must call `authorize`, which needs the request, stage, source and priority |
+| `run` and `complete` return the budget's answer as a result, not an error | Every stage must handle all four answers, and a type makes that visible |
+| `complete` can return `no_usable_model` | The model registry section requires this case to be recorded and alerted |
+| Model input keeps `instructions` and `untrusted` apart | It puts invariant I8 into the type |
+
+## Added records
+
+| Record | Reason |
+| --- | --- |
+| `StagedFile` | "Other stages append to a table by sending a staged file to Storage" needs a message |
+| `CostLogEntry` | `cost_log` is written by E, stored by H and read by L |
+| `SettingChange` and the setting records | L writes them, and F, G, J and E read them |
+| `Alert` and `AlertChannel` | The spec raises alerts but does not say who receives them |
+
+`StageStat.skipped` was added for invariant I6. `value_index` has no row schema because only Storage
+reads and writes it.
+
+## Alert channels
+
+Any stage puts an `Alert` on a queue. Console reads it and posts it to every enabled `AlertChannel`.
+
+- **A channel is a webhook with a JSON payload.** Slack needs no code of its own, only a payload such
+  as `{"text": "{{title}}"}`.
+- **AI can write the payload, and only the payload.** It uses the `draft_alert_payload` task. The
+  result is data with placeholders, so no generated code ever runs. A person tests and saves it.
+- **The webhook URL is a secret,** because it is often the only credential.
+- **TODO (v2): routing.** Version 1 sends every alert to every enabled channel. Version 2 should let
+  a channel choose alerts, for example by kind and severity.
+
+## Other choices
+
+- **Timestamps** are text with exactly three decimals and a Z. Text order equals time order, and
+  every service writes the same bytes. Finer precision survives only in the raw object.
+- **Scores** are whole numbers from 0 to 100. Proofs about them need no rounding, and a model's score
+  does not look more exact than it is.
+- **Snapshot IDs** are text, because JavaScript cannot hold a 64-bit integer.
+- **A retried request** reuses its hold only until that hold is settled. After that it gets a new
+  one, so repeated spending is always counted.
+- **SDK directories** include `budget/adapters` and `storage/adapters`, because the spec gives E the
+  model adapters and H the Athena and BigQuery engines.
+- **`Budget`** is an interface of its own, so E can replace the fake without touching the gateways.

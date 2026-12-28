@@ -1,0 +1,38 @@
+[
+  {
+    "rule_id": "aws_cloudtrail_stopped",
+    "rule_version": 1,
+    "source_id": "cloudtrail",
+    "severity": "high",
+    "mandatory": true,
+    "window_seconds": 60,
+    "condition": "One event where ocsf.api.service.name is cloudtrail.amazonaws.com and ocsf.api.operation is StopLogging. One signal per event."
+  },
+  {
+    "rule_id": "aws_root_login_without_mfa",
+    "rule_version": 1,
+    "source_id": "cloudtrail",
+    "severity": "medium",
+    "mandatory": false,
+    "window_seconds": 60,
+    "condition": "One event where ocsf.class_uid is 3002, ocsf.status_id is 1, ocsf.user.type is Root and ocsf.is_mfa is false. One signal per event."
+  },
+  {
+    "rule_id": "google_suspicious_login",
+    "rule_version": 1,
+    "source_id": "google_workspace",
+    "severity": "high",
+    "mandatory": false,
+    "window_seconds": 60,
+    "condition": "One event where unmapped.name is suspicious_login. One signal per event."
+  },
+  {
+    "rule_id": "ssh_login_after_failures",
+    "rule_version": 1,
+    "source_id": "syslog",
+    "severity": "high",
+    "mandatory": false,
+    "window_seconds": 600,
+    "condition": "In one window, at least five events with ocsf.class_uid 3002 and ocsf.status_id 2, followed by one with ocsf.status_id 1, all with the same ocsf.src_endpoint.ip, ocsf.device.hostname and ocsf.user.name. One signal that lists the failures and the success."
+  }
+]

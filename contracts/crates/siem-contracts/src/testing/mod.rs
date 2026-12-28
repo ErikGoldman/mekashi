@@ -1,0 +1,18 @@
+//! In-memory fakes of every interface, and the scenario runner that checks them.
+//!
+//! The runner takes any implementation, so the cloud adapters pass the same scenarios.
+
+mod budget;
+mod faults;
+mod memory;
+mod model;
+mod query;
+mod queue;
+pub mod suite;
+
+pub use budget::FakeBudget;
+pub use faults::{FaultTiming, Faults};
+pub use memory::{ManualClock, MemoryBlobStore, MemoryKv, MemorySecrets};
+pub use model::FakeModelGateway;
+pub use query::FakeQueryEngine;
+pub use queue::MemoryQueue;

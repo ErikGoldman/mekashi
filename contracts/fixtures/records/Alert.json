@@ -1,0 +1,65 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "alert_id": "budget-total-2026-01-80",
+      "kind": "budget_threshold",
+      "severity": "medium",
+      "title": "Budget at 80%",
+      "body": "Total spending reached 80% of the monthly budget.",
+      "created_at": "2026-01-15T10:00:00.000Z"
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "alert_id": "report-case-1",
+      "kind": "report_ready",
+      "severity": "critical",
+      "title": "Report ready",
+      "body": "Case case-1 has a report.",
+      "created_at": "2026-01-15T10:00:00.000Z",
+      "link": "https://siem.example.com/cases/case-1"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown kind",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "alert_id": "budget-total-2026-01-80",
+        "kind": "other",
+        "severity": "medium",
+        "title": "Budget at 80%",
+        "body": "Total spending reached 80% of the monthly budget.",
+        "created_at": "2026-01-15T10:00:00.000Z"
+      }
+    },
+    {
+      "why": "empty title",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "alert_id": "budget-total-2026-01-80",
+        "kind": "budget_threshold",
+        "severity": "medium",
+        "title": "",
+        "body": "Total spending reached 80% of the monthly budget.",
+        "created_at": "2026-01-15T10:00:00.000Z"
+      }
+    },
+    {
+      "why": "missing alert_id",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "kind": "budget_threshold",
+        "severity": "medium",
+        "title": "Budget at 80%",
+        "body": "Total spending reached 80% of the monthly budget.",
+        "created_at": "2026-01-15T10:00:00.000Z"
+      }
+    }
+  ]
+}

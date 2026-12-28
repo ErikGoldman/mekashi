@@ -1,0 +1,53 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "raw_object_id": "raw-1",
+      "parser_id": "syslog-parser",
+      "promotion_seq": 3,
+      "staged_path": "staged/events/raw-1.parquet",
+      "event_count": 7,
+      "failure_count": 0
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "raw_object_id": "raw-1",
+      "parser_id": "syslog-parser",
+      "promotion_seq": 3,
+      "staged_path": "staged/events/raw-1.parquet",
+      "event_count": 7,
+      "failure_count": 0,
+      "is_replay": true
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing promotion_seq",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "raw_object_id": "raw-1",
+        "parser_id": "syslog-parser",
+        "staged_path": "staged/events/raw-1.parquet",
+        "event_count": 7,
+        "failure_count": 0
+      }
+    },
+    {
+      "why": "optional field set to null",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "raw_object_id": "raw-1",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 3,
+        "staged_path": "staged/events/raw-1.parquet",
+        "event_count": 7,
+        "failure_count": 0,
+        "is_replay": null
+      }
+    }
+  ]
+}

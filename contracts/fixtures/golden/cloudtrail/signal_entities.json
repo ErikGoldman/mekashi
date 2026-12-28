@@ -1,0 +1,46 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
+    "entity_type": "ip",
+    "entity_value": "203.0.113.9",
+    "event_time": "2026-01-15T10:02:41.000Z",
+    "signal_id": "f29b58011e7e3c7ff968f1acc5c72b459675b111888b2826614d894c7e2ff69c",
+    "source_id": "cloudtrail",
+    "rule_id": "aws_cloudtrail_stopped",
+    "severity": "high"
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
+    "entity_type": "user",
+    "entity_value": "alice",
+    "event_time": "2026-01-15T10:02:41.000Z",
+    "signal_id": "f29b58011e7e3c7ff968f1acc5c72b459675b111888b2826614d894c7e2ff69c",
+    "source_id": "cloudtrail",
+    "rule_id": "aws_cloudtrail_stopped",
+    "severity": "high"
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "21bef7e6908b93eeb28aebb273b6bef8",
+    "entity_type": "ip",
+    "entity_value": "198.51.100.23",
+    "event_time": "2026-01-15T10:05:00.000Z",
+    "signal_id": "a3ba8b77960cd8ea2682e982ab4eb22eed1e0393b6236db4d90d0ab6af062d92",
+    "source_id": "cloudtrail",
+    "rule_id": "aws_root_login_without_mfa",
+    "severity": "medium"
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "21bef7e6908b93eeb28aebb273b6bef8",
+    "entity_type": "user",
+    "entity_value": "root",
+    "event_time": "2026-01-15T10:05:00.000Z",
+    "signal_id": "a3ba8b77960cd8ea2682e982ab4eb22eed1e0393b6236db4d90d0ab6af062d92",
+    "source_id": "cloudtrail",
+    "rule_id": "aws_root_login_without_mfa",
+    "severity": "medium"
+  }
+]

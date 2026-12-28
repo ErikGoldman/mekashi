@@ -1,0 +1,74 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "channel_id": "security-slack",
+      "name": "Security Slack",
+      "enabled": true,
+      "url_ref": "alert-channel-security-slack",
+      "payload": {
+        "text": "[{{severity}}] {{title}}\n{{body}}\n{{link}}"
+      }
+    },
+    {
+      "schema_version": 1,
+      "channel_id": "on-call",
+      "name": "On call",
+      "enabled": false,
+      "url_ref": "alert-channel-on-call-url",
+      "payload": {
+        "event": {
+          "id": "{{alert_id}}",
+          "summary": "{{title}}",
+          "tags": [
+            "siem",
+            "{{kind}}"
+          ]
+        },
+        "version": 2,
+        "note": null
+      },
+      "authorization_ref": "alert-channel-on-call-token"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "URL in the record instead of a secret name",
+      "value": {
+        "schema_version": 1,
+        "channel_id": "security-slack",
+        "name": "Security Slack",
+        "enabled": true,
+        "payload": {
+          "text": "[{{severity}}] {{title}}\n{{body}}\n{{link}}"
+        },
+        "url": "https://hooks.example.com/x"
+      }
+    },
+    {
+      "why": "payload is text",
+      "value": {
+        "schema_version": 1,
+        "channel_id": "security-slack",
+        "name": "Security Slack",
+        "enabled": true,
+        "url_ref": "alert-channel-security-slack",
+        "payload": "{{title}}"
+      }
+    },
+    {
+      "why": "optional field set to null",
+      "value": {
+        "schema_version": 1,
+        "channel_id": "security-slack",
+        "name": "Security Slack",
+        "enabled": true,
+        "url_ref": "alert-channel-security-slack",
+        "payload": {
+          "text": "[{{severity}}] {{title}}\n{{body}}\n{{link}}"
+        },
+        "authorization_ref": null
+      }
+    }
+  ]
+}

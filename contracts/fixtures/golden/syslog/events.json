@@ -1,0 +1,392 @@
+[
+  {
+    "schema_version": 1,
+    "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+    "event_id": "38e527a5c3437df73832a4eb2bb7cb0564d11d1623dcf9323ee37cbe68758887",
+    "record_id": "syslog-record-0",
+    "position": 0,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:01.000Z",
+    "ocsf": {
+      "category_uid": 0,
+      "class_uid": 0,
+      "activity_id": 0,
+      "type_uid": 0,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "(root) CMD (run-parts /etc/cron.hourly)",
+      "device": {
+        "hostname": "Web-1.example.com"
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      }
+    ],
+    "unmapped": {
+      "facility": 9,
+      "severity": 6,
+      "app_name": "cron",
+      "proc_id": "880"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+    "event_id": "09d63f291b7e7f5c9aba2cca3db2b0090c52f98a8e2171a3f45fb1d1cd469de5",
+    "record_id": "syslog-record-0",
+    "position": 1,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:10.050Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "Failed password for deploy from 203.0.113.200 port 51000 ssh2",
+      "device": {
+        "hostname": "Web-1.example.com"
+      },
+      "status_id": 2,
+      "user": {
+        "name": "deploy"
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.200",
+        "port": 51000
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "unmapped": {
+      "facility": 4,
+      "severity": 6,
+      "app_name": "sshd",
+      "proc_id": "4021"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+    "event_id": "a0556b65dfa4c61e3f4d794fdff279eea183902facbfe974c94ae470d86a6e52",
+    "record_id": "syslog-record-0",
+    "position": 2,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:14.150Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "Failed password for deploy from 203.0.113.200 port 51001 ssh2",
+      "device": {
+        "hostname": "Web-1.example.com"
+      },
+      "status_id": 2,
+      "user": {
+        "name": "deploy"
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.200",
+        "port": 51001
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "unmapped": {
+      "facility": 4,
+      "severity": 6,
+      "app_name": "sshd",
+      "proc_id": "4021"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+    "event_id": "d8f342d4704b4c6c638913b2fe086753c9cb1c792e948036d1958693524b08ef",
+    "record_id": "syslog-record-0",
+    "position": 3,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:18.250Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "Failed password for deploy from 203.0.113.200 port 51002 ssh2",
+      "device": {
+        "hostname": "Web-1.example.com"
+      },
+      "status_id": 2,
+      "user": {
+        "name": "deploy"
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.200",
+        "port": 51002
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "unmapped": {
+      "facility": 4,
+      "severity": 6,
+      "app_name": "sshd",
+      "proc_id": "4021"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+    "event_id": "1c0deffa57092a34f0fbfe226c1885eff361240b3ed44c151f0edc544f676236",
+    "record_id": "syslog-record-0",
+    "position": 4,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:22.350Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "Failed password for deploy from 203.0.113.200 port 51003 ssh2",
+      "device": {
+        "hostname": "Web-1.example.com"
+      },
+      "status_id": 2,
+      "user": {
+        "name": "deploy"
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.200",
+        "port": 51003
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "unmapped": {
+      "facility": 4,
+      "severity": 6,
+      "app_name": "sshd",
+      "proc_id": "4021"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+    "event_id": "34fbd85909f9cbfe540ab001c656fb3b2488dcb1ab3ce5bbbde1de84f0473c9e",
+    "record_id": "syslog-record-0",
+    "position": 5,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:26.450Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "Failed password for deploy from 203.0.113.200 port 51004 ssh2",
+      "device": {
+        "hostname": "Web-1.example.com"
+      },
+      "status_id": 2,
+      "user": {
+        "name": "deploy"
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.200",
+        "port": 51004
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "unmapped": {
+      "facility": 4,
+      "severity": 6,
+      "app_name": "sshd",
+      "proc_id": "4021"
+    }
+  },
+  {
+    "schema_version": 1,
+    "trace_id": "50c358dfe4d92f90d0262fd13516e66c",
+    "event_id": "7cbe69098cfbcb23914a5680698d24a7f506ff75ef3773268abe5c89cb8b4d48",
+    "record_id": "syslog-record-1",
+    "position": 0,
+    "raw_object_id": "syslog-raw-0",
+    "source_id": "syslog",
+    "parser_id": "syslog-parser",
+    "promotion_seq": 1,
+    "event_time": "2026-01-15T12:00:42.900Z",
+    "ocsf": {
+      "category_uid": 3,
+      "class_uid": 3002,
+      "activity_id": 1,
+      "type_uid": 300201,
+      "severity_id": 1,
+      "metadata": {
+        "version": "1.3.0",
+        "product": {
+          "name": "syslog",
+          "vendor_name": "IETF"
+        }
+      },
+      "message": "Accepted password for deploy from 203.0.113.200 port 51007 ssh2",
+      "device": {
+        "hostname": "Web-1.example.com"
+      },
+      "status_id": 1,
+      "user": {
+        "name": "deploy"
+      },
+      "src_endpoint": {
+        "ip": "203.0.113.200",
+        "port": 51007
+      }
+    },
+    "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "unmapped": {
+      "facility": 4,
+      "severity": 6,
+      "app_name": "sshd",
+      "proc_id": "4022"
+    }
+  }
+]
