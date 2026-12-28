@@ -7,6 +7,8 @@
 - Portable interfaces in Rust, with a fake of each that passes the shared scenarios.
 - Golden fixtures for three sources. The syslog signal has three entities, as the Storage handoff
   requires.
+- What a parser program gets and returns, and the columns of staged files, in `PARSERS.md`. Storage (H)
+  has not reviewed the columns yet.
 - The raw object format, in `RAW_OBJECTS.md`, with a golden raw object and `RawObjectRef` per source.
 - The messages of V1 to V7, in `DECISION_MESSAGES.md`, with known answers. The programs do not exist.
 - An example in each language: a Rust stage, a Python worker and browser code.
@@ -27,7 +29,7 @@ on a guess.
 | Gap | Affects |
 | --- | --- |
 | How Parsers learn that a raw object's events are committed. `BatchCommitted` has the object's ID, but the key of its `RawObjectStatus` needs the source and path | G, H |
-| A parser version record: code path, tests path, promotion state | G, H, L |
+| The history of parsers: tests, promotion state and who approved it. `ActiveParser` has only the one in use | G, H, L |
 | Writing a secret. `Secrets` can only read, but the console stores model credentials | B, L |
 | The messages of V8, V10 to V14 and V16. V1 to V7 are in `DECISION_MESSAGES.md` | D, E, H to K |
 | The messages between Rust and Storage's Python worker. Only H needs them | H |

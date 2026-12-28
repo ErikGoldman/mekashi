@@ -5,9 +5,9 @@ use siem_contracts::decisions::{
     DecisionProgram, ProgramFailure, RawRetention, RetentionDecision, RetentionFacts,
 };
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, KvRecord};
+use siem_contracts::settings::setting_for_source;
 use siem_contracts::{
-    ErrorKind, InterfaceError, RawObjectStatus, RawTtl, RawTtlSetting, Source, SourceId,
-    SourceScope, Timestamp, kv_keys,
+    InterfaceError, RawObjectStatus, RawTtl, RawTtlSetting, Source, SourceId, Timestamp, kv_keys,
 };
 
 use crate::SweepReport;
@@ -90,19 +90,13 @@ impl RawSweeper {
     }
 
     /// None keeps data forever. That is also the answer when nobody has chosen a time to live.
-    async fn ttl_days(&self, source_id: &SourceId) -> Result<Option<u32>, SweepError> {
-        for scope in [SourceScope::Source(source_id.clone()), SourceScope::Global] {
-            match self.kv.get(&kv_keys::raw_ttl(&scope)).await {
-                Err(error) if error.kind == ErrorKind::NotFound => {}
-                found => {
-                    return Ok(match parse::<RawTtlSetting>(&found?)?.raw_ttl {
-                        RawTtl::Forever => None,
-                        RawTtl::Days(days) => Some(u32::try_from(days.get()).unwrap_or(u32::MAX)),
-                    });
-                }
-            }
-        }
-        Ok(None)
+    async fn ttl_days(&self, source_id: &SourceId) -> Result<Option<u32>, InterfaceError> {
+        let setting: Option<RawTtlSetting> =
+            setting_for_source(&*self.kv, kv_keys::raw_ttl, source_id).await?;
+        Ok(setting.and_then(|setting| match setting.raw_ttl {
+            RawTtl::Forever => None,
+            RawTtl::Days(days) => Some(u32::try_from(days.get()).unwrap_or(u32::MAX)),
+        }))
     }
 
     async fn sweep_object(

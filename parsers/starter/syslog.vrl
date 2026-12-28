@@ -1,0 +1,58 @@
+# One event for each line. RFC 5424 and the older RFC 3164 both work.
+received = parse_timestamp!(.received_at, "%+")
+lines = split(string!(.body), "\n")
+lines = filter(lines) -> |_index, line| { strip_whitespace(line) != "" }
+
+map_values(lines) -> |line| {
+  fields = parse_syslog!(line)
+  time = timestamp!(fields.timestamp)
+
+  # RFC 3164 has no year, and the parser assumes the current one. Take the year of arrival instead,
+  # so that a replay gives the same time. A log from December can arrive in January.
+  if fields.version == null {
+    year = to_int!(format_timestamp!(received, "%Y"))
+    without_year = format_timestamp!(time, "%m-%dT%H:%M:%S%.3fZ")
+    time = parse_timestamp!(to_string(year) + "-" + without_year, "%+")
+    if to_unix_timestamp(time) > to_unix_timestamp(received) + 86400 {
+      time = parse_timestamp!(to_string(year - 1) + "-" + without_year, "%+")
+    }
+  }
+
+  message = to_string(fields.message)
+  ocsf = {
+    "category_uid": 0,
+    "class_uid": 0,
+    "activity_id": 0,
+    "type_uid": 0,
+    "severity_id": 1,
+    "metadata": { "version": "1.3.0", "product": { "name": "syslog", "vendor_name": "IETF" } },
+    "message": message,
+    "device": { "hostname": fields.hostname }
+  }
+
+  login, error = parse_regex(message, r'^(?P<result>Accepted|Failed) \S+ for (?:invalid user )?(?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+)')
+  if fields.appname == "sshd" && error == null {
+    ocsf.category_uid = 3
+    ocsf.class_uid = 3002
+    ocsf.activity_id = 1
+    ocsf.type_uid = 300201
+    ocsf.status_id = if login.result == "Accepted" { 1 } else { 2 }
+    ocsf.user = { "name": login.user }
+    ocsf.src_endpoint = { "ip": login.ip, "port": to_int!(login.port) }
+  }
+
+  # What is left has no OCSF attribute here, and structured data is part of it.
+  unmapped = object!(fields)
+  del(unmapped.timestamp)
+  del(unmapped.message)
+  del(unmapped.hostname)
+  del(unmapped.version)
+  unmapped.app_name = del(unmapped.appname)
+  proc_id = del(unmapped.procid)
+  unmapped.proc_id = if proc_id != null { to_string!(proc_id) } else { null }
+  unmapped.msg_id = del(unmapped.msgid)
+  unmapped.facility = to_syslog_facility_code(string(fields.facility) ?? "") ?? null
+  unmapped.severity = to_syslog_severity(string(fields.severity) ?? "") ?? null
+
+  { "event_time": time, "ocsf": compact(ocsf), "unmapped": compact(unmapped) }
+}

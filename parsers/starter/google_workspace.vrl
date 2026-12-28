@@ -1,0 +1,57 @@
+# One event for each entry of "events" in each entry of "items", as the Reports API returns them.
+body = object!(parse_json!(string!(.body)))
+
+events = map_values(array!(body.items)) -> |item| {
+  item = object!(item)
+  time = parse_timestamp!(item.id.time, "%+")
+  application = item.id.applicationName
+  email = item.actor.email
+  ocsf = {
+    "category_uid": 0,
+    "class_uid": 0,
+    "activity_id": 0,
+    "type_uid": 0,
+    "severity_id": 1,
+    "metadata": {
+      "version": "1.3.0",
+      "product": { "name": "Workspace", "vendor_name": "Google" },
+      "uid": item.id.uniqueQualifier,
+      "log_name": application,
+      "tenant_uid": item.id.customerId
+    },
+    "src_endpoint": { "ip": item.ipAddress }
+  }
+  user = { "name": email, "email_addr": email, "uid": item.actor.profileId }
+
+  # The rest of the item belongs to each of its events.
+  rest = item
+  del(rest.kind)
+  del(rest.events)
+  del(rest.ipAddress)
+  del(rest.id.time)
+  del(rest.id.applicationName)
+  del(rest.id.uniqueQualifier)
+  del(rest.id.customerId)
+  del(rest.actor.email)
+  del(rest.actor.profileId)
+  if is_empty(object(rest.id) ?? {}) { del(rest.id) }
+  if is_empty(object(rest.actor) ?? {}) { del(rest.actor) }
+
+  map_values(array!(item.events)) -> |event| {
+    event = object!(event)
+    if application == "login" {
+      ocsf.category_uid = 3
+      ocsf.class_uid = 3002
+      ocsf.activity_id = if event.name == "logout" { 2 } else { 1 }
+      ocsf.type_uid = if event.name == "logout" { 300202 } else { 300201 }
+      ocsf.status_id = 0
+      if event.name == "login_success" { ocsf.status_id = 1 }
+      if event.name == "login_failure" { ocsf.status_id = 2 }
+      ocsf.user = user
+    } else {
+      ocsf.actor = { "user": user }
+    }
+    { "event_time": time, "ocsf": compact(ocsf), "unmapped": merge(rest, event) }
+  }
+}
+flatten(events)

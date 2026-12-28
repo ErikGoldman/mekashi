@@ -460,6 +460,24 @@ class VerdictLabel(StrEnum):
     undetermined = 'undetermined'
 
 
+class ActiveParser(ContractModel):
+    """
+    The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
+    """
+
+    schema_version: SchemaVersion
+    source_id: SourceId
+    parser_id: Id
+    promotion_seq: Annotated[int, Field(ge=1)]
+    """
+    Increases with every parser promotion or rollback, and starts at 1.
+    """
+    program: NonEmptyText
+    """
+    Source code in VRL.
+    """
+
+
 class Alert(ContractModel):
     """
     Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.

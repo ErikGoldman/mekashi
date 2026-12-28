@@ -28,6 +28,7 @@ export interface ContractRecords {
   Signal: contracts.Signal;
   SignalEntity: contracts.SignalEntity;
   RawObjectStatus: contracts.RawObjectStatus;
+  ActiveParser: contracts.ActiveParser;
   Source: contracts.Source;
   StageStat: contracts.StageStat;
   StagedFile: contracts.StagedFile;

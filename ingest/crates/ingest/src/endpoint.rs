@@ -4,9 +4,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, MAX_MESSAGE_BYTES, Queue};
+use siem_contracts::settings::find_record;
 use siem_contracts::{
-    Envelope, EnvelopeBody, ErrorKind, Id, InterfaceError, NonEmptyText, SchemaVersion, Source,
-    SourceId, TraceId, kv_keys,
+    Envelope, EnvelopeBody, Id, InterfaceError, NonEmptyText, SchemaVersion, Source, SourceId,
+    TraceId, kv_keys,
 };
 use uuid::Uuid;
 
@@ -107,14 +108,9 @@ impl Endpoint {
     }
 
     async fn find_source(&self, source_id: &SourceId) -> Result<Source, Rejection> {
-        let record = match self.kv.get(&kv_keys::source(source_id)).await {
-            Err(error) if error.kind == ErrorKind::NotFound => return Err(Rejection::Unauthorized),
-            found => found?,
-        };
-        serde_json::from_str(&record.value).map_err(|error| {
-            let message = format!("the record of source {} is damaged: {error}", **source_id);
-            Rejection::NotStored(InterfaceError::new(ErrorKind::Permanent, message))
-        })
+        find_record(&*self.kv, &kv_keys::source(source_id))
+            .await?
+            .ok_or(Rejection::Unauthorized)
     }
 }
 

@@ -15,12 +15,29 @@ pub fn source(source_id: &SourceId) -> KvKey {
 
 /// Holds a [`RawTtlSetting`](crate::RawTtlSetting) as JSON.
 pub fn raw_ttl(scope: &SourceScope) -> KvKey {
+    scoped("raw_ttl", scope)
+}
+
+/// Holds a [`GroupFieldsSetting`](crate::GroupFieldsSetting) as JSON.
+pub fn group_fields(scope: &SourceScope) -> KvKey {
+    scoped("group_fields", scope)
+}
+
+fn scoped(setting: &str, scope: &SourceScope) -> KvKey {
     KvKey {
-        partition: "raw_ttl".into(),
+        partition: setting.into(),
         sort: match scope {
             SourceScope::Global => "global".into(),
             SourceScope::Source(source_id) => format!("source/{}", source_id.as_str()),
         },
+    }
+}
+
+/// Holds the [`ActiveParser`](crate::ActiveParser) of a source as JSON.
+pub fn active_parser(source_id: &SourceId) -> KvKey {
+    KvKey {
+        partition: "active_parser".into(),
+        sort: source_id.to_string(),
     }
 }
 

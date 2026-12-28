@@ -19,8 +19,8 @@ make -j check   # everything CI runs
 make local      # then open http://127.0.0.1:4600
 ```
 
-The page sends sample logs and shows them in each queue and store. The data is in `.local-data/`.
-Delete that folder to start over. You can also send your own logs, which stay on your machine:
+The page sends sample logs and shows how they become raw files and then events. The data is in
+`.local-data/`. Delete that folder to start over, or to use a starter parser that you changed. You can also send your own logs, which stay on your machine:
 
 ```sh
 curl http://127.0.0.1:4600/v1/logs/syslog -H 'Authorization: Bearer local-only' --data-binary @my.log

@@ -1,0 +1,227 @@
+//! A parse worker on in-memory stores.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use parsers::{CompiledParsers, ParseWorker, read_events, read_failures};
+use serde::de::DeserializeOwned;
+use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion};
+use siem_contracts::identity::sha256;
+use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
+use siem_contracts::raw_object::{RawRecord, compress};
+use siem_contracts::testing::{
+    ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedDisposition, UnverifiedFraming,
+};
+use siem_contracts::{
+    ActiveParser, EnvelopeHeader, Event, ParseFailure, ParsedBatch, RawObjectRef, StageStat,
+    StagedFile, Timestamp, kv_keys,
+};
+
+pub struct Stores {
+    pub kv: Arc<MemoryKv>,
+    pub blobs: Arc<MemoryBlobStore>,
+    pub announced: MemoryQueue,
+    pub parsed: Arc<MemoryQueue>,
+    pub staged_files: Arc<MemoryQueue>,
+    pub stats: Arc<MemoryQueue>,
+    pub worker: ParseWorker,
+}
+
+/// Everything that the worker handed to Storage. Repeated messages are here once.
+pub struct Output {
+    pub batches: Vec<ParsedBatch>,
+    pub events: Vec<Event>,
+    pub failures: Vec<ParseFailure>,
+    pub stats: Vec<StageStat>,
+}
+
+pub fn golden(path: &str) -> Vec<u8> {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../contracts/fixtures/golden")
+        .join(path);
+    std::fs::read(&folder).unwrap_or_else(|error| panic!("{}: {error}", folder.display()))
+}
+
+pub fn golden_json<T: DeserializeOwned>(path: &str) -> T {
+    serde_json::from_slice(&golden(path)).unwrap()
+}
+
+pub fn record(source_id: &str, record_id: &str, body: &[u8]) -> RawRecord {
+    let header: EnvelopeHeader = serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "trace_id": "0".repeat(32),
+        "record_id": record_id,
+        "source_id": source_id,
+        "received_at": "2026-01-15T12:00:00.000Z",
+        "content_type": "text/plain",
+    }))
+    .unwrap();
+    RawRecord {
+        header: serde_json::to_vec(&header).unwrap(),
+        body: body.to_vec(),
+    }
+}
+
+impl Stores {
+    /// Has the golden group fields and no parser.
+    pub async fn new() -> Self {
+        let start = Timestamp::try_from("2026-01-15T00:00:00.000Z").unwrap();
+        let clock = Arc::new(ManualClock::starting_at(&start));
+        let kv = Arc::new(MemoryKv::new(clock));
+        let blobs = Arc::new(MemoryBlobStore::default());
+        let (parsed, staged_files, stats) = (
+            Arc::new(MemoryQueue::default()),
+            Arc::new(MemoryQueue::default()),
+            Arc::new(MemoryQueue::default()),
+        );
+        let stores = Self {
+            worker: ParseWorker {
+                kv: kv.clone(),
+                blobs: blobs.clone(),
+                parsed: parsed.clone(),
+                staged_files: staged_files.clone(),
+                stats: stats.clone(),
+                framing: Arc::new(UnverifiedFraming),
+                disposition: Arc::new(UnverifiedDisposition),
+                compiled: CompiledParsers::default(),
+            },
+            kv,
+            blobs,
+            announced: MemoryQueue::default(),
+            parsed,
+            staged_files,
+            stats,
+        };
+        let group_fields = String::from_utf8(golden("group_fields.json")).unwrap();
+        let global = kv_keys::group_fields(&siem_contracts::SourceScope::Global);
+        stores.write(&global, &group_fields).await;
+        stores
+    }
+
+    pub async fn write(&self, key: &KvKey, value: &str) {
+        let current = self.kv.batch_get(std::slice::from_ref(key)).await.unwrap();
+        match &current[0] {
+            Some(record) => self
+                .kv
+                .compare_and_set(key, &record.version, value, None)
+                .await
+                .unwrap(),
+            None => self.kv.put_if_absent(key, value, None).await.unwrap(),
+        };
+    }
+
+    pub async fn set_parser(&self, source_id: &str, promotion_seq: u64, program: &str) {
+        let parser: ActiveParser = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "source_id": source_id,
+            "parser_id": format!("{source_id}-parser"),
+            "promotion_seq": promotion_seq,
+            "program": program,
+        }))
+        .unwrap();
+        let key = kv_keys::active_parser(&parser.source_id);
+        self.write(&key, &serde_json::to_string(&parser).unwrap())
+            .await;
+    }
+
+    pub async fn announce(&self, source_id: &str, records: Vec<RawRecord>) {
+        let record_count = records.len();
+        let question = FramingQuestion::Encode(records);
+        let Ok(FramingAnswer::Encoded(framed)) = UnverifiedFraming.ask(&question).await else {
+            panic!("the records cannot be framed");
+        };
+        let stored = compress(&framed).unwrap();
+        let raw_object_id = sha256(&framed).to_string();
+        let reference: RawObjectRef = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "trace_id": "0".repeat(32),
+            "path": format!("raw/{source_id}/2026-01-15/{raw_object_id}.zst"),
+            "raw_object_id": raw_object_id,
+            "source_id": source_id,
+            "record_count": record_count,
+            "sha256": stored.sha256,
+        }))
+        .unwrap();
+        self.announce_stored(&reference, &stored.bytes).await;
+    }
+
+    pub async fn announce_stored(&self, reference: &RawObjectRef, stored: &[u8]) {
+        self.blobs.put_new(&reference.path, stored).await.unwrap();
+        self.announced
+            .send(&serde_json::to_string(reference).unwrap())
+            .await
+            .unwrap();
+    }
+
+    pub async fn run_worker(&self) {
+        for _ in 0..50 {
+            if self.announced.waiting() == 0 {
+                return;
+            }
+            self.announced.deliver(&self.worker, 1).await.unwrap();
+        }
+        panic!("the queue never became empty");
+    }
+
+    pub async fn output(&self) -> Output {
+        let batches: Vec<ParsedBatch> = take_all(&self.parsed).await;
+        let mut events = Vec::new();
+        for batch in &batches {
+            let file = self.read(&batch.staged_path).await;
+            let in_file = read_events(file).unwrap();
+            assert_eq!(in_file.len() as u64, batch.event_count);
+            events.extend(in_file);
+        }
+        let mut failures = Vec::new();
+        for staged in take_all::<StagedFile>(&self.staged_files).await {
+            let file = self.read(&staged.staged_path).await;
+            let in_file = read_failures(file).unwrap();
+            assert_eq!(in_file.len() as u64, staged.row_count);
+            failures.extend(in_file);
+        }
+        Output {
+            batches,
+            events,
+            failures,
+            stats: take_all(&self.stats).await,
+        }
+    }
+
+    async fn read(&self, path: &siem_contracts::BlobPath) -> Vec<u8> {
+        loop {
+            if let Ok(file) = self.blobs.get(path).await {
+                return file;
+            }
+        }
+    }
+}
+
+async fn take_all<T: DeserializeOwned + PartialEq + Send>(queue: &MemoryQueue) -> Vec<T> {
+    let collector = Collector(Mutex::new(Vec::new()));
+    while queue.waiting() > 0 {
+        queue.deliver(&collector, 10).await.unwrap();
+    }
+    let mut unique = Vec::new();
+    for item in collector.0.into_inner().unwrap() {
+        if !unique.contains(&item) {
+            unique.push(item);
+        }
+    }
+    unique
+}
+
+struct Collector<T>(Mutex<Vec<T>>);
+
+#[async_trait]
+impl<T: DeserializeOwned + Send> Handler for Collector<T> {
+    async fn handle(&self, messages: &[Message]) -> Disposition {
+        let mut disposition = Disposition::default();
+        for message in messages {
+            let item = serde_json::from_str(&message.body).unwrap();
+            self.0.lock().unwrap().push(item);
+            disposition.succeeded.push(message.message_id.clone());
+        }
+        disposition
+    }
+}

@@ -55,6 +55,8 @@
   dt { color: var(--quiet); }
   dd { margin: 0; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; }
   pre { background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 0 0 12px; max-height: 320px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  details { margin: 0 0 8px; }
+  summary { cursor: pointer; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; }
   #problem { color: var(--bad); }
 </style>
 </head>
@@ -71,11 +73,12 @@
     <button data-send="1">One request</button>
     <button data-send="50">50 requests</button>
     <button data-send="large">One large request (300 KB)</button>
-    <button data-send="damaged">A broken request</button>
+    <button data-send="unparsable">One in the wrong format</button>
+    <button data-send="damaged">One that is refused</button>
     <span id="sent" class="quiet" role="status"></span>
     <span style="flex: 1"></span>
-    <button id="pause">Pause batcher</button>
-    <button id="run-once">Run one batch</button>
+    <button id="pause">Pause</button>
+    <button id="step">Move one step</button>
   </section>
 
   <section id="flow" aria-label="Stages"></section>
@@ -120,16 +123,19 @@ const plural = (number, word) => `${count(number)} ${word}${number === 1 ? "" : 
 const fileName = (path) => path.split("/").pop().slice(0, 10);
 const stateName = (state) => state.replace("_", " ");
 
-function showStages({ queues, batcher_is_paused, totals }) {
+function showStages({ queues, is_paused, totals, event_count }) {
   const sum = (field) => totals.reduce((total, source) => total + source[field], 0);
-  const queue = queues.accepted;
+  const unfinished = (...names) => names.reduce((total, name) => total + queues[name].waiting + queues[name].in_progress, 0);
+  const stuck = queues.accepted.dead_letter + queues.parse.dead_letter;
+  const unparsed = sum("parse_failures");
+  const paused = is_paused ? ", paused" : "";
   const stages = [
-    { name: "Accepted, waiting", number: queue.waiting, note: "in the queue" },
-    { name: "Batcher", number: queue.in_progress, note: batcher_is_paused ? "paused" : queue.in_progress ? "being written" : "idle" },
+    { name: "Accepted", number: unfinished("accepted"), note: `requests to write${paused}` },
     { name: "Raw files", number: sum("files"), note: `${plural(sum("records"), "request")}, ${size(sum("bytes"))}` },
-    { name: "For parsers", number: queues.parse.waiting, note: "files waiting. Not built yet", missing: true },
-    { name: "For storage", number: queues.stats.waiting, note: "counts waiting. Not built yet", missing: true },
-    { name: "Failed", number: queue.dead_letter, note: "need a person", bad: queue.dead_letter > 0 },
+    { name: "To parse", number: unfinished("parse"), note: `raw files${paused}` },
+    { name: "Events", number: event_count, note: `${plural(unparsed, "request")} could not be parsed` },
+    { name: "For storage", number: unfinished("parsed", "staged_files", "stats"), note: "messages. Not built yet", missing: true },
+    { name: "Stuck", number: stuck, note: "messages that need a person", bad: stuck > 0 },
   ];
   const boxes = stages.map(({ name, number, note, missing, bad }) => {
     const moved = name in lastNumbers && lastNumbers[name] !== number;
@@ -139,7 +145,7 @@ function showStages({ queues, batcher_is_paused, totals }) {
       element("div", { className: `number ${bad ? "dead_letter" : ""}` }, count(number)),
       element("span", { className: "quiet" }, note));
   });
-  const arrows = ["→", "→", "→", "+", ""];
+  const arrows = ["→", "→", "→", "→", ""];
   byId("flow").replaceChildren(...boxes.flatMap((box, index) =>
     arrows[index] ? [box, element("span", { className: "arrow", ariaHidden: "true" }, arrows[index])] : [box]));
   requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -167,6 +173,13 @@ function link(text, key) {
 const requestKey = (messageId) => `requests/${messageId}`;
 const fileKey = (path) => `raw-files/${path}`;
 
+function parseResult({ event_count, failure_count }) {
+  if (event_count === null) return element("span", { className: "waiting" }, "to parse");
+  const events = element("span", { className: "succeeded" }, plural(event_count, "event"));
+  if (failure_count === 0) return events;
+  return element("span", {}, events, ", ", element("span", { className: "dead_letter" }, `${count(failure_count)} failed`));
+}
+
 function showLists({ requests, raw_files, totals }) {
   showTable("requests", ["Arrived", "Source", "Request", "State", "Raw file"], requests.map((request) => ({
     key: requestKey(request.message_id),
@@ -178,18 +191,18 @@ function showLists({ requests, raw_files, totals }) {
       request.raw_file ? link(fileName(request.raw_file), fileKey(request.raw_file)) : "",
     ],
   })), "Nothing arrived yet. Send one with the buttons above.");
-  showTable("raw-files", ["Written", "Source", "File", "Requests", "Parsed or discarded"], raw_files.map((file) => ({
+  showTable("raw-files", ["Written", "Source", "File", "Requests", "Result"], raw_files.map((file) => ({
     key: fileKey(file.path),
     cells: [
       time(file.announced_at),
       file.source_id,
       link(fileName(file.path), fileKey(file.path)),
       count(file.record_count),
-      file.waiting_records === null ? "unknown" : `${count(file.record_count - file.waiting_records)} of ${count(file.record_count)}`,
+      parseResult(file),
     ],
   })), "No raw files yet. The batcher writes one for each source in a batch.");
-  showTable("totals", ["Source", "Raw files", "Requests", "Size before compression"], totals.map((source) => ({
-    cells: [source.source_id, count(source.files), count(source.records), size(source.bytes)],
+  showTable("totals", ["Source", "Raw files", "Requests", "Not parsed", "Size before compression"], totals.map((source) => ({
+    cells: [source.source_id, count(source.files), count(source.records), count(source.parse_failures), size(source.bytes)],
   })), "Nothing counted yet.");
 }
 
@@ -219,6 +232,18 @@ function requestDetails(request) {
   ];
 }
 
+function recordResult({ events, event_count, failure }) {
+  if (failure) return [element("p", { className: "dead_letter" }, "Could not be parsed"), element("pre", { tabIndex: 0 }, failure)];
+  if (event_count === 0) return [element("p", { className: "waiting" }, "Not parsed yet")];
+  const hidden = event_count > events.length ? `, the first ${events.length} are shown` : "";
+  return [
+    element("p", { className: "succeeded" }, plural(event_count, "event") + hidden),
+    ...events.map((event) => element("details", {},
+      element("summary", {}, [event.event_time, ...event.entities.map(({ type, value }) => `${type} ${value}`)].join(", ")),
+      element("pre", { tabIndex: 0 }, JSON.stringify(event, null, 2)))),
+  ];
+}
+
 function rawFileDetails({ reference, stored_bytes, framed_bytes, records }) {
   return [
     element("h2", {}, "Raw file"),
@@ -228,8 +253,9 @@ function rawFileDetails({ reference, stored_bytes, framed_bytes, records }) {
     }),
     element("h2", {}, plural(records.length, "request")),
     ...records.flatMap((record) => [
-      facts({ "Record ID": record.header.record_id, Arrived: record.header.received_at, State: record.state, Size: size(record.body_bytes) }),
+      facts({ "Record ID": record.header.record_id, Arrived: record.header.received_at, Size: size(record.body_bytes) }),
       content(record.body),
+      ...recordResult(record),
     ]),
   ];
 }
@@ -250,8 +276,8 @@ async function refresh() {
     const overview = await api("/api/overview");
     showStages(overview);
     showLists(overview);
-    byId("pause").textContent = overview.batcher_is_paused ? "Resume batcher" : "Pause batcher";
-    byId("pause").dataset.action = overview.batcher_is_paused ? "resume" : "pause";
+    byId("pause").textContent = overview.is_paused ? "Resume" : "Pause";
+    byId("pause").dataset.action = overview.is_paused ? "resume" : "pause";
   });
 }
 
@@ -276,7 +302,8 @@ async function send(what) {
   const source = byId("source").value;
   const sample = samples[source];
   const requests = {
-    large: () => [post(source, sample.repeat(Math.ceil(LARGE_BODY_BYTES / sample.length)))],
+    large: () => [post(source, sample.padEnd(LARGE_BODY_BYTES, "\n"))],
+    unparsable: () => [post(source, "This text is in no format that the parser knows.")],
     damaged: () => [post(source, "this is not gzip", { "content-encoding": "gzip" })],
   }[what] ?? (() => Array.from({ length: Number(what) }, () => post(source, sample)));
   await guarded(async () => {
@@ -293,11 +320,11 @@ document.querySelectorAll("[data-send]").forEach((button) => {
   button.onclick = () => send(button.dataset.send);
 });
 byId("pause").onclick = async (event) => {
-  await guarded(() => api(`/api/batcher/${event.target.dataset.action}`, { method: "POST" }));
+  await guarded(() => api(`/api/${event.target.dataset.action}`, { method: "POST" }));
   await refresh();
 };
-byId("run-once").onclick = async () => {
-  await guarded(() => api("/api/batcher/run-once", { method: "POST" }));
+byId("step").onclick = async () => {
+  await guarded(() => api("/api/step", { method: "POST" }));
   await refresh();
 };
 

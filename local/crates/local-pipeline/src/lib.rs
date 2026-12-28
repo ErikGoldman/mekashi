@@ -7,4 +7,4 @@ mod pipeline;
 
 pub use http::router;
 pub use inspect::{Inspector, RawFile};
-pub use pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings};
+pub use pipeline::{LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings};

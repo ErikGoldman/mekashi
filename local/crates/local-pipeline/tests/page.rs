@@ -8,6 +8,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+const SMALL: &str = "<13>1 2026-01-15T10:00:00Z host app - - - <b>small</b>";
+
 struct Page {
     _folder: TempDir,
     pipeline: Arc<LocalPipeline>,
@@ -54,34 +56,45 @@ impl Page {
 }
 
 #[tokio::test]
-async fn a_log_can_be_followed_from_the_request_to_its_raw_file() {
+async fn a_log_can_be_followed_from_the_request_to_its_events() {
     let page = Page::new().await;
-    page.send(b"<b>small</b>".to_vec()).await;
+    page.send(SMALL.into()).await;
     page.send(vec![b'x'; 300_000]).await;
     let before = page.get("/api/overview").await;
     assert_eq!(before["queues"]["accepted"]["waiting"], 2);
     assert_eq!(before["requests"][0]["is_large"], true);
     assert_eq!(before["requests"][1]["raw_file"], Value::Null);
 
-    page.pipeline.run_one_batch().await.unwrap();
+    page.pipeline.step().await.unwrap();
+    let written = page.get("/api/overview").await;
+    assert_eq!(written["queues"]["accepted"]["succeeded"], 2);
+    assert_eq!(written["queues"]["parse"]["waiting"], 1);
+    assert_eq!(written["raw_files"][0]["event_count"], Value::Null);
+
+    page.pipeline.step().await.unwrap();
     let after = page.get("/api/overview").await;
-    assert_eq!(after["queues"]["accepted"]["succeeded"], 2);
-    assert_eq!(after["queues"]["parse"]["waiting"], 1);
-    assert_eq!(after["raw_files"][0]["waiting_records"], 2);
+    assert_eq!(after["queues"]["parse"]["succeeded"], 1);
+    assert_eq!(after["event_count"], 1);
+    assert_eq!(after["raw_files"][0]["failure_count"], 1);
     assert_eq!(after["totals"][0]["records"], 2);
+    assert_eq!(after["totals"][0]["parse_failures"], 1);
 
     let small = &after["requests"][1];
     let message_id = small["message_id"].as_str().unwrap();
     let request = page.get(&format!("/api/requests/{message_id}")).await;
-    assert_eq!(request["body"]["text"], "<b>small</b>");
+    assert_eq!(request["body"]["text"], SMALL);
     let file = small["raw_file"].as_str().unwrap();
     let file = page.get(&format!("/api/raw-files/{file}")).await;
     assert_eq!(
         file["records"][0]["header"]["record_id"],
         small["record_id"]
     );
-    assert_eq!(file["records"][0]["body"]["text"], "<b>small</b>");
+    assert_eq!(file["records"][0]["body"]["text"], SMALL);
+    let event = &file["records"][0]["events"][0];
+    assert_eq!(event["ocsf"]["message"], "<b>small</b>");
     assert_eq!(file["records"][1]["body"]["is_cut"], true);
+    assert_eq!(file["records"][1]["event_count"], 0);
+    assert!(file["records"][1]["failure"].is_string());
 }
 
 #[tokio::test]

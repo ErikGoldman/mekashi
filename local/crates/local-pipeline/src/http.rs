@@ -35,9 +35,9 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         .route("/api/requests/{message_id}", get(request))
         .route("/api/raw-files/{*path}", get(raw_file))
         .route("/api/samples", get(samples))
-        .route("/api/batcher/pause", post(pause))
-        .route("/api/batcher/resume", post(resume))
-        .route("/api/batcher/run-once", post(run_once))
+        .route("/api/pause", post(pause))
+        .route("/api/resume", post(resume))
+        .route("/api/step", post(step))
         .with_state(app)
         .merge(endpoint)
 }
@@ -85,14 +85,14 @@ async fn samples() -> Json<Value> {
 }
 
 async fn pause(State(app): State<Arc<App>>) {
-    app.pipeline.pause_batcher(true);
+    app.pipeline.pause(true);
 }
 
 async fn resume(State(app): State<Arc<App>>) {
-    app.pipeline.pause_batcher(false);
+    app.pipeline.pause(false);
 }
 
-async fn run_once(State(app): State<Arc<App>>) -> ApiResult {
-    let delivered = app.pipeline.run_one_batch().await?;
+async fn step(State(app): State<Arc<App>>) -> ApiResult {
+    let delivered = app.pipeline.step().await?;
     Ok(Json(json!({ "delivered": delivered })))
 }

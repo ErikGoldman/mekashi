@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
-use local_pipeline::{LocalPipeline, PipelineSettings, router};
+use local_pipeline::{LocalPipeline, LocalStage, PipelineSettings, router};
 use tokio::net::TcpListener;
 
 /// Runs the pipeline on this machine and shows it at http://127.0.0.1:4600.
@@ -36,7 +36,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?,
     );
     println!("listening on http://{}", listener.local_addr()?);
-    tokio::spawn(pipeline.clone().run_batcher());
+    for stage in LocalStage::ALL {
+        tokio::spawn(pipeline.clone().keep_running(stage));
+    }
     tokio::spawn(pipeline.clone().run_sweepers());
     axum::serve(listener, router(pipeline)).await?;
     Ok(())

@@ -6,16 +6,20 @@ export type ContractsSchema = unknown;
  */
 export type SchemaVersion = 1;
 /**
- * Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.
+ * Names a log source. Safe to use as a path segment.
  */
-export type TraceId = string;
+export type SourceId = string;
 /**
  * An opaque identifier assigned by the stage that creates the record.
  */
 export type Id = string;
+export type NonEmptyText = string;
+/**
+ * Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.
+ */
+export type TraceId = string;
 export type AlertKind = "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready";
 export type Severity = "informational" | "low" | "medium" | "high" | "critical";
-export type NonEmptyText = string;
 /**
  * UTC time in one fixed form with millisecond precision, such as 2026-01-31T09:30:00.000Z. The fixed form makes string order equal time order and keeps the text identical in every language.
  */
@@ -44,10 +48,6 @@ export type BudgetScope = TotalBudget | StageBudget | SourceBudget;
  */
 export type Stage =
   "ingest" | "parse" | "parser_repair" | "store" | "detect" | "source_health" | "score" | "investigate" | "console";
-/**
- * Names a log source. Safe to use as a path segment.
- */
-export type SourceId = string;
 export type CaseChange =
   "opened" | "signals_added" | "merged" | "report_received" | "verdict_recorded" | "closed" | "reopened";
 /**
@@ -142,6 +142,22 @@ export type SettingName =
   | "source";
 export type VerdictLabel = "true_positive" | "false_positive" | "benign_expected" | "undetermined";
 
+/**
+ * The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
+ */
+export interface ActiveParser {
+  schema_version: SchemaVersion;
+  source_id: SourceId;
+  parser_id: Id;
+  /**
+   * Increases with every parser promotion or rollback, and starts at 1.
+   */
+  promotion_seq: number;
+  /**
+   * Source code in VRL.
+   */
+  program: NonEmptyText;
+}
 /**
  * Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.
  */

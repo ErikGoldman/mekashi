@@ -1,0 +1,33 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "parser_id": "syslog-parser",
+      "promotion_seq": 1,
+      "program": "[]"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "an empty program",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 1,
+        "program": ""
+      }
+    },
+    {
+      "why": "promotion_seq before the first promotion",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 0,
+        "program": "[]"
+      }
+    }
+  ]
+}

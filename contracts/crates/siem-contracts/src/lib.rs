@@ -3,6 +3,7 @@
 //! The record types are generated from `contracts/schemas`. Enable the `testing` feature for
 //! in-memory fakes of every interface.
 
+pub mod batch;
 pub mod checked;
 pub mod decisions;
 
@@ -13,6 +14,7 @@ pub mod interfaces;
 pub mod kv_keys;
 pub mod raw_object;
 mod raw_object_status;
+pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod time;

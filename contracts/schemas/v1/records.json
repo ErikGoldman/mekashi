@@ -89,6 +89,25 @@
         }
       }
     },
+    "ActiveParser": {
+      "description": "The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.",
+      "type": "object",
+      "required": ["schema_version", "source_id", "parser_id", "promotion_seq", "program"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "parser_id": { "$ref": "common.json#/$defs/Id" },
+        "promotion_seq": {
+          "description": "Increases with every parser promotion or rollback, and starts at 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "program": {
+          "description": "Source code in VRL.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        }
+      }
+    },
     "ParsedBatch": {
       "description": "Events parsed from one raw object, staged for commit to the events table. Written by Parsers.",
       "type": "object",

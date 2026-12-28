@@ -76,6 +76,7 @@ passes. V1 to V7 come first, because gates 2 to 4 depend on them.
 | `SettingChange` and the setting records | L writes them, and F, G, J and E read them |
 | `Source` | F checks the credential of every request, and L creates it. It holds digests, so no stage can read a credential back |
 | `RawObjectStatus` | V2 needs the state of every record before it allows a delete, and no record held it. It lives in the KV store, because Parsers update it |
+| `ActiveParser` | The parser runtime needs the program and `promotion_seq` of each source, and no record held them. It lives in the KV store, because every worker reads it for every raw object |
 | `EnvelopeHeader` | A raw object stores the body as original bytes, beside the rest of the envelope |
 | `Alert` and `AlertChannel` | The spec raises alerts but does not say who receives them |
 

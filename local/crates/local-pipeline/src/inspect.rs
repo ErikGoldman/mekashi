@@ -4,21 +4,25 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use local_adapters::{QueueCounts, StoredMessage};
+use parsers::{StagedFileError, read_events, read_failures};
+use serde::Serialize;
 use serde_json::{Value, json};
 use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion, RecordState};
 use siem_contracts::interfaces::{BlobStore, Kv};
 use siem_contracts::raw_object::{RawRecord, decompress};
 use siem_contracts::testing::UnverifiedFraming;
 use siem_contracts::{
-    BlobPath, Envelope, EnvelopeBody, ErrorKind, InterfaceError, RawObjectRef, RawObjectStatus,
-    Result, StageStat, kv_keys,
+    BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, Id, InterfaceError, ParseFailure,
+    ParsedBatch, RawObjectRef, RawObjectStatus, Result, Stage, StageStat, kv_keys,
 };
 
 use crate::LocalPipeline;
 
 const ROWS_SHOWN: u32 = 50;
-/// Totals cover this many raw files at most, because nothing reads the stats queue yet.
-const STATS_READ: u32 = 5_000;
+/// Totals cover about this many raw files, because Storage does not add them up yet.
+const FILES_COUNTED: u32 = 5_000;
+/// For each record.
+const EVENTS_SHOWN: usize = 20;
 const MAX_SHOWN_CHARACTERS: usize = 20_000;
 
 /// Reads the state of the pipeline without changing it.
@@ -52,19 +56,26 @@ impl Inspector {
             .iter()
             .map(|message| request_row(message, &file_of_record))
             .collect();
-        let mut raw_file_rows = Vec::new();
-        for (message, reference) in &raw_files {
-            raw_file_rows.push(self.raw_file_row(message, reference).await?);
-        }
+        let parsed = self.parsed_batches().await?;
+        let event_count: u64 = parsed.values().map(|batch| batch.event_count).sum();
+        let raw_files: Vec<Value> = raw_files
+            .iter()
+            .map(|(message, reference)| {
+                raw_file_row(message, reference, parsed.get(&reference.raw_object_id))
+            })
+            .collect();
         Ok(json!({
-            "batcher_is_paused": pipeline.batcher_is_paused(),
+            "is_paused": pipeline.is_paused(),
             "queues": {
                 "accepted": counts_json(pipeline.accepted.counts().await?),
                 "parse": counts_json(pipeline.announced.counts().await?),
+                "parsed": counts_json(pipeline.parsed.counts().await?),
+                "staged_files": counts_json(pipeline.staged_files.counts().await?),
                 "stats": counts_json(pipeline.stats.counts().await?),
             },
             "requests": requests,
-            "raw_files": raw_file_rows,
+            "raw_files": raw_files,
+            "event_count": event_count,
             "totals": self.totals().await?,
         }))
     }
@@ -106,13 +117,25 @@ impl Inspector {
     pub async fn raw_file(&self, path: &BlobPath) -> Result<Value> {
         let status = self.status_at(path).await?;
         let file = self.read(&status.raw_object).await?;
+        let (events, failures) = self.parse_results(&status.raw_object).await?;
         let states = status.states();
         let records: Vec<Value> = file
             .records
             .iter()
             .enumerate()
             .map(|(index, record)| {
+                let record_id = record.envelope_header().ok().map(|header| header.record_id);
+                let events: Vec<&Event> = events
+                    .iter()
+                    .filter(|event| Some(&event.record_id) == record_id.as_ref())
+                    .collect();
+                let failure = failures
+                    .iter()
+                    .find(|failure| failure.record_index == index as u64);
                 json!({
+                    "event_count": events.len(),
+                    "events": events.iter().take(EVENTS_SHOWN).collect::<Vec<_>>(),
+                    "failure": failure.map(|failure| &failure.error),
                     "header": serde_json::from_slice::<Value>(&record.header).unwrap_or_default(),
                     "state": states.get(index).map(state_name),
                     "body_bytes": record.body.len(),
@@ -148,6 +171,43 @@ impl Inspector {
             }),
             answer => Err(damaged(&format!("{answer:?}"))),
         }
+    }
+
+    /// What the parse worker staged for one raw file. Both lists are empty until it has done so.
+    pub async fn parse_results(
+        &self,
+        reference: &RawObjectRef,
+    ) -> Result<(Vec<Event>, Vec<ParseFailure>)> {
+        let events = self.staged("events", reference, read_events).await?;
+        let failures = self
+            .staged("parse_failures", reference, read_failures)
+            .await?;
+        Ok((events, failures))
+    }
+
+    /// There is one file at most, because nothing here parses a raw file with a second parser.
+    async fn staged<T>(
+        &self,
+        table: &str,
+        reference: &RawObjectRef,
+        read: fn(Vec<u8>) -> std::result::Result<Vec<T>, StagedFileError>,
+    ) -> Result<Vec<T>> {
+        let blobs = &self.pipeline.blobs;
+        let folder = format!("staged/{table}/{}/", reference.raw_object_id.as_str());
+        let Some(path) = blobs.list(&folder, None, 1).await?.paths.pop() else {
+            return Ok(Vec::new());
+        };
+        read(blobs.get(&path).await?)
+            .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))
+    }
+
+    async fn parsed_batches(&self) -> Result<HashMap<Id, ParsedBatch>> {
+        let messages = self.pipeline.parsed.recent(FILES_COUNTED).await?;
+        Ok(messages
+            .iter()
+            .filter_map(|message| serde_json::from_str::<ParsedBatch>(&message.body).ok())
+            .map(|batch| (batch.raw_object_id.clone(), batch))
+            .collect())
     }
 
     /// Newest first. A file that was announced twice is here once.
@@ -206,31 +266,6 @@ impl Inspector {
         record_ids
     }
 
-    async fn raw_file_row(
-        &self,
-        message: &StoredMessage,
-        reference: &RawObjectRef,
-    ) -> Result<Value> {
-        let key = kv_keys::raw_object_status(&reference.source_id, &reference.path);
-        let status = self.pipeline.kv.batch_get(&[key]).await?.remove(0);
-        let waiting = status
-            .and_then(|record| serde_json::from_str::<RawObjectStatus>(&record.value).ok())
-            .map(|status| {
-                let states = status.states();
-                states
-                    .iter()
-                    .filter(|s| **s == RecordState::Pending)
-                    .count()
-            });
-        Ok(json!({
-            "path": reference.path,
-            "source_id": reference.source_id,
-            "record_count": reference.record_count,
-            "waiting_records": waiting,
-            "announced_at": message.sent_at,
-        }))
-    }
-
     async fn status_at(&self, path: &BlobPath) -> Result<RawObjectStatus> {
         let not_found = || InterfaceError::new(ErrorKind::NotFound, path.as_str());
         let source_id = path.split('/').nth(1).ok_or_else(not_found)?;
@@ -241,27 +276,53 @@ impl Inspector {
             .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))
     }
 
-    async fn totals(&self) -> Result<Value> {
+    async fn totals(&self) -> Result<Vec<SourceTotals>> {
         let mut counted = HashSet::new();
-        let mut totals: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-        for message in self.pipeline.stats.recent(STATS_READ).await? {
+        let mut totals: BTreeMap<String, SourceTotals> = BTreeMap::new();
+        for message in self.pipeline.stats.recent(2 * FILES_COUNTED).await? {
             let Ok(stat) = serde_json::from_str::<StageStat>(&message.body) else {
                 continue;
             };
-            if counted.insert((stat.stage, stat.source_id.clone(), stat.stat_id)) {
-                let (files, records, bytes) = totals.entry(stat.source_id.to_string()).or_default();
-                *files += 1;
-                *records += stat.records_out;
-                *bytes += stat.bytes;
+            if !counted.insert((stat.stage, stat.source_id.clone(), stat.stat_id)) {
+                continue;
+            }
+            let source = totals.entry(stat.source_id.to_string()).or_default();
+            source.source_id = stat.source_id.to_string();
+            match stat.stage {
+                Stage::Parse => source.parse_failures += stat.failures,
+                _ => {
+                    source.files += 1;
+                    source.records += stat.records_out;
+                    source.bytes += stat.bytes;
+                }
             }
         }
-        Ok(totals
-            .into_iter()
-            .map(|(source_id, (files, records, bytes))| {
-                json!({"source_id": source_id, "files": files, "records": records, "bytes": bytes})
-            })
-            .collect())
+        Ok(totals.into_values().collect())
     }
+}
+
+#[derive(Default, Serialize)]
+struct SourceTotals {
+    source_id: String,
+    files: u64,
+    records: u64,
+    bytes: u64,
+    parse_failures: u64,
+}
+
+fn raw_file_row(
+    message: &StoredMessage,
+    reference: &RawObjectRef,
+    parsed: Option<&ParsedBatch>,
+) -> Value {
+    json!({
+        "path": reference.path,
+        "source_id": reference.source_id,
+        "record_count": reference.record_count,
+        "announced_at": message.sent_at,
+        "event_count": parsed.map(|batch| batch.event_count),
+        "failure_count": parsed.map(|batch| batch.failure_count),
+    })
 }
 
 fn request_row(message: &StoredMessage, file_of_record: &HashMap<String, BlobPath>) -> Value {

@@ -1,6 +1,37 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "ActiveParser": {
+      "description": "The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "source_id",
+        "parser_id",
+        "promotion_seq",
+        "program"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "parser_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "promotion_seq": {
+          "description": "Increases with every parser promotion or rollback, and starts at 1.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "program": {
+          "description": "Source code in VRL.",
+          "$ref": "#/$defs/NonEmptyText"
+        }
+      }
+    },
     "Alert": {
       "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",
       "type": "object",

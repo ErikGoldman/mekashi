@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use siem_contracts::decisions::{
-    BatchDisposition, BatchFacts, DecisionProgram, Destination, MessageFacts, MessageResult,
-};
+use siem_contracts::batch::dispose;
+use siem_contracts::decisions::{BatchDisposition, DecisionProgram, MessageResult};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
 use siem_contracts::raw_object::{MAX_FRAMED_BYTES, RawObjectError, RawRecord};
 use siem_contracts::{
@@ -96,7 +95,7 @@ impl Handler for Batcher {
                 }
             }
         }
-        self.dispose(messages, results).await
+        dispose(&*self.disposition, MAX_ATTEMPTS, messages, results).await
     }
 }
 
@@ -157,40 +156,6 @@ impl Batcher {
             inbox::mark_finished(&*self.writer.kv, path).await?;
         }
         Ok(digest.as_bytes().to_vec())
-    }
-
-    async fn dispose(&self, messages: &[Message], results: Vec<MessageResult>) -> Disposition {
-        let facts = BatchFacts {
-            max_attempts: MAX_ATTEMPTS,
-            messages: messages
-                .iter()
-                .zip(results)
-                .map(|(message, result)| MessageFacts {
-                    attempt: message.attempt,
-                    result,
-                })
-                .collect(),
-        };
-        let destinations = match self.disposition.ask(&facts).await {
-            Ok(plan) if plan.destinations.len() == messages.len() => plan.destinations,
-            answer => {
-                tracing::error!(
-                    ?answer,
-                    "alarm: batch disposition failed, so the batch is retried"
-                );
-                vec![Destination::Retry; messages.len()]
-            }
-        };
-        let mut disposition = Disposition::default();
-        for (message, destination) in messages.iter().zip(destinations) {
-            let list = match destination {
-                Destination::Succeeded => &mut disposition.succeeded,
-                Destination::Retry => &mut disposition.retry,
-                Destination::DeadLetter => &mut disposition.dead_letter,
-            };
-            list.push(message.message_id.clone());
-        }
-        disposition
     }
 }
 

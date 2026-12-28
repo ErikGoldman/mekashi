@@ -8,11 +8,13 @@ use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper, RawWriter};
 use local_adapters::{
     LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, QueueSettings, SystemClock,
 };
+use parsers::{CompiledParsers, ParseWorker, install_starter_parsers};
 use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::Kv;
+use siem_contracts::interfaces::{Handler, Kv, KvKey};
 use siem_contracts::testing::{UnverifiedDisposition, UnverifiedFraming, UnverifiedRetention};
 use siem_contracts::{
-    ErrorKind, InterfaceError, NonEmptyText, Result, SchemaVersion, Source, SourceId, kv_keys,
+    ErrorKind, InterfaceError, NonEmptyText, Result, SchemaVersion, Source, SourceId, SourceScope,
+    kv_keys,
 };
 
 /// Works for every local source. It protects nothing, because the server accepts only connections
@@ -24,8 +26,27 @@ const LOCAL_SOURCES: [(&str, &str); 3] = [
     ("google_workspace", "Google Workspace"),
     ("syslog", "Syslog"),
 ];
-const MAX_BATCH: usize = 100;
+const GROUP_FIELDS: &str = include_str!("../../../../contracts/fixtures/golden/group_fields.json");
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// A stage that takes its work from a queue.
+#[derive(Clone, Copy, Debug)]
+pub enum LocalStage {
+    Batcher,
+    ParseWorker,
+}
+
+impl LocalStage {
+    pub const ALL: [Self; 2] = [Self::Batcher, Self::ParseWorker];
+
+    /// A raw object can hold many records, so the parse worker takes few at a time.
+    fn max_batch(self) -> usize {
+        match self {
+            Self::Batcher => 100,
+            Self::ParseWorker => 4,
+        }
+    }
+}
 
 pub struct PipelineSettings {
     pub data: PathBuf,
@@ -38,12 +59,15 @@ pub struct LocalPipeline {
     pub blobs: Arc<LocalBlobStore>,
     /// From the endpoint to the batcher.
     pub accepted: Arc<LocalQueue>,
-    /// From the batcher to Parsers, which do not exist yet.
+    /// From the batcher to the parse worker.
     pub announced: Arc<LocalQueue>,
-    /// From every stage to Storage, which does not exist yet.
+    /// The next three go to Storage, which does not exist yet.
+    pub parsed: Arc<LocalQueue>,
+    pub staged_files: Arc<LocalQueue>,
     pub stats: Arc<LocalQueue>,
     batcher: Batcher,
-    batcher_is_paused: AtomicBool,
+    parse_worker: ParseWorker,
+    is_paused: AtomicBool,
     batch_interval: Duration,
     raw_sweeper: RawSweeper,
     inbox_sweeper: InboxSweeper,
@@ -69,9 +93,14 @@ impl LocalPipeline {
                 settings: QueueSettings::default(),
             })
         };
-        let (accepted, announced, stats) = (queue("accepted"), queue("parse"), queue("stats"));
+        let (accepted, announced) = (queue("accepted"), queue("parse"));
+        let (parsed, staged_files) = (queue("parsed"), queue("staged_files"));
+        let stats = queue("stats");
         create_sources(&kv).await?;
+        create_group_fields(&kv).await?;
+        install_starter_parsers(&*kv).await?;
         accepted.release_leases().await?;
+        announced.release_leases().await?;
         Ok(Self {
             endpoint: Arc::new(Endpoint {
                 kv: kv.clone(),
@@ -89,6 +118,16 @@ impl LocalPipeline {
                 },
                 disposition: Arc::new(UnverifiedDisposition),
             },
+            parse_worker: ParseWorker {
+                kv: kv.clone(),
+                blobs: blobs.clone(),
+                parsed: parsed.clone(),
+                staged_files: staged_files.clone(),
+                stats: stats.clone(),
+                framing: Arc::new(UnverifiedFraming),
+                disposition: Arc::new(UnverifiedDisposition),
+                compiled: CompiledParsers::default(),
+            },
             raw_sweeper: RawSweeper {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
@@ -104,30 +143,45 @@ impl LocalPipeline {
             blobs,
             accepted,
             announced,
+            parsed,
+            staged_files,
             stats,
-            batcher_is_paused: AtomicBool::new(false),
+            is_paused: AtomicBool::new(false),
             batch_interval: settings.batch_interval,
         })
     }
 
-    pub async fn run_batcher(self: Arc<Self>) {
+    pub async fn keep_running(self: Arc<Self>, stage: LocalStage) {
         loop {
-            let delivered = match self.batcher_is_paused() {
+            let delivered = match self.is_paused() {
                 true => 0,
-                false => self.run_one_batch().await.unwrap_or_else(|error| {
-                    tracing::error!(%error, "a batch was not delivered");
+                false => self.run_once(stage).await.unwrap_or_else(|error| {
+                    tracing::error!(%error, ?stage, "a batch was not delivered");
                     0
                 }),
             };
-            if delivered < MAX_BATCH {
+            if delivered < stage.max_batch() {
                 tokio::time::sleep(self.batch_interval).await;
             }
         }
     }
 
     /// Returns how many messages were in the batch.
-    pub async fn run_one_batch(&self) -> Result<usize> {
-        self.accepted.deliver(&self.batcher, MAX_BATCH).await
+    pub async fn run_once(&self, stage: LocalStage) -> Result<usize> {
+        let (queue, handler): (_, &dyn Handler) = match stage {
+            LocalStage::Batcher => (&self.accepted, &self.batcher),
+            LocalStage::ParseWorker => (&self.announced, &self.parse_worker),
+        };
+        queue.deliver(handler, stage.max_batch()).await
+    }
+
+    /// Moves everything on by one stage at most, so that a person can follow it.
+    pub async fn step(&self) -> Result<usize> {
+        let mut delivered = 0;
+        for stage in LocalStage::ALL.into_iter().rev() {
+            delivered += self.run_once(stage).await?;
+        }
+        Ok(delivered)
     }
 
     pub async fn run_sweepers(self: Arc<Self>) {
@@ -145,12 +199,12 @@ impl LocalPipeline {
         }
     }
 
-    pub fn batcher_is_paused(&self) -> bool {
-        self.batcher_is_paused.load(Ordering::Relaxed)
+    pub fn is_paused(&self) -> bool {
+        self.is_paused.load(Ordering::Relaxed)
     }
 
-    pub fn pause_batcher(&self, pause: bool) {
-        self.batcher_is_paused.store(pause, Ordering::Relaxed);
+    pub fn pause(&self, pause: bool) {
+        self.is_paused.store(pause, Ordering::Relaxed);
     }
 }
 
@@ -164,15 +218,24 @@ async fn create_sources(kv: &LocalKv) -> Result<()> {
             credential_digests: vec![sha256(LOCAL_CREDENTIAL.as_bytes())],
         };
         let value = serde_json::to_string(&source).expect("a source is valid JSON");
-        match kv
-            .put_if_absent(&kv_keys::source(&source.source_id), &value, None)
-            .await
-        {
-            Err(error) if error.kind == ErrorKind::Conflict => {}
-            created => {
-                created?;
-            }
-        }
+        create(kv, &kv_keys::source(&source.source_id), &value).await?;
     }
     Ok(())
+}
+
+async fn create_group_fields(kv: &LocalKv) -> Result<()> {
+    create(
+        kv,
+        &kv_keys::group_fields(&SourceScope::Global),
+        GROUP_FIELDS,
+    )
+    .await
+}
+
+/// Leaves an existing record alone.
+async fn create(kv: &LocalKv, key: &KvKey, value: &str) -> Result<()> {
+    match kv.put_if_absent(key, value, None).await {
+        Err(error) if error.kind == ErrorKind::Conflict => Ok(()),
+        created => created.map(|_| ()),
+    }
 }

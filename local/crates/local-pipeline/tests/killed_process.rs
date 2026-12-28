@@ -1,4 +1,6 @@
-//! Kills the real program while senders use it. Invariant I1: nothing it accepted may be lost.
+//! Kills the real program while senders use it. Nothing it accepted may be lost (invariant I1), and
+//! every record must become events or a failure. All records are syslog, so those that go to the
+//! CloudTrail source fail.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -55,7 +57,8 @@ fn send_until_killed(address: &str, next: &AtomicU64) -> HashMap<String, Vec<u8>
     loop {
         let number = next.fetch_add(1, Ordering::Relaxed);
         let source = ["syslog", "cloudtrail"][number as usize % 2];
-        let mut body = format!("log {number} ").into_bytes();
+        let mut body =
+            format!("<13>1 2026-01-15T10:00:00Z host app - - - log {number} ").into_bytes();
         if number.is_multiple_of(5) {
             body.resize(LARGE_BODY_BYTES, b'x');
         }
@@ -97,12 +100,12 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
         batch_interval: Duration::ZERO,
     };
     let pipeline = Arc::new(LocalPipeline::open(settings).await.unwrap());
-    while pipeline.run_one_batch().await.unwrap() > 0 {}
-    let counts = pipeline.accepted.counts().await.unwrap();
-    assert_eq!(
-        (counts.waiting, counts.in_progress, counts.dead_letter),
-        (0, 0, 0)
-    );
+    while pipeline.step().await.unwrap() > 0 {}
+    for queue in [&pipeline.accepted, &pipeline.announced] {
+        let counts = queue.counts().await.unwrap();
+        let unfinished = counts.waiting + counts.in_progress + counts.dead_letter;
+        assert_eq!(unfinished, 0, "{}", queue.name);
+    }
 
     let inspector = Inspector::new(pipeline.clone());
     let mut announced = HashSet::new();
@@ -111,8 +114,16 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
         if !announced.insert(reference.path.clone()) {
             continue;
         }
+        let (events, failures) = inspector.parse_results(&reference).await.unwrap();
+        let events = events.iter().map(|event| event.record_id.as_str());
+        let failures = failures.iter().map(|failure| failure.record_id.as_str());
+        let parsed: HashSet<&str> = events.chain(failures).collect();
         for record in inspector.read(&reference).await.unwrap().records {
             let record_id = record.envelope_header().unwrap().record_id.to_string();
+            assert!(
+                parsed.contains(record_id.as_str()),
+                "{record_id} is not parsed"
+            );
             if let Some(body) = acknowledged.remove(&record_id) {
                 assert!(record.body == body, "{record_id} changed");
             }
