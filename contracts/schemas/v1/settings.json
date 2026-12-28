@@ -141,21 +141,25 @@
         }
       ]
     },
-    "BudgetMode": {
-      "description": "warn counts and alerts but never stops work. enforce can degrade, defer or deny.",
-      "type": "string",
-      "enum": ["warn", "enforce"]
-    },
     "BudgetSetting": {
+      "description": "When to alert about spending. A budget never stops work.",
       "type": "object",
-      "required": ["schema_version", "scope", "monthly_limit_microusd", "mode", "alert_percents", "alert_every_percent_after"],
+      "required": ["schema_version", "scope", "alert_percents", "alert_every_percent_after"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "scope": { "$ref": "settings.json#/$defs/BudgetScope" },
-        "monthly_limit_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
-        "mode": { "$ref": "settings.json#/$defs/BudgetMode" },
+        "daily_limit_microusd": {
+          "description": "Absent when daily spending needs no alert. A day is a UTC day.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "monthly_limit_microusd": {
+          "description": "Absent when monthly spending needs no alert.",
+          "type": "integer",
+          "minimum": 1
+        },
         "alert_percents": {
-          "description": "Ascending. Default 50, 80, 100.",
+          "description": "Percentages of each limit, ascending. Default 50, 80, 100.",
           "type": "array",
           "items": { "type": "integer", "minimum": 1 }
         },
@@ -209,10 +213,6 @@
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "task": { "$ref": "settings.json#/$defs/ModelTask" },
         "primary": { "$ref": "common.json#/$defs/NonEmptyText" },
-        "degraded": {
-          "description": "Used when the budget returns degraded.",
-          "$ref": "common.json#/$defs/NonEmptyText"
-        },
         "fallback": {
           "description": "Used when the primary's provider is down.",
           "$ref": "common.json#/$defs/NonEmptyText"

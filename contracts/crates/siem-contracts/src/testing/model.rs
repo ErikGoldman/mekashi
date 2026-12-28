@@ -5,13 +5,14 @@ use async_trait::async_trait;
 use serde_json::{Map, Value};
 
 use super::Faults;
+use super::budget::{record_or_raise_alarm, refuse_above_limit};
 use crate::interfaces::{Budget, ModelGateway};
 use crate::{
-    Authorization, ErrorKind, InterfaceError, Microusd, ModelOutcome, ModelRequest, ModelTask,
-    NonEmptyText, Result,
+    ErrorKind, InterfaceError, Microusd, ModelOutcome, ModelRequest, ModelTask, NonEmptyText,
+    Result,
 };
 
-/// Returns planned outputs in order, task by task, after asking the budget.
+/// Returns planned outputs in order, task by task, and records their cost.
 pub struct FakeModelGateway {
     pub faults: Faults,
     budget: Arc<dyn Budget>,
@@ -56,21 +57,20 @@ impl FakeModelGateway {
     }
 
     fn next_output(&self, request: &ModelRequest) -> Result<PlannedOutput> {
+        let mut planned = self.planned.lock().unwrap();
+        let outputs = planned.entry(request.purpose).or_default();
+        let next = outputs.pop_front().ok_or_else(|| {
+            InterfaceError::new(
+                ErrorKind::Permanent,
+                format!("no output planned for {}", request.purpose),
+            )
+        })?;
+        refuse_above_limit(next.cost, request.max_cost_microusd)?;
         self.requests.lock().unwrap().push(request.clone());
-        self.planned
-            .lock()
-            .unwrap()
-            .get_mut(&request.purpose)
-            .and_then(VecDeque::pop_front)
-            .ok_or_else(|| {
-                InterfaceError::new(
-                    ErrorKind::Permanent,
-                    format!("no output planned for {}", request.purpose),
-                )
-            })
+        Ok(next)
     }
 
-    async fn complete_within_budget(&self, request: &ModelRequest) -> Result<ModelOutcome> {
+    async fn complete_and_record(&self, request: &ModelRequest) -> Result<ModelOutcome> {
         if self
             .without_model
             .lock()
@@ -81,23 +81,11 @@ impl FakeModelGateway {
                 reason: NonEmptyText::try_from("no model is assigned").expect("not empty"),
             });
         }
-        let authorization = self
-            .budget
-            .authorize(&request.context, request.max_cost_microusd)
-            .await?;
-        let (hold_id, degraded_tier) = match authorization {
-            Authorization::Full { hold_id } => (hold_id, None),
-            Authorization::Degraded { hold_id, tier } => (hold_id, Some(tier)),
-            Authorization::Defer { until } => return Ok(ModelOutcome::Deferred { until }),
-            Authorization::Deny { reason } => return Ok(ModelOutcome::Denied { reason }),
-        };
-        let answer = self.next_output(request);
-        let cost = answer.as_ref().map_or(Microusd(0), |planned| planned.cost);
-        self.budget.settle(&hold_id, cost).await?;
+        let PlannedOutput { output, cost } = self.next_output(request)?;
+        record_or_raise_alarm(&*self.budget, &request.context, cost).await;
         Ok(ModelOutcome::Completed {
-            output: answer?.output,
+            output,
             cost_microusd: cost,
-            degraded_tier,
         })
     }
 }
@@ -106,7 +94,7 @@ impl FakeModelGateway {
 impl ModelGateway for FakeModelGateway {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome> {
         self.faults
-            .around("model.complete", self.complete_within_budget(request))
+            .around("model.complete", self.complete_and_record(request))
             .await
     }
 }

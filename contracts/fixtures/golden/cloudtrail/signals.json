@@ -24,7 +24,7 @@
       }
     ],
     "severity": "high",
-    "mandatory": true,
+    "mandatory_alert": true,
     "event_time": "2026-01-15T10:02:41.000Z",
     "is_replay": false
   },
@@ -53,7 +53,7 @@
       }
     ],
     "severity": "medium",
-    "mandatory": false,
+    "mandatory_alert": false,
     "event_time": "2026-01-15T10:05:00.000Z",
     "is_replay": false
   }

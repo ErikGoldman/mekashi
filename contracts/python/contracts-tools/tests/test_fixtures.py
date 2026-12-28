@@ -4,7 +4,9 @@ The Rust tests check the event and signal IDs, because only Rust creates them.
 """
 
 import base64
+import hashlib
 import json
+import struct
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -87,6 +89,39 @@ def test_envelopes_hold_the_raw_input(source: str) -> None:
 
 
 @pytest.mark.parametrize("source", SOURCES)
+def test_framed_objects_follow_the_written_format(source: str) -> None:
+    """Reads the bytes as RAW_OBJECTS.md describes them, without the Rust code that wrote them."""
+    framed = (GOLDEN / source / "raw_object.framed").read_bytes()
+    magic, record_count = struct.unpack_from("<8sI", framed)
+    position = 12
+    parts = []
+    for _ in range(record_count * 2):
+        (length,) = struct.unpack_from("<I", framed, position)
+        parts.append(framed[position + 4 : position + 4 + length])
+        position += 4 + length
+
+    envelopes = read(GOLDEN / source / "envelopes.json")
+    assert magic == b"SIEMRAW1"
+    assert position == len(framed)
+    assert parts[1::2] == [
+        base64.b64decode(envelope.pop("body")["base64"]) for envelope in envelopes
+    ]
+    assert [json.loads(header) for header in parts[0::2]] == envelopes
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_raw_object_refs_describe_the_stored_file(source: str) -> None:
+    ref = read(GOLDEN / source / "raw_object_ref.json")
+    validator("RawObjectRef").validate(ref)
+    stored = (GOLDEN / source / "raw_object.zst").read_bytes()
+    assert ref["sha256"] == hashlib.sha256(stored).hexdigest()
+    assert ref["record_count"] == len(read(GOLDEN / source / "envelopes.json"))
+    assert {ref["raw_object_id"]} == {
+        event["raw_object_id"] for event in read(GOLDEN / source / "events.json")
+    }
+
+
+@pytest.mark.parametrize("source", SOURCES)
 def test_events_trace_to_records(source: str) -> None:
     envelopes = {e["record_id"]: e for e in read(GOLDEN / source / "envelopes.json")}
     events = read(GOLDEN / source / "events.json")
@@ -119,7 +154,7 @@ def test_signals_follow_from_their_rules_and_events(source: str) -> None:
         matched = [events[matched_id] for matched_id in signal["event_ids"]]
         start, end = signal["window"]["start"], signal["window"]["end"]
 
-        for field in ("rule_version", "source_id", "severity", "mandatory"):
+        for field in ("rule_version", "source_id", "severity", "mandatory_alert"):
             assert signal[field] == rule[field]
         assert unix_seconds(end) - unix_seconds(start) == rule["window_seconds"]
         assert unix_seconds(start) % rule["window_seconds"] == 0

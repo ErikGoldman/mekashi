@@ -42,11 +42,6 @@
       "minimum": 0,
       "maximum": 100
     },
-    "BudgetTier": {
-      "description": "How the budget let the work run. skipped covers both defer and deny.",
-      "type": "string",
-      "enum": ["full", "degraded", "skipped"]
-    },
     "GroupModelResult": {
       "description": "not_run means no model gave an answer. It never means the group is benign.",
       "type": "string",
@@ -55,7 +50,7 @@
     "GroupReview": {
       "description": "Row of group_reviews.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "entity_type", "entity_value", "window_start", "reviewed_at", "math_score", "model_result", "reason", "budget_tier"],
+      "required": ["schema_version", "trace_id", "entity_type", "entity_value", "window_start", "reviewed_at", "math_score", "model_result", "reason"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -65,8 +60,7 @@
         "reviewed_at": { "$ref": "common.json#/$defs/Timestamp" },
         "math_score": { "$ref": "tables.json#/$defs/Score" },
         "model_result": { "$ref": "tables.json#/$defs/GroupModelResult" },
-        "reason": { "$ref": "common.json#/$defs/NonEmptyText" },
-        "budget_tier": { "$ref": "tables.json#/$defs/BudgetTier" }
+        "reason": { "$ref": "common.json#/$defs/NonEmptyText" }
       }
     },
     "CaseChange": {
@@ -99,23 +93,20 @@
       }
     },
     "CostLogEntry": {
-      "description": "Row of cost_log. One per settled hold.",
+      "description": "Row of cost_log. One per paid call.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "hold_id", "request_id", "stage", "settled_at", "max_cost_microusd", "actual_cost_microusd", "overrun"],
+      "required": ["schema_version", "trace_id", "request_id", "stage", "spent_at", "cost_microusd"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
-        "hold_id": { "$ref": "common.json#/$defs/Id" },
         "request_id": { "$ref": "common.json#/$defs/Id" },
         "stage": { "$ref": "common.json#/$defs/Stage" },
         "source_id": {
           "description": "Absent when the spending belongs to no single source.",
           "$ref": "common.json#/$defs/SourceId"
         },
-        "settled_at": { "$ref": "common.json#/$defs/Timestamp" },
-        "max_cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
-        "actual_cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
-        "overrun": { "type": "boolean" },
+        "spent_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
         "model_name": {
           "description": "Present only for model calls.",
           "$ref": "common.json#/$defs/NonEmptyText"

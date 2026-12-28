@@ -44,9 +44,9 @@
       "enum": ["informational", "low", "medium", "high", "critical"]
     },
     "Priority": {
-      "description": "Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.",
+      "description": "Order in which waiting work runs.",
       "type": "string",
-      "enum": ["low", "normal", "high", "mandatory"]
+      "enum": ["low", "normal", "high"]
     },
     "Stage": {
       "description": "The part of the pipeline that did the work or spent the money.",

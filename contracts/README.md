@@ -35,7 +35,7 @@ schema. In Python, write with `to_json`.
 - Readers ignore unknown fields, so a new optional field breaks nobody.
 - Create `event_id` and `signal_id` with the functions in the Rust crate, never by hand.
 - Every fake has `faults`. Use `after` to test a write that landed although the caller saw an error.
-- `FakeBudget` says yes unless told otherwise. Test `degraded`, `defer` and `deny` too.
+- A budget never stops work. Recording a cost can fail, and the paid result must survive that.
 
 ## Fixtures
 

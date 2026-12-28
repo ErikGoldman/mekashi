@@ -13,19 +13,13 @@ export type TraceId = string;
  * An opaque identifier assigned by the stage that creates the record.
  */
 export type Id = string;
-export type AlertKind =
-  "budget_threshold" | "ingest_cap_reached" | "work_skipped" | "human_review_needed" | "report_ready";
+export type AlertKind = "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready";
 export type Severity = "informational" | "low" | "medium" | "high" | "critical";
 export type NonEmptyText = string;
 /**
  * UTC time in one fixed form with millisecond precision, such as 2026-01-31T09:30:00.000Z. The fixed form makes string order equal time order and keeps the text identical in every language.
  */
 export type Timestamp = string;
-export type Authorization = FullAuthorization | DegradedAuthorization | DeferredAuthorization | DeniedAuthorization;
-/**
- * Degradation level. 1 is the mildest.
- */
-export type DegradedTier = number;
 export type TableName =
   | "events"
   | "parse_failures"
@@ -44,10 +38,6 @@ export type SnapshotId = string;
  * A blob path under one of the prefixes in the storage layout.
  */
 export type BlobPath = string;
-/**
- * warn counts and alerts but never stops work. enforce can degrade, defer or deny.
- */
-export type BudgetMode = "warn" | "enforce";
 export type BudgetScope = TotalBudget | StageBudget | SourceBudget;
 /**
  * The part of the pipeline that did the work or spent the money.
@@ -58,14 +48,6 @@ export type Stage =
  * Names a log source. Safe to use as a path segment.
  */
 export type SourceId = string;
-/**
- * Money in millionths of a US dollar.
- */
-export type Microusd = number;
-/**
- * How the budget let the work run. skipped covers both defer and deny.
- */
-export type BudgetTier = "full" | "degraded" | "skipped";
 export type CaseChange =
   "opened" | "signals_added" | "merged" | "report_received" | "verdict_recorded" | "closed" | "reopened";
 /**
@@ -87,10 +69,14 @@ export type EntityType = string;
  */
 export type Score = number;
 /**
- * Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.
+ * Order in which waiting work runs.
  */
-export type Priority = "low" | "normal" | "high" | "mandatory";
+export type Priority = "low" | "normal" | "high";
 export type Confidence = "low" | "medium" | "high";
+/**
+ * Money in millionths of a US dollar.
+ */
+export type Microusd = number;
 /**
  * Where a grouping setting applies. An entity type without its own value follows the global value.
  */
@@ -121,9 +107,9 @@ export type GroupModelResult = "escalate" | "do_not_escalate" | "not_run";
 export type KeepLimit = number;
 export type ModelFeature = "structured_output" | "tool_use";
 /**
- * Only completed carries an answer. The other three mean the work was skipped, and the caller records that.
+ * no_usable_model means the work was skipped, and the caller records that.
  */
-export type ModelOutcome = ModelCompleted | ModelDeferred | ModelDenied | ModelUnavailable;
+export type ModelOutcome = ModelCompleted | ModelUnavailable;
 /**
  * What a model call is for. Code names a task and never a model.
  */
@@ -133,14 +119,10 @@ export type ModelTask =
  * Raw data is kept while a failure is open or in_repair. Only resolved and discarded release it.
  */
 export type ParseFailureState = "open" | "in_repair" | "resolved" | "discarded";
-/**
- * Only started runs the query. The other two mean it was skipped, and the caller records that.
- */
-export type QueryStart = QueryStarted | QueryDeferred | QueryDenied;
 export type QueryStatus = QueryRunning | QuerySucceeded | QueryFailed | QueryCancelled;
 export type RawTtl = KeepForever | KeepDays;
 /**
- * unfinished means the investigation stopped early, for example when its budget ran out.
+ * unfinished means the investigation stopped early, for example at its cost limit.
  */
 export type ReportStatus = "root_cause_found" | "inconclusive" | "unfinished";
 /**
@@ -151,10 +133,6 @@ export type ReportStatus = "root_cause_found" | "inconclusive" | "unfinished";
 export type SupportingQueries = [QueryEvidence, ...QueryEvidence[]];
 export type SettingName =
   "raw_ttl" | "group_fields" | "grouping" | "budget" | "registered_model" | "task_assignment" | "alert_channel";
-/**
- * overrun means the actual cost was above the hold's max_cost. The spending is counted either way.
- */
-export type Settlement = "settled" | "overrun";
 export type VerdictLabel = "true_positive" | "false_positive" | "benign_expected" | "undetermined";
 
 /**
@@ -201,23 +179,6 @@ export interface AlertChannel {
 export interface AlertPayload {
   [k: string]: unknown;
 }
-export interface FullAuthorization {
-  decision: "full";
-  hold_id: Id;
-}
-export interface DegradedAuthorization {
-  decision: "degraded";
-  hold_id: Id;
-  tier: DegradedTier;
-}
-export interface DeferredAuthorization {
-  decision: "defer";
-  until: Timestamp;
-}
-export interface DeniedAuthorization {
-  decision: "deny";
-  reason: NonEmptyText;
-}
 /**
  * One raw object's rows are visible in a table. Written by Storage.
  */
@@ -240,13 +201,22 @@ export interface SourceBudget {
   kind: "source";
   source_id: SourceId;
 }
+/**
+ * When to alert about spending. A budget never stops work.
+ */
 export interface BudgetSetting {
   schema_version: SchemaVersion;
   scope: BudgetScope;
-  monthly_limit_microusd: Microusd;
-  mode: BudgetMode;
   /**
-   * Ascending. Default 50, 80, 100.
+   * Absent when daily spending needs no alert. A day is a UTC day.
+   */
+  daily_limit_microusd?: number;
+  /**
+   * Absent when monthly spending needs no alert.
+   */
+  monthly_limit_microusd?: number;
+  /**
+   * Percentages of each limit, ascending. Default 50, 80, 100.
    */
   alert_percents: number[];
   /**
@@ -297,22 +267,19 @@ export interface Entity {
   value: NonEmptyText;
 }
 /**
- * Row of cost_log. One per settled hold.
+ * Row of cost_log. One per paid call.
  */
 export interface CostLogEntry {
   schema_version: SchemaVersion;
   trace_id: TraceId;
-  hold_id: Id;
   request_id: Id;
   stage: Stage;
   /**
    * Absent when the spending belongs to no single source.
    */
   source_id?: SourceId;
-  settled_at: Timestamp;
-  max_cost_microusd: Microusd;
-  actual_cost_microusd: Microusd;
-  overrun: boolean;
+  spent_at: Timestamp;
+  cost_microusd: Microusd;
   /**
    * Present only for model calls.
    */
@@ -344,6 +311,17 @@ export interface InlineBody {
 export interface StoredBody {
   kind: "stored";
   path: BlobPath;
+}
+/**
+ * An Envelope without its body. A raw object stores it beside the original body bytes.
+ */
+export interface EnvelopeHeader {
+  schema_version: SchemaVersion;
+  trace_id: TraceId;
+  record_id: Id;
+  source_id: SourceId;
+  received_at: Timestamp;
+  content_type: NonEmptyText;
 }
 /**
  * One normalized event, and one row of the events table. Written by Parsers.
@@ -443,7 +421,6 @@ export interface GroupReview {
   math_score: Score;
   model_result: GroupModelResult;
   reason: NonEmptyText;
-  budget_tier: BudgetTier;
 }
 /**
  * Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.
@@ -475,18 +452,6 @@ export interface ModelCompleted {
     [k: string]: unknown;
   };
   cost_microusd: Microusd;
-  /**
-   * Present when the budget returned degraded.
-   */
-  degraded_tier?: DegradedTier;
-}
-export interface ModelDeferred {
-  outcome: "deferred";
-  until: Timestamp;
-}
-export interface ModelDenied {
-  outcome: "denied";
-  reason: NonEmptyText;
 }
 /**
  * No assigned model is usable.
@@ -505,14 +470,17 @@ export interface ModelRequest {
   output_schema: {
     [k: string]: unknown;
   };
+  /**
+   * A call that could cost more is refused with a permanent error before it spends anything.
+   */
   max_cost_microusd: Microusd;
 }
 /**
- * Who is spending and why. Every paid call carries one, and the gateways pass it to authorize.
+ * Who is spending and why. Every paid call carries one.
  */
 export interface SpendContext {
   /**
-   * Same on every retry of the same call. A retry reuses the hold if it is not settled yet, and gets a new hold if it is, so repeated spending is always counted.
+   * Same on every retry of the same call. Each retry that costs money is counted.
    */
   request_id: Id;
   trace_id: TraceId;
@@ -521,7 +489,6 @@ export interface SpendContext {
    * Absent when the work belongs to no single source.
    */
   source_id?: SourceId;
-  priority: Priority;
 }
 /**
  * One record the parser could not turn into events. Written by Parsers.
@@ -592,23 +559,10 @@ export interface QueryRequest {
    * One read-only statement in DuckDB's dialect. Storage translates it for the large engines.
    */
   sql: NonEmptyText;
-  max_cost_microusd: Microusd;
-}
-export interface QueryStarted {
-  outcome: "started";
-  query_id: Id;
   /**
-   * Present when the budget returned degraded.
+   * A call that could cost more is refused with a permanent error before it spends anything.
    */
-  degraded_tier?: DegradedTier;
-}
-export interface QueryDeferred {
-  outcome: "deferred";
-  until: Timestamp;
-}
-export interface QueryDenied {
-  outcome: "denied";
-  reason: NonEmptyText;
+  max_cost_microusd: Microusd;
 }
 export interface QueryRunning {
   state: "running";
@@ -740,9 +694,9 @@ export interface Signal {
   entities: Entity[];
   severity: Severity;
   /**
-   * When true, the signal always reaches a case or the human queue.
+   * When true, Detection also sends an Alert at once, with the signal_id as its alert_id. Everything else happens as for any other signal, and nothing that happens later can stop the alert.
    */
-  mandatory: boolean;
+  mandatory_alert: boolean;
   /**
    * Time of the newest matched event, or the window's end when there are no events.
    */
@@ -783,7 +737,7 @@ export interface StageStat {
   records_out: number;
   failures: number;
   /**
-   * Records not processed because of a budget or because no model was usable.
+   * Records not processed, for example because no model was usable.
    */
   skipped: number;
   bytes: number;
@@ -809,10 +763,6 @@ export interface TaskAssignment {
   schema_version: SchemaVersion;
   task: ModelTask;
   primary: NonEmptyText;
-  /**
-   * Used when the budget returns degraded.
-   */
-  degraded?: NonEmptyText;
   /**
    * Used when the primary's provider is down.
    */

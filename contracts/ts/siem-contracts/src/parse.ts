@@ -13,6 +13,7 @@ export interface ContractRecords {
   CaseRequest: contracts.CaseRequest;
   CostLogEntry: contracts.CostLogEntry;
   Envelope: contracts.Envelope;
+  EnvelopeHeader: contracts.EnvelopeHeader;
   Event: contracts.Event;
   GroupFieldsSetting: contracts.GroupFieldsSetting;
   GroupReview: contracts.GroupReview;

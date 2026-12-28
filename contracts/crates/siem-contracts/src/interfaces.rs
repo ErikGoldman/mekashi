@@ -6,9 +6,8 @@
 use async_trait::async_trait;
 
 use crate::{
-    Authorization, BlobPath, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest,
-    QueryEstimate, QueryPage, QueryRequest, QueryStart, QueryStatus, Result, Settlement,
-    SpendContext, Timestamp,
+    BlobPath, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest, QueryEstimate, QueryPage,
+    QueryRequest, QueryStatus, Result, SpendContext, Timestamp,
 };
 
 /// A queue message must be smaller than this. Larger content travels as a blob path.
@@ -132,11 +131,11 @@ pub trait Kv: Send + Sync {
     async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>>;
 }
 
-/// Authorizes each run with the budget, and settles it. Callers handle every [`QueryStart`].
+/// Refuses a run that could cost more than its `max_cost_microusd`, and records what it costs.
 #[async_trait]
 pub trait QueryEngine: Send + Sync {
     async fn estimate(&self, request: &QueryRequest) -> Result<QueryEstimate>;
-    async fn run(&self, request: &QueryRequest) -> Result<QueryStart>;
+    async fn run(&self, request: &QueryRequest) -> Result<Id>;
     async fn status(&self, query_id: &Id) -> Result<QueryStatus>;
     /// Returns `retryable` while the query runs, and `permanent` if it failed or was cancelled.
     async fn results(&self, query_id: &Id, page: Option<&str>) -> Result<QueryPage>;
@@ -144,19 +143,21 @@ pub trait QueryEngine: Send + Sync {
     async fn cancel(&self, query_id: &Id) -> Result<()>;
 }
 
-/// Authorizes each call with the budget, and settles it. Callers handle every [`ModelOutcome`].
+/// Refuses a call that could cost more than its `max_cost_microusd`, and records what it costs.
 #[async_trait]
 pub trait ModelGateway: Send + Sync {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome>;
 }
 
-/// Called by [`ModelGateway`] and [`QueryEngine`]. Other code has no reason to call it unless it
-/// pays for something else.
+/// Counts spending and alerts at the user's thresholds. It never stops work.
+///
+/// [`ModelGateway`] and [`QueryEngine`] call it. Other code has no reason to, unless it pays for
+/// something else.
 #[async_trait]
 pub trait Budget: Send + Sync {
-    async fn authorize(&self, context: &SpendContext, max_cost: Microusd) -> Result<Authorization>;
-    /// Settling a hold again changes nothing and returns the first result.
-    async fn settle(&self, hold_id: &Id, actual_cost: Microusd) -> Result<Settlement>;
+    /// Call it after spending. A repeated call can count a cost twice, which only makes an alert
+    /// early. If it fails, the caller raises an alarm and keeps the result that it paid for.
+    async fn record(&self, context: &SpendContext, cost: Microusd) -> Result<()>;
 }
 
 #[async_trait]

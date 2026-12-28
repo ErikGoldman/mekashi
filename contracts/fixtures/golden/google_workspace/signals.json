@@ -24,7 +24,7 @@
       }
     ],
     "severity": "high",
-    "mandatory": false,
+    "mandatory_alert": false,
     "event_time": "2026-01-15T11:31:40.007Z",
     "is_replay": false
   }

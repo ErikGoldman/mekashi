@@ -37,6 +37,19 @@
         "body": { "$ref": "records.json#/$defs/EnvelopeBody" }
       }
     },
+    "EnvelopeHeader": {
+      "description": "An Envelope without its body. A raw object stores it beside the original body bytes.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "record_id", "source_id", "received_at", "content_type"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "record_id": { "$ref": "common.json#/$defs/Id" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "received_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "content_type": { "$ref": "common.json#/$defs/NonEmptyText" }
+      }
+    },
     "RawObjectRef": {
       "description": "Points to one immutable batch of envelopes under raw/. Written by Ingest.",
       "type": "object",
@@ -198,7 +211,7 @@
     "Signal": {
       "description": "A rule matched. Written by Detection, and by source health.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "signal_id", "rule_id", "rule_version", "window", "event_ids", "source_id", "entities", "severity", "mandatory", "event_time", "is_replay"],
+      "required": ["schema_version", "trace_id", "signal_id", "rule_id", "rule_version", "window", "event_ids", "source_id", "entities", "severity", "mandatory_alert", "event_time", "is_replay"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -218,8 +231,8 @@
           "items": { "$ref": "common.json#/$defs/Entity" }
         },
         "severity": { "$ref": "common.json#/$defs/Severity" },
-        "mandatory": {
-          "description": "When true, the signal always reaches a case or the human queue.",
+        "mandatory_alert": {
+          "description": "When true, Detection also sends an Alert at once, with the signal_id as its alert_id. Everything else happens as for any other signal, and nothing that happens later can stop the alert.",
           "type": "boolean"
         },
         "event_time": {
@@ -254,7 +267,7 @@
       }
     },
     "ReportStatus": {
-      "description": "unfinished means the investigation stopped early, for example when its budget ran out.",
+      "description": "unfinished means the investigation stopped early, for example at its cost limit.",
       "type": "string",
       "enum": ["root_cause_found", "inconclusive", "unfinished"]
     },
@@ -326,7 +339,7 @@
     },
     "AlertKind": {
       "type": "string",
-      "enum": ["budget_threshold", "ingest_cap_reached", "work_skipped", "human_review_needed", "report_ready"]
+      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready"]
     },
     "Alert": {
       "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",
@@ -364,7 +377,7 @@
         "records_out": { "type": "integer", "minimum": 0 },
         "failures": { "type": "integer", "minimum": 0 },
         "skipped": {
-          "description": "Records not processed because of a budget or because no model was usable.",
+          "description": "Records not processed, for example because no model was usable.",
           "type": "integer",
           "minimum": 0
         },

@@ -10,10 +10,9 @@ from siem_contracts.base import ContractModel
 
 
 class AlertKind(StrEnum):
+    mandatory_alert = 'mandatory_alert'
     budget_threshold = 'budget_threshold'
-    ingest_cap_reached = 'ingest_cap_reached'
     work_skipped = 'work_skipped'
-    human_review_needed = 'human_review_needed'
     report_ready = 'report_ready'
 
 
@@ -38,30 +37,11 @@ A blob path under one of the prefixes in the storage layout.
 """
 
 
-class BudgetMode(StrEnum):
-    """
-    warn counts and alerts but never stops work. enforce can degrade, defer or deny.
-    """
-
-    warn = 'warn'
-    enforce = 'enforce'
-
-
 class TotalBudget(ContractModel):
     kind: Literal['total']
 
 
 type AlertPercent = Annotated[int, Field(ge=1)]
-
-
-class BudgetTier(StrEnum):
-    """
-    How the budget let the work run. skipped covers both defer and deny.
-    """
-
-    full = 'full'
-    degraded = 'degraded'
-    skipped = 'skipped'
 
 
 class CaseChange(StrEnum):
@@ -78,12 +58,6 @@ class Confidence(StrEnum):
     low = 'low'
     medium = 'medium'
     high = 'high'
-
-
-type DegradedTier = Annotated[int, Field(ge=1)]
-"""
-Degradation level. 1 is the mildest.
-"""
 
 
 type EntityType = Annotated[str, Field(pattern='^[a-z][a-z0-9_]{0,62}$')]
@@ -199,16 +173,12 @@ class ModelFeature(StrEnum):
 
 class ModelCompleted(ContractModel):
     """
-    Only completed carries an answer. The other three mean the work was skipped, and the caller records that.
+    no_usable_model means the work was skipped, and the caller records that.
     """
 
     outcome: Literal['completed']
     output: dict[str, Any]
     cost_microusd: Microusd
-    degraded_tier: DegradedTier | None = None
-    """
-    Present when the budget returned degraded.
-    """
 
 
 class ModelTask(StrEnum):
@@ -264,13 +234,12 @@ class ParseFailureState(StrEnum):
 
 class Priority(StrEnum):
     """
-    Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.
+    Order in which waiting work runs.
     """
 
     low = 'low'
     normal = 'normal'
     high = 'high'
-    mandatory = 'mandatory'
 
 
 class QueryEstimate(ContractModel):
@@ -297,28 +266,6 @@ class QueryPage(ContractModel):
     """
     Pass to results for the next page. Absent on the last page.
     """
-
-
-class QueryStarted(ContractModel):
-    """
-    Only started runs the query. The other two mean it was skipped, and the caller records that.
-    """
-
-    outcome: Literal['started']
-    query_id: Id
-    degraded_tier: DegradedTier | None = None
-    """
-    Present when the budget returned degraded.
-    """
-
-
-class QueryDenied(ContractModel):
-    """
-    Only started runs the query. The other two mean it was skipped, and the caller records that.
-    """
-
-    outcome: Literal['denied']
-    reason: NonEmptyText
 
 
 class QueryRunning(ContractModel):
@@ -359,7 +306,7 @@ type RawTtl = Annotated[KeepForever | KeepDays, Field(discriminator='kind')]
 
 class ReportStatus(StrEnum):
     """
-    unfinished means the investigation stopped early, for example when its budget ran out.
+    unfinished means the investigation stopped early, for example at its cost limit.
     """
 
     root_cause_found = 'root_cause_found'
@@ -389,15 +336,6 @@ class SettingName(StrEnum):
     registered_model = 'registered_model'
     task_assignment = 'task_assignment'
     alert_channel = 'alert_channel'
-
-
-class Settlement(StrEnum):
-    """
-    overrun means the actual cost was above the hold's max_cost. The spending is counted either way.
-    """
-
-    settled = 'settled'
-    overrun = 'overrun'
 
 
 class Severity(StrEnum):
@@ -491,10 +429,6 @@ class TaskAssignment(ContractModel):
     schema_version: SchemaVersion
     task: ModelTask
     primary: NonEmptyText
-    degraded: NonEmptyText | None = None
-    """
-    Used when the budget returns degraded.
-    """
     fallback: NonEmptyText | None = None
     """
     Used when the primary's provider is down.
@@ -567,36 +501,6 @@ class AlertChannel(ContractModel):
     payload: AlertPayload
 
 
-class FullAuthorization(ContractModel):
-    decision: Literal['full']
-    hold_id: Id
-
-
-class DegradedAuthorization(ContractModel):
-    decision: Literal['degraded']
-    hold_id: Id
-    tier: DegradedTier
-
-
-class DeferredAuthorization(ContractModel):
-    decision: Literal['defer']
-    until: Timestamp
-
-
-class DeniedAuthorization(ContractModel):
-    decision: Literal['deny']
-    reason: NonEmptyText
-
-
-type Authorization = Annotated[
-    FullAuthorization
-    | DegradedAuthorization
-    | DeferredAuthorization
-    | DeniedAuthorization,
-    Field(discriminator='decision'),
-]
-
-
 class BatchCommitted(ContractModel):
     """
     One raw object's rows are visible in a table. Written by Storage.
@@ -626,13 +530,23 @@ type BudgetScope = Annotated[
 
 
 class BudgetSetting(ContractModel):
+    """
+    When to alert about spending. A budget never stops work.
+    """
+
     schema_version: SchemaVersion
     scope: BudgetScope
-    monthly_limit_microusd: Microusd
-    mode: BudgetMode
+    daily_limit_microusd: Annotated[int | None, Field(ge=1)] = None
+    """
+    Absent when daily spending needs no alert. A day is a UTC day.
+    """
+    monthly_limit_microusd: Annotated[int | None, Field(ge=1)] = None
+    """
+    Absent when monthly spending needs no alert.
+    """
     alert_percents: list[AlertPercent]
     """
-    Ascending. Default 50, 80, 100.
+    Percentages of each limit, ascending. Default 50, 80, 100.
     """
     alert_every_percent_after: Annotated[int, Field(ge=1)]
     """
@@ -672,22 +586,19 @@ At least one signal.
 
 class CostLogEntry(ContractModel):
     """
-    Row of cost_log. One per settled hold.
+    Row of cost_log. One per paid call.
     """
 
     schema_version: SchemaVersion
     trace_id: TraceId
-    hold_id: Id
     request_id: Id
     stage: Stage
     source_id: SourceId | None = None
     """
     Absent when the spending belongs to no single source.
     """
-    settled_at: Timestamp
-    max_cost_microusd: Microusd
-    actual_cost_microusd: Microusd
-    overrun: bool
+    spent_at: Timestamp
+    cost_microusd: Microusd
     model_name: NonEmptyText | None = None
     """
     Present only for model calls.
@@ -717,6 +628,19 @@ class Envelope(ContractModel):
     body: EnvelopeBody
 
 
+class EnvelopeHeader(ContractModel):
+    """
+    An Envelope without its body. A raw object stores it beside the original body bytes.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    record_id: Id
+    source_id: SourceId
+    received_at: Timestamp
+    content_type: NonEmptyText
+
+
 class GroupFieldsSetting(ContractModel):
     """
     Fields copied into entities. A source's list replaces the global list.
@@ -741,7 +665,6 @@ class GroupReview(ContractModel):
     math_score: Score
     model_result: GroupModelResult
     reason: NonEmptyText
-    budget_tier: BudgetTier
 
 
 class GroupingSetting(ContractModel):
@@ -773,24 +696,6 @@ class ModelInput(ContractModel):
     untrusted: list[UntrustedContent]
 
 
-class ModelDeferred(ContractModel):
-    """
-    Only completed carries an answer. The other three mean the work was skipped, and the caller records that.
-    """
-
-    outcome: Literal['deferred']
-    until: Timestamp
-
-
-class ModelDenied(ContractModel):
-    """
-    Only completed carries an answer. The other three mean the work was skipped, and the caller records that.
-    """
-
-    outcome: Literal['denied']
-    reason: NonEmptyText
-
-
 class ModelUnavailable(ContractModel):
     """
     No assigned model is usable.
@@ -801,11 +706,10 @@ class ModelUnavailable(ContractModel):
 
 
 type ModelOutcome = Annotated[
-    ModelCompleted | ModelDeferred | ModelDenied | ModelUnavailable,
-    Field(discriminator='outcome'),
+    ModelCompleted | ModelUnavailable, Field(discriminator='outcome')
 ]
 """
-Only completed carries an answer. The other three mean the work was skipped, and the caller records that.
+no_usable_model means the work was skipped, and the caller records that.
 """
 
 
@@ -874,23 +778,6 @@ class ParsedBatch(ContractModel):
     """
     True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
     """
-
-
-class QueryDeferred(ContractModel):
-    """
-    Only started runs the query. The other two mean it was skipped, and the caller records that.
-    """
-
-    outcome: Literal['deferred']
-    until: Timestamp
-
-
-type QueryStart = Annotated[
-    QueryStarted | QueryDeferred | QueryDenied, Field(discriminator='outcome')
-]
-"""
-Only started runs the query. The other two mean it was skipped, and the caller records that.
-"""
 
 
 class RawObjectRef(ContractModel):
@@ -978,12 +865,12 @@ class SignalEntity(ContractModel):
 
 class SpendContext(ContractModel):
     """
-    Who is spending and why. Every paid call carries one, and the gateways pass it to authorize.
+    Who is spending and why. Every paid call carries one.
     """
 
     request_id: Id
     """
-    Same on every retry of the same call. A retry reuses the hold if it is not settled yet, and gets a new hold if it is, so repeated spending is always counted.
+    Same on every retry of the same call. Each retry that costs money is counted.
     """
     trace_id: TraceId
     stage: Stage
@@ -991,7 +878,6 @@ class SpendContext(ContractModel):
     """
     Absent when the work belongs to no single source.
     """
-    priority: Priority
 
 
 class StagedFile(ContractModel):
@@ -1095,6 +981,9 @@ class ModelRequest(ContractModel):
     JSON Schema the output must satisfy.
     """
     max_cost_microusd: Microusd
+    """
+    A call that could cost more is refused with a permanent error before it spends anything.
+    """
 
 
 class QueryRequest(ContractModel):
@@ -1104,6 +993,9 @@ class QueryRequest(ContractModel):
     One read-only statement in DuckDB's dialect. Storage translates it for the large engines.
     """
     max_cost_microusd: Microusd
+    """
+    A call that could cost more is refused with a permanent error before it spends anything.
+    """
 
 
 class Report(ContractModel):
@@ -1146,9 +1038,9 @@ class Signal(ContractModel):
     Entities of the matched events, without duplicates, sorted by type and then value.
     """
     severity: Severity
-    mandatory: bool
+    mandatory_alert: bool
     """
-    When true, the signal always reaches a case or the human queue.
+    When true, Detection also sends an Alert at once, with the signal_id as its alert_id. Everything else happens as for any other signal, and nothing that happens later can stop the alert.
     """
     event_time: Timestamp
     """
@@ -1172,6 +1064,6 @@ class StageStat(ContractModel):
     failures: Annotated[int, Field(ge=0)]
     skipped: Annotated[int, Field(ge=0)]
     """
-    Records not processed because of a budget or because no model was usable.
+    Records not processed, for example because no model was usable.
     """
     bytes: Annotated[int, Field(ge=0)]

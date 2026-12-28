@@ -1,0 +1,591 @@
+//! Known answers for the verified core. To rewrite `suite/decisions.json` after a deliberate
+//! change, run the tests with `UPDATE_FIXTURES=1`.
+
+mod fixture_files;
+
+use serde::Serialize;
+use siem_contracts::decisions::*;
+use siem_contracts::raw_object::RawRecord;
+
+use fixture_files::{contracts, matches_file};
+
+#[derive(Serialize)]
+struct KnownAnswer {
+    program: &'static str,
+    name: &'static str,
+    question: String,
+    answer: String,
+    /// Hex of the whole message after its length prefix.
+    request: String,
+    reply: String,
+}
+
+const REQUEST_ID: u64 = 7;
+
+fn known<D: Decision>(name: &'static str, question: D::Question, answer: D::Answer) -> KnownAnswer {
+    let request = Request {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: REQUEST_ID,
+        question: question.clone(),
+    };
+    let reply = Reply {
+        request_id: REQUEST_ID,
+        body: ReplyBody::Answer(answer.clone()),
+    };
+    KnownAnswer {
+        program: D::PROGRAM,
+        name,
+        question: format!("{question:?}"),
+        answer: format!("{answer:?}"),
+        request: round_trip_hex(&request),
+        reply: round_trip_hex(&reply),
+    }
+}
+
+fn round_trip_hex<T>(message: &T) -> String
+where
+    T: borsh::BorshSerialize + borsh::BorshDeserialize + PartialEq + std::fmt::Debug,
+{
+    let bytes = encode_message(message).unwrap();
+    let (prefix, content) = bytes.split_at(LENGTH_PREFIX_BYTES);
+    assert_eq!(prefix, (content.len() as u32).to_le_bytes());
+    assert_eq!(&decode_message::<T>(content).unwrap(), message);
+    content.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+const DAY_MS: u64 = 86_400_000;
+fn spend_counter() -> Vec<KnownAnswer> {
+    const TODAY: u32 = 20_260_115;
+    let totals =
+        |day, (spent_today, alerted_today), (spent_this_month, alerted_this_month)| SpendTotals {
+            day,
+            spent_today,
+            spent_this_month,
+            alerted_today,
+            alerted_this_month,
+        };
+    let rules = AlertRules {
+        daily_limit: Some(100),
+        monthly_limit: Some(1000),
+        percents: vec![50, 80, 100],
+        every_percent_after: 50,
+    };
+    let case = |name, rules: &AlertRules, before, (day, cost), after, (daily, monthly)| {
+        known::<SpendCounter>(
+            name,
+            SpendFacts {
+                totals: before,
+                rules: rules.clone(),
+                day,
+                cost,
+            },
+            SpendResult {
+                totals: after,
+                daily_alert: daily,
+                monthly_alert: monthly,
+            },
+        )
+    };
+    let no_limits = AlertRules {
+        daily_limit: None,
+        monthly_limit: Some(0),
+        ..rules.clone()
+    };
+    let steps_only = AlertRules {
+        percents: vec![],
+        ..rules.clone()
+    };
+    let listed_only = AlertRules {
+        every_percent_after: 0,
+        ..rules.clone()
+    };
+    vec![
+        case(
+            "below every threshold",
+            &rules,
+            totals(TODAY, (10, 0), (10, 0)),
+            (TODAY, 39),
+            totals(TODAY, (49, 0), (49, 0)),
+            (None, None),
+        ),
+        case(
+            "exactly at a threshold",
+            &rules,
+            totals(TODAY, (10, 0), (10, 0)),
+            (TODAY, 40),
+            totals(TODAY, (50, 50), (50, 0)),
+            (Some(50), None),
+        ),
+        case(
+            "a threshold alerts once",
+            &rules,
+            totals(TODAY, (50, 50), (50, 0)),
+            (TODAY, 20),
+            totals(TODAY, (70, 50), (70, 0)),
+            (None, None),
+        ),
+        case(
+            "one alert for several thresholds",
+            &rules,
+            totals(TODAY, (10, 0), (10, 0)),
+            (TODAY, 75),
+            totals(TODAY, (85, 80), (85, 0)),
+            (Some(80), None),
+        ),
+        case(
+            "steps after the last listed threshold",
+            &rules,
+            totals(TODAY, (149, 100), (149, 0)),
+            (TODAY, 61),
+            totals(TODAY, (210, 200), (210, 0)),
+            (Some(200), None),
+        ),
+        case(
+            "the day and the month alert together",
+            &rules,
+            totals(TODAY, (0, 0), (450, 0)),
+            (TODAY, 100),
+            totals(TODAY, (100, 100), (550, 50)),
+            (Some(100), Some(50)),
+        ),
+        case(
+            "a new day starts again and the month goes on",
+            &rules,
+            totals(TODAY, (90, 80), (510, 50)),
+            (TODAY + 1, 60),
+            totals(TODAY + 1, (60, 50), (570, 50)),
+            (Some(50), None),
+        ),
+        case(
+            "a new month starts both again",
+            &rules,
+            totals(20_260_131, (90, 80), (990, 80)),
+            (20_260_201, 5),
+            totals(20_260_201, (5, 0), (5, 0)),
+            (None, None),
+        ),
+        case(
+            "a late cost counts today",
+            &rules,
+            totals(20_260_201, (5, 0), (5, 0)),
+            (20_260_131, 5),
+            totals(20_260_201, (10, 0), (10, 0)),
+            (None, None),
+        ),
+        case(
+            "no limits",
+            &no_limits,
+            totals(TODAY, (0, 0), (0, 0)),
+            (TODAY, 5000),
+            totals(TODAY, (5000, 0), (5000, 0)),
+            (None, None),
+        ),
+        case(
+            "steps without a listed threshold",
+            &steps_only,
+            totals(TODAY, (0, 0), (0, 0)),
+            (TODAY, 120),
+            totals(TODAY, (120, 100), (120, 0)),
+            (Some(100), None),
+        ),
+        case(
+            "no steps after the listed thresholds",
+            &listed_only,
+            totals(TODAY, (100, 100), (100, 0)),
+            (TODAY, 200),
+            totals(TODAY, (300, 100), (300, 0)),
+            (None, None),
+        ),
+        case(
+            "the largest total does not overflow",
+            &no_limits,
+            totals(TODAY, (u64::MAX, 0), (u64::MAX - 1, 0)),
+            (TODAY, 5),
+            totals(TODAY, (u64::MAX, 0), (u64::MAX, 0)),
+            (None, None),
+        ),
+    ]
+}
+
+fn raw_retention() -> Vec<KnownAnswer> {
+    use RecordState::{Discarded, Parsed, Pending};
+    let written_at = 1_000;
+    let expiry = written_at + 30 * DAY_MS;
+    let case = |name, now, ttl_days, record_count, records: &[RecordState], decision| {
+        let facts = RetentionFacts {
+            now,
+            written_at,
+            ttl_days,
+            record_count,
+            records: records.to_vec(),
+        };
+        known::<RawRetention>(name, facts, decision)
+    };
+    let done = [Parsed, Discarded];
+    use RetentionDecision::{Delete, Keep};
+    vec![
+        case("expired and complete", expiry, Some(30), 2, &done, Delete),
+        case(
+            "one millisecond too early",
+            expiry - 1,
+            Some(30),
+            2,
+            &done,
+            Keep,
+        ),
+        case("kept forever", u64::MAX, None, 2, &done, Keep),
+        case(
+            "one record is pending",
+            expiry,
+            Some(30),
+            2,
+            &[Parsed, Pending],
+            Keep,
+        ),
+        case(
+            "a record is missing from the list",
+            expiry,
+            Some(30),
+            3,
+            &done,
+            Keep,
+        ),
+        case(
+            "the list is longer than the object",
+            expiry,
+            Some(30),
+            1,
+            &done,
+            Keep,
+        ),
+        case("no records", expiry, Some(30), 0, &[], Delete),
+        case("the clock is behind", 0, Some(0), 2, &done, Keep),
+        case(
+            "the largest TTL does not overflow",
+            u64::MAX,
+            Some(u32::MAX),
+            2,
+            &done,
+            Delete,
+        ),
+    ]
+}
+
+fn record_framing() -> Vec<KnownAnswer> {
+    let records = vec![
+        RawRecord {
+            header: b"{}".to_vec(),
+            body: vec![0, 255],
+        },
+        RawRecord {
+            header: b"h".to_vec(),
+            body: vec![],
+        },
+    ];
+    let framed = b"SIEMRAW1\x02\0\0\0\x02\0\0\0{}\x02\0\0\0\0\xff\x01\0\0\0h\0\0\0\0".to_vec();
+    let empty = b"SIEMRAW1\0\0\0\0".to_vec();
+    let damaged = |name, bytes: Vec<u8>| {
+        known::<RecordFraming>(name, FramingQuestion::Decode(bytes), FramingAnswer::Damaged)
+    };
+    let with = |index: usize, byte: u8| {
+        let mut bytes = framed.clone();
+        bytes[index] = byte;
+        bytes
+    };
+    vec![
+        known::<RecordFraming>(
+            "encode",
+            FramingQuestion::Encode(records.clone()),
+            FramingAnswer::Encoded(framed.clone()),
+        ),
+        known::<RecordFraming>(
+            "decode",
+            FramingQuestion::Decode(framed.clone()),
+            FramingAnswer::Decoded(records),
+        ),
+        known::<RecordFraming>(
+            "encode nothing",
+            FramingQuestion::Encode(vec![]),
+            FramingAnswer::Encoded(empty.clone()),
+        ),
+        known::<RecordFraming>(
+            "decode nothing",
+            FramingQuestion::Decode(empty),
+            FramingAnswer::Decoded(vec![]),
+        ),
+        damaged("an empty object", vec![]),
+        damaged(
+            "the last byte is missing",
+            framed[..framed.len() - 1].into(),
+        ),
+        damaged("a byte is left over", [&framed[..], b"\0"].concat()),
+        damaged("another format version", with(7, b'2')),
+        damaged("a record count that is too high", with(8, 3)),
+        damaged("a record count that is too low", with(8, 1)),
+        damaged("a length far past the end", with(15, 0xff)),
+    ]
+}
+
+fn commit_planner() -> Vec<KnownAnswer> {
+    let version = |parser_id: &str, promotion_seq| ParserVersion {
+        parser_id: parser_id.into(),
+        promotion_seq,
+    };
+    let case = |name, active, incoming, plan| {
+        known::<CommitPlanner>(name, CommitFacts { active, incoming }, plan)
+    };
+    vec![
+        case("first batch", None, version("a", 1), CommitPlan::Append),
+        case(
+            "newer parser",
+            Some(version("a", 1)),
+            version("b", 2),
+            CommitPlan::Replace,
+        ),
+        case(
+            "older parser arrives late",
+            Some(version("b", 2)),
+            version("a", 1),
+            CommitPlan::Skip,
+        ),
+        case(
+            "the same batch again",
+            Some(version("a", 1)),
+            version("a", 1),
+            CommitPlan::Skip,
+        ),
+        case(
+            "a rollback has a higher number",
+            Some(version("b", 2)),
+            version("a", 3),
+            CommitPlan::Replace,
+        ),
+        case(
+            "two parsers with one number",
+            Some(version("a", 1)),
+            version("b", 1),
+            CommitPlan::Inconsistent,
+        ),
+    ]
+}
+
+fn parser_promotion() -> Vec<KnownAnswer> {
+    let case = |name, last_promotion_seq, required: &[&str], results: &[(&str, bool)], decision| {
+        let facts = PromotionFacts {
+            last_promotion_seq,
+            required_checks: required.iter().map(|check| check.to_string()).collect(),
+            results: results
+                .iter()
+                .map(|(check, passed)| CheckResult {
+                    check: check.to_string(),
+                    passed: *passed,
+                })
+                .collect(),
+        };
+        known::<ParserPromotion>(name, facts, decision)
+    };
+    let required = ["old_tests", "new_tests"];
+    let promote = |promotion_seq| PromotionDecision::Promote { promotion_seq };
+    use PromotionDecision::Refuse;
+    vec![
+        case(
+            "every check passed",
+            4,
+            &required,
+            &[("new_tests", true), ("old_tests", true)],
+            promote(5),
+        ),
+        case(
+            "a check failed",
+            4,
+            &required,
+            &[("old_tests", true), ("new_tests", false)],
+            Refuse,
+        ),
+        case(
+            "a check is missing",
+            4,
+            &required,
+            &[("old_tests", true)],
+            Refuse,
+        ),
+        case(
+            "a check both passed and failed",
+            4,
+            &["old_tests"],
+            &[("old_tests", true), ("old_tests", false)],
+            Refuse,
+        ),
+        case(
+            "a failed check that is not required",
+            4,
+            &["old_tests"],
+            &[("old_tests", true), ("extra", false)],
+            promote(5),
+        ),
+        case("nothing is required", 4, &[], &[], Refuse),
+        case(
+            "no number is left",
+            u64::MAX,
+            &["old_tests"],
+            &[("old_tests", true)],
+            Refuse,
+        ),
+    ]
+}
+
+fn escalation() -> Vec<KnownAnswer> {
+    let case = |name, math_score, review, next| {
+        let facts = EscalationFacts {
+            math_score,
+            investigate_at: 70,
+            review,
+        };
+        known::<Escalation>(name, facts, next)
+    };
+    use ModelReview::{Escalate, Failed, NotRun};
+    use NextStep::{Dismiss, Investigate, LeaveUnreviewed};
+    vec![
+        case("the model escalates a low score", 0, Escalate, Investigate),
+        case(
+            "the model dismisses a high score",
+            100,
+            ModelReview::Dismiss,
+            Dismiss,
+        ),
+        case("a high score without a review", 70, NotRun, Investigate),
+        case("a low score without a review", 69, NotRun, LeaveUnreviewed),
+        case("a high score with a failed review", 70, Failed, Investigate),
+        case(
+            "a low score with a failed review",
+            69,
+            Failed,
+            LeaveUnreviewed,
+        ),
+    ]
+}
+
+fn batch_disposition() -> Vec<KnownAnswer> {
+    let written = |receipt: &[u8]| MessageResult::Written {
+        receipt: receipt.to_vec(),
+    };
+    let case = |name, messages: Vec<(u32, MessageResult)>, destinations: &[Destination]| {
+        let facts = BatchFacts {
+            max_attempts: 5,
+            messages: messages
+                .into_iter()
+                .map(|(attempt, result)| MessageFacts { attempt, result })
+                .collect(),
+        };
+        let plan = BatchPlan {
+            destinations: destinations.to_vec(),
+        };
+        known::<BatchDisposition>(name, facts, plan)
+    };
+    use Destination::{DeadLetter, Retry, Succeeded};
+    use MessageResult::{NotReached, PermanentFailure, RetryableFailure};
+    vec![
+        case("an empty batch", vec![], &[]),
+        case(
+            "one of each",
+            vec![
+                (1, written(b"v1")),
+                (1, RetryableFailure),
+                (1, PermanentFailure),
+                (1, NotReached),
+            ],
+            &[Succeeded, Retry, DeadLetter, Retry],
+        ),
+        case(
+            "success without a receipt",
+            vec![(1, written(b""))],
+            &[Retry],
+        ),
+        case(
+            "the last attempt",
+            vec![
+                (4, RetryableFailure),
+                (5, RetryableFailure),
+                (6, RetryableFailure),
+                (5, written(b"")),
+            ],
+            &[Retry, DeadLetter, DeadLetter, DeadLetter],
+        ),
+        case(
+            "a message that was never tried is not given up",
+            vec![(9, NotReached)],
+            &[Retry],
+        ),
+        case(
+            "a late success still succeeds",
+            vec![(9, written(b"v1"))],
+            &[Succeeded],
+        ),
+    ]
+}
+
+#[test]
+fn known_answers_match_the_shared_file() {
+    let answers: Vec<KnownAnswer> = [
+        spend_counter(),
+        raw_retention(),
+        record_framing(),
+        commit_planner(),
+        parser_promotion(),
+        escalation(),
+        batch_disposition(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut json = serde_json::to_string_pretty(&answers).unwrap();
+    json.push('\n');
+    matches_file(&contracts().join("suite/decisions.json"), json.as_bytes());
+}
+
+#[test]
+fn the_bytes_of_a_request_are_as_documented() {
+    let request = Request {
+        protocol_version: 1,
+        request_id: 258,
+        question: CommitFacts {
+            active: None,
+            incoming: ParserVersion {
+                parser_id: "p".into(),
+                promotion_seq: 3,
+            },
+        },
+    };
+    let expected = [
+        &[24, 0, 0, 0][..],        // length of what follows
+        &[1, 0],                   // protocol_version
+        &[2, 1, 0, 0, 0, 0, 0, 0], // request_id
+        &[0],                      // active is absent
+        &[1, 0, 0, 0, b'p'],       // incoming.parser_id
+        &[3, 0, 0, 0, 0, 0, 0, 0], // incoming.promotion_seq
+    ]
+    .concat();
+    assert_eq!(encode_message(&request).unwrap(), expected);
+}
+
+#[test]
+fn damaged_messages_are_refused() {
+    let reply = Reply {
+        request_id: 1,
+        body: ReplyBody::Answer(CommitPlan::Skip),
+    };
+    let bytes = encode_message(&reply).unwrap()[LENGTH_PREFIX_BYTES..].to_vec();
+    let decode = |bytes: &[u8]| decode_message::<Reply<CommitPlan>>(bytes);
+
+    assert_eq!(decode(&bytes), Ok(reply));
+    for length in 0..bytes.len() {
+        assert_eq!(decode(&bytes[..length]), Err(WireError::Damaged));
+    }
+    assert_eq!(
+        decode(&[&bytes[..], &[0]].concat()),
+        Err(WireError::Damaged)
+    );
+    let mut unknown_variant = bytes;
+    *unknown_variant.last_mut().unwrap() = 4;
+    assert_eq!(decode(&unknown_variant), Err(WireError::Damaged));
+}

@@ -1,0 +1,9 @@
+{
+  "path": "raw/syslog/2026-01-15/syslog-raw-0.zst",
+  "raw_object_id": "syslog-raw-0",
+  "record_count": 2,
+  "schema_version": 1,
+  "sha256": "4d1c6d1848ffa85b4265d93ce3fcecff2fc6cd04845643ffdfa2974e2d50f114",
+  "source_id": "syslog",
+  "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08"
+}

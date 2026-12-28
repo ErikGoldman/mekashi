@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::Faults;
+use super::budget::{record_or_raise_alarm, refuse_above_limit};
 use crate::interfaces::{Budget, QueryEngine};
 use crate::{
-    Authorization, ErrorKind, Id, InterfaceError, NonEmptyText, QueryEstimate, QueryPage,
-    QueryRequest, QueryStart, QueryStatus, Result,
+    ErrorKind, Id, InterfaceError, NonEmptyText, QueryEstimate, QueryPage, QueryRequest,
+    QueryStatus, Result,
 };
 
-/// Returns planned results for exact SQL text, after asking the budget. SQL without a planned
+/// Returns planned results for exact SQL text, and records their cost. SQL without a planned
 /// result fails like a query with an error in it.
 pub struct FakeQueryEngine {
     pub faults: Faults,
@@ -110,25 +111,12 @@ impl FakeQueryEngine {
         query_id
     }
 
-    async fn run_within_budget(&self, request: &QueryRequest) -> Result<QueryStart> {
+    async fn run_and_record(&self, request: &QueryRequest) -> Result<Id> {
         let planned = self.find_plan(request)?;
-        let authorization = self
-            .budget
-            .authorize(&request.context, request.max_cost_microusd)
-            .await?;
-        let (hold_id, degraded_tier) = match authorization {
-            Authorization::Full { hold_id } => (hold_id, None),
-            Authorization::Degraded { hold_id, tier } => (hold_id, Some(tier)),
-            Authorization::Defer { until } => return Ok(QueryStart::Deferred { until }),
-            Authorization::Deny { reason } => return Ok(QueryStart::Denied { reason }),
-        };
-        self.budget
-            .settle(&hold_id, planned.estimate.cost_microusd)
-            .await?;
-        Ok(QueryStart::Started {
-            query_id: self.start(planned),
-            degraded_tier,
-        })
+        let cost = planned.estimate.cost_microusd;
+        refuse_above_limit(cost, request.max_cost_microusd)?;
+        record_or_raise_alarm(&*self.budget, &request.context, cost).await;
+        Ok(self.start(planned))
     }
 
     fn with_run<T>(
@@ -196,9 +184,9 @@ impl QueryEngine for FakeQueryEngine {
             .await
     }
 
-    async fn run(&self, request: &QueryRequest) -> Result<QueryStart> {
+    async fn run(&self, request: &QueryRequest) -> Result<Id> {
         self.faults
-            .around("query.run", self.run_within_budget(request))
+            .around("query.run", self.run_and_record(request))
             .await
     }
 

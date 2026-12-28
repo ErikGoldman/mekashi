@@ -6,7 +6,7 @@ use siem_contracts::interfaces::{Budget, ModelGateway, QueryEngine};
 use siem_contracts::testing::suite::{
     ADAPTER_SCENARIOS, Operations, arg, memory_target, run_scenarios,
 };
-use siem_contracts::testing::{FakeBudget, FakeModelGateway, FakeQueryEngine};
+use siem_contracts::testing::{FakeBudget, FakeDecisionProgram, FakeModelGateway, FakeQueryEngine};
 use siem_contracts::{Id, QueryEstimate, Result};
 
 const GATEWAY_SCENARIOS: &str = include_str!("../../../suite/gateways.json");
@@ -74,21 +74,12 @@ impl Operations for GatewayTarget {
     async fn call(&self, op: &str, args: Value) -> Result<Value> {
         let args = &args;
         Ok(match op {
-            "budget.authorize" => json!(
+            "budget.record" => json!(
                 self.budget
-                    .authorize(&arg(args, "context"), arg(args, "max_cost"))
+                    .record(&arg(args, "context"), arg(args, "cost"))
                     .await?
             ),
-            "budget.settle" => json!(
-                self.budget
-                    .settle(&arg(args, "hold_id"), arg(args, "actual_cost"))
-                    .await?
-            ),
-            "budget.degrade_next" => json!(self.budget.degrade_next(arg(args, "tier"))),
-            "budget.defer_next" => json!(self.budget.defer_next(arg(args, "until"))),
-            "budget.deny_next" => json!(self.budget.deny_next(arg(args, "reason"))),
             "budget.spent" => json!(self.budget.spent()),
-            "budget.unsettled_holds" => json!(self.budget.unsettled_holds()),
             "query.given_result" => json!(self.query.plan_result(
                 &arg::<String>(args, "sql"),
                 arg(args, "columns"),
@@ -130,4 +121,24 @@ impl Operations for GatewayTarget {
             _ => panic!("unknown operation {op}"),
         })
     }
+}
+
+#[tokio::test]
+async fn a_fake_decision_program_fails_when_no_answer_is_planned() {
+    use siem_contracts::decisions::{
+        BatchDisposition, BatchFacts, BatchPlan, DecisionProgram, ProgramFailure,
+    };
+    let program = FakeDecisionProgram::<BatchDisposition>::default();
+    let question = BatchFacts {
+        max_attempts: 5,
+        messages: vec![],
+    };
+    let answer = BatchPlan {
+        destinations: vec![],
+    };
+    program.answer_next(answer.clone());
+
+    assert_eq!(program.ask(&question).await, Ok(answer));
+    assert_eq!(program.ask(&question).await, Err(ProgramFailure::Stopped));
+    assert_eq!(program.questions(), [question.clone(), question]);
 }

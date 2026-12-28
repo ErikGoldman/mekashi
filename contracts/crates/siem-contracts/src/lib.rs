@@ -4,11 +4,13 @@
 //! in-memory fakes of every interface.
 
 pub mod checked;
+pub mod decisions;
 
 mod generated;
 pub mod identity;
 mod interface_error;
 pub mod interfaces;
+pub mod raw_object;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod time;

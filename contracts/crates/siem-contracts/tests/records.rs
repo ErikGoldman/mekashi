@@ -42,6 +42,7 @@ fn round_trip_named(name: &str, value: &Value) -> serde_json::Result<Value> {
             CaseRequest,
             CostLogEntry,
             Envelope,
+            EnvelopeHeader,
             Event,
             GroupFieldsSetting,
             GroupReview,

@@ -9,7 +9,6 @@
       "schema_version": 1,
       "task": "investigate_complex",
       "primary": "large",
-      "degraded": "small",
       "fallback": "other"
     }
   ],
@@ -28,7 +27,7 @@
         "schema_version": 1,
         "task": "group_review",
         "primary": "example-model",
-        "degraded": null
+        "fallback": null
       }
     }
   ]

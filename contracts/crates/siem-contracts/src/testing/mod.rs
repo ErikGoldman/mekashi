@@ -3,6 +3,7 @@
 //! The runner takes any implementation, so the cloud adapters pass the same scenarios.
 
 mod budget;
+mod decisions;
 mod faults;
 mod memory;
 mod model;
@@ -11,6 +12,7 @@ mod queue;
 pub mod suite;
 
 pub use budget::FakeBudget;
+pub use decisions::{FakeDecisionProgram, UnverifiedFraming};
 pub use faults::{FaultTiming, Faults};
 pub use memory::{ManualClock, MemoryBlobStore, MemoryKv, MemorySecrets};
 pub use model::FakeModelGateway;

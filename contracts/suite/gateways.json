@@ -1,91 +1,29 @@
 [
   {
-    "name": "budget: a hold settles once",
+    "name": "budget: every recorded cost is counted",
     "steps": [
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "full", "hold_id": "hold-1"}},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 1},
-      {"op": "budget.settle", "args": {"hold_id": "hold-1", "actual_cost": 40}, "returns": "settled"},
-      {"op": "budget.settle", "args": {"hold_id": "hold-1", "actual_cost": 99}, "returns": "settled"},
-      {"op": "budget.spent", "args": {}, "returns": 40},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0}
-    ]
-  },
-  {
-    "name": "budget: spending above the hold is an overrun and is counted",
-    "steps": [
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}},
-      {"op": "budget.settle", "args": {"hold_id": "hold-1", "actual_cost": 101}, "returns": "overrun"},
-      {"op": "budget.settle", "args": {"hold_id": "hold-1", "actual_cost": 1}, "returns": "overrun"},
-      {"op": "budget.spent", "args": {}, "returns": 101}
-    ]
-  },
-  {
-    "name": "budget: a retry reuses an unsettled hold and replaces a settled one",
-    "steps": [
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "full", "hold_id": "hold-1"}},
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "full", "hold_id": "hold-1"}},
-      {"op": "budget.settle", "args": {"hold_id": "hold-1", "actual_cost": 10}},
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "full", "hold_id": "hold-2"}},
-      {"op": "budget.settle", "args": {"hold_id": "hold-2", "actual_cost": 10}},
-      {"op": "budget.spent", "args": {}, "returns": 20}
-    ]
-  },
-  {
-    "name": "budget: every other answer can be planned",
-    "steps": [
-      {"op": "budget.degrade_next", "args": {"tier": 2}},
-      {"op": "budget.defer_next", "args": {"until": "2026-02-01T00:00:00.000Z"}},
-      {"op": "budget.deny_next", "args": {"reason": "over limit"}},
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "degraded", "hold_id": "hold-1", "tier": 2}},
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "defer", "until": "2026-02-01T00:00:00.000Z"}},
-      {"op": "budget.authorize", "args": {"context": {"request_id": "r3", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "max_cost": 100}, "returns": {"decision": "deny", "reason": "over limit"}},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 1}
-    ]
-  },
-  {
-    "name": "budget: settling an unknown hold is not_found",
-    "steps": [
-      {"op": "budget.settle", "args": {"hold_id": "hold-9", "actual_cost": 1}, "fails": "not_found"}
+      {"op": "budget.record", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "cost": 40}},
+      {"op": "budget.record", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "cost": 2}},
+      {"op": "budget.spent", "args": {}, "returns": 42}
     ]
   },
   {
     "name": "query: a result is read page by page",
     "steps": [
       {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [[1], [2], [3]], "rows_per_page": 2, "scanned_bytes": 10, "cost": 7}},
-      {"op": "query.estimate", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": {"scanned_bytes": 10, "cost_microusd": 7}},
+      {"op": "query.estimate", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": {"scanned_bytes": 10, "cost_microusd": 7}},
       {"op": "budget.spent", "args": {}, "returns": 0},
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": {"outcome": "started", "query_id": "query-1"}},
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": "query-1"},
       {"op": "query.status", "args": {"query_id": "query-1"}, "returns": {"state": "succeeded", "cost_microusd": 7}},
       {"op": "query.results", "args": {"query_id": "query-1"}, "returns": [[1], [2], [3]]},
-      {"op": "budget.spent", "args": {}, "returns": 7},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0}
-    ]
-  },
-  {
-    "name": "query: a degraded run says so",
-    "steps": [
-      {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [[1], [2], [3]], "rows_per_page": 2, "scanned_bytes": 10, "cost": 7}},
-      {"op": "budget.degrade_next", "args": {"tier": 1}},
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": {"outcome": "started", "query_id": "query-1", "degraded_tier": 1}}
-    ]
-  },
-  {
-    "name": "query: a deferred or denied query does not run",
-    "steps": [
-      {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [[1], [2], [3]], "rows_per_page": 2, "scanned_bytes": 10, "cost": 7}},
-      {"op": "budget.defer_next", "args": {"until": "2026-02-01T00:00:00.000Z"}},
-      {"op": "budget.deny_next", "args": {"reason": "over limit"}},
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": {"outcome": "deferred", "until": "2026-02-01T00:00:00.000Z"}},
-      {"op": "query.run", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": {"outcome": "denied", "reason": "over limit"}},
-      {"op": "query.status", "args": {"query_id": "query-1"}, "fails": "not_found"},
-      {"op": "budget.spent", "args": {}, "returns": 0}
+      {"op": "budget.spent", "args": {}, "returns": 7}
     ]
   },
   {
     "name": "query: a running query can be cancelled",
     "steps": [
       {"op": "query.given_endless", "args": {"sql": "SELECT 1", "scanned_bytes": 10, "cost": 7}},
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}},
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 100}},
       {"op": "query.status", "args": {"query_id": "query-1"}, "returns": {"state": "running"}},
       {"op": "query.results", "args": {"query_id": "query-1"}, "fails": "retryable"},
       {"op": "query.cancel", "args": {"query_id": "query-1"}},
@@ -98,24 +36,24 @@
     "name": "query: cancelling a finished query changes nothing",
     "steps": [
       {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [[1], [2], [3]], "rows_per_page": 2, "scanned_bytes": 10, "cost": 7}},
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}},
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 100}},
       {"op": "query.cancel", "args": {"query_id": "query-1"}},
       {"op": "query.status", "args": {"query_id": "query-1"}, "returns": {"state": "succeeded", "cost_microusd": 7}}
     ]
   },
   {
-    "name": "query: SQL without a planned result fails before any hold",
+    "name": "query: SQL without a planned result costs nothing",
     "steps": [
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT oops", "max_cost_microusd": 100}, "fails": "permanent"},
-      {"op": "query.estimate", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT oops", "max_cost_microusd": 100}, "fails": "permanent"},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0}
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT oops", "max_cost_microusd": 100}, "fails": "permanent"},
+      {"op": "query.estimate", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT oops", "max_cost_microusd": 100}, "fails": "permanent"},
+      {"op": "budget.spent", "args": {}, "returns": 0}
     ]
   },
   {
     "name": "query: a query with no rows still has a page",
     "steps": [
       {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [], "rows_per_page": 2, "scanned_bytes": 0, "cost": 0}},
-      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "sql": "SELECT 1", "max_cost_microusd": 100}},
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 100}},
       {"op": "query.results", "args": {"query_id": "query-1"}, "returns": []}
     ]
   },
@@ -123,30 +61,9 @@
     "name": "model: a planned output is returned and paid for",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}},
       {"op": "budget.spent", "args": {}, "returns": 9},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0},
       {"op": "model.request_count", "args": {}, "returns": 1}
-    ]
-  },
-  {
-    "name": "model: a degraded call says so",
-    "steps": [
-      {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "budget.degrade_next", "args": {"tier": 3}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9, "degraded_tier": 3}}
-    ]
-  },
-  {
-    "name": "model: a deferred or denied call never reaches a model",
-    "steps": [
-      {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "budget.defer_next", "args": {"until": "2026-02-01T00:00:00.000Z"}},
-      {"op": "budget.deny_next", "args": {"reason": "over limit"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "deferred", "until": "2026-02-01T00:00:00.000Z"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "denied", "reason": "over limit"}},
-      {"op": "model.request_count", "args": {}, "returns": 0},
-      {"op": "budget.spent", "args": {}, "returns": 0}
     ]
   },
   {
@@ -154,37 +71,62 @@
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
       {"op": "model.remove_models", "args": {"task": "group_review"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "no_usable_model", "reason": "no model is assigned"}},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "no_usable_model", "reason": "no model is assigned"}},
       {"op": "model.request_count", "args": {}, "returns": 0},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0}
+      {"op": "budget.spent", "args": {}, "returns": 0}
     ]
   },
   {
     "name": "model: outputs are planned per task",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "parser_repair", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "permanent"},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0},
-      {"op": "model.complete", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "parser_repair", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "permanent"},
+      {"op": "budget.spent", "args": {}, "returns": 0},
+      {"op": "model.complete", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
     ]
   },
   {
-    "name": "model: a provider outage is retryable and leaves no hold",
+    "name": "model: a provider outage is retryable and costs nothing",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
       {"op": "faults.fail_next", "args": {"operation": "model.complete", "kind": "retryable", "timing": "before"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "retryable"},
-      {"op": "budget.unsettled_holds", "args": {}, "returns": 0},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "retryable"},
+      {"op": "budget.spent", "args": {}, "returns": 0},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
     ]
   },
   {
-    "name": "model: a failed budget call reaches the caller",
+    "name": "query: a query that could cost too much does not run",
+    "steps": [
+      {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [[1], [2], [3]], "rows_per_page": 2, "scanned_bytes": 10, "cost": 7}},
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 6}, "fails": "permanent"},
+      {"op": "query.status", "args": {"query_id": "query-1"}, "fails": "not_found"},
+      {"op": "budget.spent", "args": {}, "returns": 0}
+    ]
+  },
+  {
+    "name": "query: a cost that cannot be recorded does not stop the query",
+    "steps": [
+      {"op": "query.given_result", "args": {"sql": "SELECT 1", "columns": ["n"], "rows": [[1], [2], [3]], "rows_per_page": 2, "scanned_bytes": 10, "cost": 7}},
+      {"op": "faults.fail_next", "args": {"operation": "budget.record", "kind": "retryable", "timing": "before"}},
+      {"op": "query.run", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "sql": "SELECT 1", "max_cost_microusd": 100}, "returns": "query-1"}
+    ]
+  },
+  {
+    "name": "model: a call that could cost too much never reaches a model",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "faults.fail_next", "args": {"operation": "budget.authorize", "kind": "retryable", "timing": "before"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate", "priority": "normal"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "retryable"},
-      {"op": "model.request_count", "args": {}, "returns": 0}
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 6}, "fails": "permanent"},
+      {"op": "model.request_count", "args": {}, "returns": 0},
+      {"op": "budget.spent", "args": {}, "returns": 0}
+    ]
+  },
+  {
+    "name": "model: a cost that cannot be recorded does not lose the answer",
+    "steps": [
+      {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
+      {"op": "faults.fail_next", "args": {"operation": "budget.record", "kind": "retryable", "timing": "before"}},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
     ]
   }
 ]

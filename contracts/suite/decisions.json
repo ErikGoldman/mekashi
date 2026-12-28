@@ -1,0 +1,466 @@
+[
+  {
+    "program": "spend_counter",
+    "name": "below every threshold",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 10, spent_this_month: 10, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 39 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 49, spent_this_month: 49, alerted_today: 0, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "01000700000000000000132535010a000000000000000a00000000000000000000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000132535012700000000000000",
+    "reply": "070000000000000000132535013100000000000000310000000000000000000000000000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "exactly at a threshold",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 10, spent_this_month: 10, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 40 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 50, spent_this_month: 50, alerted_today: 50, alerted_this_month: 0 }, daily_alert: Some(50), monthly_alert: None }",
+    "request": "01000700000000000000132535010a000000000000000a00000000000000000000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000132535012800000000000000",
+    "reply": "07000000000000000013253501320000000000000032000000000000003200000000000000013200000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "a threshold alerts once",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 50, spent_this_month: 50, alerted_today: 50, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 20 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 70, spent_this_month: 70, alerted_today: 50, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "010007000000000000001325350132000000000000003200000000000000320000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000132535011400000000000000",
+    "reply": "070000000000000000132535014600000000000000460000000000000032000000000000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "one alert for several thresholds",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 10, spent_this_month: 10, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 75 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 85, spent_this_month: 85, alerted_today: 80, alerted_this_month: 0 }, daily_alert: Some(80), monthly_alert: None }",
+    "request": "01000700000000000000132535010a000000000000000a00000000000000000000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000132535014b00000000000000",
+    "reply": "07000000000000000013253501550000000000000055000000000000005000000000000000015000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "steps after the last listed threshold",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 149, spent_this_month: 149, alerted_today: 100, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 61 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 210, spent_this_month: 210, alerted_today: 200, alerted_this_month: 0 }, daily_alert: Some(200), monthly_alert: None }",
+    "request": "010007000000000000001325350195000000000000009500000000000000640000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000132535013d00000000000000",
+    "reply": "07000000000000000013253501d200000000000000d200000000000000c80000000000000001c800000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "the day and the month alert together",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 0, spent_this_month: 450, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 100 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 100, spent_this_month: 550, alerted_today: 100, alerted_this_month: 50 }, daily_alert: Some(100), monthly_alert: Some(50) }",
+    "request": "01000700000000000000132535010000000000000000c201000000000000000000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000132535016400000000000000",
+    "reply": "0700000000000000001325350164000000000000002602000000000000640000003200000001640000000132000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "a new day starts again and the month goes on",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 90, spent_this_month: 510, alerted_today: 80, alerted_this_month: 50 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260116, cost: 60 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260116, spent_today: 60, spent_this_month: 570, alerted_today: 50, alerted_this_month: 50 }, daily_alert: Some(50), monthly_alert: None }",
+    "request": "01000700000000000000132535015a00000000000000fe01000000000000500000003200000001640000000000000001e8030000000000000300000032000000500000006400000032000000142535013c00000000000000",
+    "reply": "070000000000000000142535013c000000000000003a020000000000003200000032000000013200000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "a new month starts both again",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260131, spent_today: 90, spent_this_month: 990, alerted_today: 80, alerted_this_month: 80 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260201, cost: 5 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260201, spent_today: 5, spent_this_month: 5, alerted_today: 0, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "01000700000000000000232535015a00000000000000de03000000000000500000005000000001640000000000000001e8030000000000000300000032000000500000006400000032000000692535010500000000000000",
+    "reply": "070000000000000000692535010500000000000000050000000000000000000000000000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "a late cost counts today",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260201, spent_today: 5, spent_this_month: 5, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260131, cost: 5 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260201, spent_today: 10, spent_this_month: 10, alerted_today: 0, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "010007000000000000006925350105000000000000000500000000000000000000000000000001640000000000000001e8030000000000000300000032000000500000006400000032000000232535010500000000000000",
+    "reply": "070000000000000000692535010a000000000000000a0000000000000000000000000000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "no limits",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 0, spent_this_month: 0, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: None, monthly_limit: Some(0), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 5000 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 5000, spent_this_month: 5000, alerted_today: 0, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "0100070000000000000013253501000000000000000000000000000000000000000000000000000100000000000000000300000032000000500000006400000032000000132535018813000000000000",
+    "reply": "070000000000000000132535018813000000000000881300000000000000000000000000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "steps without a listed threshold",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 0, spent_this_month: 0, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [], every_percent_after: 50 }, day: 20260115, cost: 120 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 120, spent_this_month: 120, alerted_today: 100, alerted_this_month: 0 }, daily_alert: Some(100), monthly_alert: None }",
+    "request": "010007000000000000001325350100000000000000000000000000000000000000000000000001640000000000000001e8030000000000000000000032000000132535017800000000000000",
+    "reply": "07000000000000000013253501780000000000000078000000000000006400000000000000016400000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "no steps after the listed thresholds",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 100, spent_this_month: 100, alerted_today: 100, alerted_this_month: 0 }, rules: AlertRules { daily_limit: Some(100), monthly_limit: Some(1000), percents: [50, 80, 100], every_percent_after: 0 }, day: 20260115, cost: 200 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 300, spent_this_month: 300, alerted_today: 100, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "010007000000000000001325350164000000000000006400000000000000640000000000000001640000000000000001e803000000000000030000003200000050000000640000000000000013253501c800000000000000",
+    "reply": "070000000000000000132535012c010000000000002c0100000000000064000000000000000000"
+  },
+  {
+    "program": "spend_counter",
+    "name": "the largest total does not overflow",
+    "question": "SpendFacts { totals: SpendTotals { day: 20260115, spent_today: 18446744073709551615, spent_this_month: 18446744073709551614, alerted_today: 0, alerted_this_month: 0 }, rules: AlertRules { daily_limit: None, monthly_limit: Some(0), percents: [50, 80, 100], every_percent_after: 50 }, day: 20260115, cost: 5 }",
+    "answer": "SpendResult { totals: SpendTotals { day: 20260115, spent_today: 18446744073709551615, spent_this_month: 18446744073709551615, alerted_today: 0, alerted_this_month: 0 }, daily_alert: None, monthly_alert: None }",
+    "request": "0100070000000000000013253501fffffffffffffffffeffffffffffffff0000000000000000000100000000000000000300000032000000500000006400000032000000132535010500000000000000",
+    "reply": "07000000000000000013253501ffffffffffffffffffffffffffffffff00000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "expired and complete",
+    "question": "RetentionFacts { now: 2592001000, written_at: 1000, ttl_days: Some(30), record_count: 2, records: [Parsed, Discarded] }",
+    "answer": "Delete",
+    "request": "01000700000000000000e8cb7e9a00000000e803000000000000011e0000000200000000000000020000000102",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "raw_retention",
+    "name": "one millisecond too early",
+    "question": "RetentionFacts { now: 2592000999, written_at: 1000, ttl_days: Some(30), record_count: 2, records: [Parsed, Discarded] }",
+    "answer": "Keep",
+    "request": "01000700000000000000e7cb7e9a00000000e803000000000000011e0000000200000000000000020000000102",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "kept forever",
+    "question": "RetentionFacts { now: 18446744073709551615, written_at: 1000, ttl_days: None, record_count: 2, records: [Parsed, Discarded] }",
+    "answer": "Keep",
+    "request": "01000700000000000000ffffffffffffffffe803000000000000000200000000000000020000000102",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "one record is pending",
+    "question": "RetentionFacts { now: 2592001000, written_at: 1000, ttl_days: Some(30), record_count: 2, records: [Parsed, Pending] }",
+    "answer": "Keep",
+    "request": "01000700000000000000e8cb7e9a00000000e803000000000000011e0000000200000000000000020000000100",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "a record is missing from the list",
+    "question": "RetentionFacts { now: 2592001000, written_at: 1000, ttl_days: Some(30), record_count: 3, records: [Parsed, Discarded] }",
+    "answer": "Keep",
+    "request": "01000700000000000000e8cb7e9a00000000e803000000000000011e0000000300000000000000020000000102",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "the list is longer than the object",
+    "question": "RetentionFacts { now: 2592001000, written_at: 1000, ttl_days: Some(30), record_count: 1, records: [Parsed, Discarded] }",
+    "answer": "Keep",
+    "request": "01000700000000000000e8cb7e9a00000000e803000000000000011e0000000100000000000000020000000102",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "no records",
+    "question": "RetentionFacts { now: 2592001000, written_at: 1000, ttl_days: Some(30), record_count: 0, records: [] }",
+    "answer": "Delete",
+    "request": "01000700000000000000e8cb7e9a00000000e803000000000000011e000000000000000000000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "raw_retention",
+    "name": "the clock is behind",
+    "question": "RetentionFacts { now: 0, written_at: 1000, ttl_days: Some(0), record_count: 2, records: [Parsed, Discarded] }",
+    "answer": "Keep",
+    "request": "010007000000000000000000000000000000e80300000000000001000000000200000000000000020000000102",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "raw_retention",
+    "name": "the largest TTL does not overflow",
+    "question": "RetentionFacts { now: 18446744073709551615, written_at: 1000, ttl_days: Some(4294967295), record_count: 2, records: [Parsed, Discarded] }",
+    "answer": "Delete",
+    "request": "01000700000000000000ffffffffffffffffe80300000000000001ffffffff0200000000000000020000000102",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "record_framing",
+    "name": "encode",
+    "question": "Encode([RawRecord { header: [123, 125], body: [0, 255] }, RawRecord { header: [104], body: [] }])",
+    "answer": "Encoded([83, 73, 69, 77, 82, 65, 87, 49, 2, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0])",
+    "request": "010007000000000000000002000000020000007b7d0200000000ff010000006800000000",
+    "reply": "07000000000000000000210000005349454d5241573102000000020000007b7d0200000000ff010000006800000000"
+  },
+  {
+    "program": "record_framing",
+    "name": "decode",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 2, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0])",
+    "answer": "Decoded([RawRecord { header: [123, 125], body: [0, 255] }, RawRecord { header: [104], body: [] }])",
+    "request": "0100070000000000000001210000005349454d5241573102000000020000007b7d0200000000ff010000006800000000",
+    "reply": "0700000000000000000102000000020000007b7d0200000000ff010000006800000000"
+  },
+  {
+    "program": "record_framing",
+    "name": "encode nothing",
+    "question": "Encode([])",
+    "answer": "Encoded([83, 73, 69, 77, 82, 65, 87, 49, 0, 0, 0, 0])",
+    "request": "010007000000000000000000000000",
+    "reply": "070000000000000000000c0000005349454d5241573100000000"
+  },
+  {
+    "program": "record_framing",
+    "name": "decode nothing",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 0, 0, 0, 0])",
+    "answer": "Decoded([])",
+    "request": "01000700000000000000010c0000005349454d5241573100000000",
+    "reply": "0700000000000000000100000000"
+  },
+  {
+    "program": "record_framing",
+    "name": "an empty object",
+    "question": "Decode([])",
+    "answer": "Damaged",
+    "request": "010007000000000000000100000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_framing",
+    "name": "the last byte is missing",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 2, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0])",
+    "answer": "Damaged",
+    "request": "0100070000000000000001200000005349454d5241573102000000020000007b7d0200000000ff0100000068000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_framing",
+    "name": "a byte is left over",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 2, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0, 0])",
+    "answer": "Damaged",
+    "request": "0100070000000000000001220000005349454d5241573102000000020000007b7d0200000000ff01000000680000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_framing",
+    "name": "another format version",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 50, 2, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0])",
+    "answer": "Damaged",
+    "request": "0100070000000000000001210000005349454d5241573202000000020000007b7d0200000000ff010000006800000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_framing",
+    "name": "a record count that is too high",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 3, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0])",
+    "answer": "Damaged",
+    "request": "0100070000000000000001210000005349454d5241573103000000020000007b7d0200000000ff010000006800000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_framing",
+    "name": "a record count that is too low",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 1, 0, 0, 0, 2, 0, 0, 0, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0])",
+    "answer": "Damaged",
+    "request": "0100070000000000000001210000005349454d5241573101000000020000007b7d0200000000ff010000006800000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_framing",
+    "name": "a length far past the end",
+    "question": "Decode([83, 73, 69, 77, 82, 65, 87, 49, 2, 0, 0, 0, 2, 0, 0, 255, 123, 125, 2, 0, 0, 0, 0, 255, 1, 0, 0, 0, 104, 0, 0, 0, 0])",
+    "answer": "Damaged",
+    "request": "0100070000000000000001210000005349454d5241573102000000020000ff7b7d0200000000ff010000006800000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "commit_planner",
+    "name": "first batch",
+    "question": "CommitFacts { active: None, incoming: ParserVersion { parser_id: \"a\", promotion_seq: 1 } }",
+    "answer": "Append",
+    "request": "010007000000000000000001000000610100000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "commit_planner",
+    "name": "newer parser",
+    "question": "CommitFacts { active: Some(ParserVersion { parser_id: \"a\", promotion_seq: 1 }), incoming: ParserVersion { parser_id: \"b\", promotion_seq: 2 } }",
+    "answer": "Replace",
+    "request": "01000700000000000000010100000061010000000000000001000000620200000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "commit_planner",
+    "name": "older parser arrives late",
+    "question": "CommitFacts { active: Some(ParserVersion { parser_id: \"b\", promotion_seq: 2 }), incoming: ParserVersion { parser_id: \"a\", promotion_seq: 1 } }",
+    "answer": "Skip",
+    "request": "01000700000000000000010100000062020000000000000001000000610100000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "commit_planner",
+    "name": "the same batch again",
+    "question": "CommitFacts { active: Some(ParserVersion { parser_id: \"a\", promotion_seq: 1 }), incoming: ParserVersion { parser_id: \"a\", promotion_seq: 1 } }",
+    "answer": "Skip",
+    "request": "01000700000000000000010100000061010000000000000001000000610100000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "commit_planner",
+    "name": "a rollback has a higher number",
+    "question": "CommitFacts { active: Some(ParserVersion { parser_id: \"b\", promotion_seq: 2 }), incoming: ParserVersion { parser_id: \"a\", promotion_seq: 3 } }",
+    "answer": "Replace",
+    "request": "01000700000000000000010100000062020000000000000001000000610300000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "commit_planner",
+    "name": "two parsers with one number",
+    "question": "CommitFacts { active: Some(ParserVersion { parser_id: \"a\", promotion_seq: 1 }), incoming: ParserVersion { parser_id: \"b\", promotion_seq: 1 } }",
+    "answer": "Inconsistent",
+    "request": "01000700000000000000010100000061010000000000000001000000620100000000000000",
+    "reply": "07000000000000000003"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "every check passed",
+    "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [\"old_tests\", \"new_tests\"], results: [CheckResult { check: \"new_tests\", passed: true }, CheckResult { check: \"old_tests\", passed: true }] }",
+    "answer": "Promote { promotion_seq: 5 }",
+    "request": "01000700000000000000040000000000000002000000090000006f6c645f7465737473090000006e65775f746573747302000000090000006e65775f746573747301090000006f6c645f746573747301",
+    "reply": "070000000000000000000500000000000000"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "a check failed",
+    "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [\"old_tests\", \"new_tests\"], results: [CheckResult { check: \"old_tests\", passed: true }, CheckResult { check: \"new_tests\", passed: false }] }",
+    "answer": "Refuse",
+    "request": "01000700000000000000040000000000000002000000090000006f6c645f7465737473090000006e65775f746573747302000000090000006f6c645f746573747301090000006e65775f746573747300",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "a check is missing",
+    "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [\"old_tests\", \"new_tests\"], results: [CheckResult { check: \"old_tests\", passed: true }] }",
+    "answer": "Refuse",
+    "request": "01000700000000000000040000000000000002000000090000006f6c645f7465737473090000006e65775f746573747301000000090000006f6c645f746573747301",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "a check both passed and failed",
+    "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [\"old_tests\"], results: [CheckResult { check: \"old_tests\", passed: true }, CheckResult { check: \"old_tests\", passed: false }] }",
+    "answer": "Refuse",
+    "request": "01000700000000000000040000000000000001000000090000006f6c645f746573747302000000090000006f6c645f746573747301090000006f6c645f746573747300",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "a failed check that is not required",
+    "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [\"old_tests\"], results: [CheckResult { check: \"old_tests\", passed: true }, CheckResult { check: \"extra\", passed: false }] }",
+    "answer": "Promote { promotion_seq: 5 }",
+    "request": "01000700000000000000040000000000000001000000090000006f6c645f746573747302000000090000006f6c645f74657374730105000000657874726100",
+    "reply": "070000000000000000000500000000000000"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "nothing is required",
+    "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [], results: [] }",
+    "answer": "Refuse",
+    "request": "0100070000000000000004000000000000000000000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "parser_promotion",
+    "name": "no number is left",
+    "question": "PromotionFacts { last_promotion_seq: 18446744073709551615, required_checks: [\"old_tests\"], results: [CheckResult { check: \"old_tests\", passed: true }] }",
+    "answer": "Refuse",
+    "request": "01000700000000000000ffffffffffffffff01000000090000006f6c645f746573747301000000090000006f6c645f746573747301",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "escalation",
+    "name": "the model escalates a low score",
+    "question": "EscalationFacts { math_score: 0, investigate_at: 70, review: Escalate }",
+    "answer": "Investigate",
+    "request": "01000700000000000000004602",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "escalation",
+    "name": "the model dismisses a high score",
+    "question": "EscalationFacts { math_score: 100, investigate_at: 70, review: Dismiss }",
+    "answer": "Dismiss",
+    "request": "01000700000000000000644603",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "escalation",
+    "name": "a high score without a review",
+    "question": "EscalationFacts { math_score: 70, investigate_at: 70, review: NotRun }",
+    "answer": "Investigate",
+    "request": "01000700000000000000464600",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "escalation",
+    "name": "a low score without a review",
+    "question": "EscalationFacts { math_score: 69, investigate_at: 70, review: NotRun }",
+    "answer": "LeaveUnreviewed",
+    "request": "01000700000000000000454600",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "escalation",
+    "name": "a high score with a failed review",
+    "question": "EscalationFacts { math_score: 70, investigate_at: 70, review: Failed }",
+    "answer": "Investigate",
+    "request": "01000700000000000000464601",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "escalation",
+    "name": "a low score with a failed review",
+    "question": "EscalationFacts { math_score: 69, investigate_at: 70, review: Failed }",
+    "answer": "LeaveUnreviewed",
+    "request": "01000700000000000000454601",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "an empty batch",
+    "question": "BatchFacts { max_attempts: 5, messages: [] }",
+    "answer": "BatchPlan { destinations: [] }",
+    "request": "010007000000000000000500000000000000",
+    "reply": "07000000000000000000000000"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "one of each",
+    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 1, result: Written { receipt: [118, 49] } }, MessageFacts { attempt: 1, result: RetryableFailure }, MessageFacts { attempt: 1, result: PermanentFailure }, MessageFacts { attempt: 1, result: NotReached }] }",
+    "answer": "BatchPlan { destinations: [Succeeded, Retry, DeadLetter, Retry] }",
+    "request": "0100070000000000000005000000040000000100000000020000007631010000000101000000020100000003",
+    "reply": "0700000000000000000400000000010201"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "success without a receipt",
+    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 1, result: Written { receipt: [] } }] }",
+    "answer": "BatchPlan { destinations: [Retry] }",
+    "request": "010007000000000000000500000001000000010000000000000000",
+    "reply": "0700000000000000000100000001"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "the last attempt",
+    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 4, result: RetryableFailure }, MessageFacts { attempt: 5, result: RetryableFailure }, MessageFacts { attempt: 6, result: RetryableFailure }, MessageFacts { attempt: 5, result: Written { receipt: [] } }] }",
+    "answer": "BatchPlan { destinations: [Retry, DeadLetter, DeadLetter, DeadLetter] }",
+    "request": "010007000000000000000500000004000000040000000105000000010600000001050000000000000000",
+    "reply": "0700000000000000000400000001020202"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "a message that was never tried is not given up",
+    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 9, result: NotReached }] }",
+    "answer": "BatchPlan { destinations: [Retry] }",
+    "request": "0100070000000000000005000000010000000900000003",
+    "reply": "0700000000000000000100000001"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "a late success still succeeds",
+    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 9, result: Written { receipt: [118, 49] } }] }",
+    "answer": "BatchPlan { destinations: [Succeeded] }",
+    "request": "0100070000000000000005000000010000000900000000020000007631",
+    "reply": "0700000000000000000100000000"
+  }
+]

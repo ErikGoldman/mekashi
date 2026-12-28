@@ -1,0 +1,279 @@
+//! Questions and answers of V1 to V7. The order of fields and of enum variants is part of the
+//! format, so a change to either needs a new protocol version.
+//!
+//! Times are Unix milliseconds. Money is in millionths of a US dollar.
+
+use borsh::{BorshDeserialize, BorshSerialize};
+
+use super::Decision;
+use crate::raw_object::RawRecord;
+
+macro_rules! decision {
+    ($(#[$doc:meta])* $name:ident, $program:literal, $question:ty => $answer:ty) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name;
+
+        impl Decision for $name {
+            const PROGRAM: &str = $program;
+            type Question = $question;
+            type Answer = $answer;
+        }
+    };
+}
+
+macro_rules! message {
+    ($(#[$doc:meta])* pub $kind:ident $name:ident $body:tt) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+        pub $kind $name $body
+    };
+}
+
+decision! {
+    /// V1. If the program fails, the work goes on and the caller raises an alarm.
+    ///
+    /// One set of totals covers one budget: everything, a stage or a source. The caller stores the
+    /// returned totals with compare-and-set, and asks again if another writer won.
+    SpendCounter, "spend_counter", SpendFacts => SpendResult
+}
+
+message! {
+    pub struct SpendFacts {
+        pub totals: SpendTotals,
+        pub rules: AlertRules,
+        /// UTC day as a number, such as 20260115. A later day than the one in `totals` starts a new
+        /// daily total, and a new monthly total if the month changed. An earlier day counts as the
+        /// day in `totals`.
+        pub day: u32,
+        pub cost: u64,
+    }
+}
+
+message! {
+    pub struct SpendTotals {
+        pub day: u32,
+        /// Stays at its largest value instead of overflowing.
+        pub spent_today: u64,
+        pub spent_this_month: u64,
+        /// Highest percent already alerted about today, or 0.
+        pub alerted_today: u32,
+        pub alerted_this_month: u32,
+    }
+}
+
+message! {
+    pub struct AlertRules {
+        /// None or 0 gives no alerts.
+        pub daily_limit: Option<u64>,
+        pub monthly_limit: Option<u64>,
+        /// Ascending.
+        pub percents: Vec<u32>,
+        /// Alerts again at each further step of this size after the last listed percent, or after
+        /// 0 if none is listed. 0 gives no further steps.
+        pub every_percent_after: u32,
+    }
+}
+
+message! {
+    pub struct SpendResult {
+        pub totals: SpendTotals,
+        /// The highest percent that this cost reached for the first time today. One alert is
+        /// enough when a cost passes several.
+        pub daily_alert: Option<u32>,
+        pub monthly_alert: Option<u32>,
+    }
+}
+
+decision! {
+    /// V2. If the program fails, the caller keeps the raw object.
+    RawRetention, "raw_retention", RetentionFacts => RetentionDecision
+}
+
+message! {
+    pub struct RetentionFacts {
+        pub now: u64,
+        pub written_at: u64,
+        /// None keeps the object forever.
+        pub ttl_days: Option<u32>,
+        /// From the `RawObjectRef`.
+        pub record_count: u64,
+        /// One entry per record, in order. A list that is shorter or longer than `record_count`
+        /// keeps the object.
+        pub records: Vec<RecordState>,
+    }
+}
+
+message! {
+    pub enum RecordState { Pending, Parsed, Discarded }
+}
+
+message! {
+    pub enum RetentionDecision { Keep, Delete }
+}
+
+decision! {
+    /// V3. If the program fails to encode, the caller keeps the messages in the queue. If it fails
+    /// to decode, the caller retries and never skips the object.
+    RecordFraming, "record_framing", FramingQuestion => FramingAnswer
+}
+
+message! {
+    pub enum FramingQuestion {
+        Encode(Vec<RawRecord>),
+        Decode(Vec<u8>),
+    }
+}
+
+message! {
+    pub enum FramingAnswer {
+        Encoded(Vec<u8>),
+        Decoded(Vec<RawRecord>),
+        /// The framed bytes are not exactly what encoding some list of records gives.
+        Damaged,
+    }
+}
+
+decision! {
+    /// V4. If the program fails, the caller retries the batch and commits nothing.
+    CommitPlanner, "commit_planner", CommitFacts => CommitPlan
+}
+
+message! {
+    /// About one raw object in one table.
+    pub struct CommitFacts {
+        /// The version whose rows are in the table now.
+        pub active: Option<ParserVersion>,
+        pub incoming: ParserVersion,
+    }
+}
+
+message! {
+    pub struct ParserVersion {
+        pub parser_id: String,
+        pub promotion_seq: u64,
+    }
+}
+
+message! {
+    pub enum CommitPlan {
+        Append,
+        /// Replaces the raw object's rows in one atomic commit.
+        Replace,
+        /// The table already has these rows or newer ones.
+        Skip,
+        /// Two parsers have the same `promotion_seq`. Commit nothing and raise an alarm.
+        Inconsistent,
+    }
+}
+
+decision! {
+    /// V5. If the program fails, the caller does not promote.
+    ParserPromotion, "parser_promotion", PromotionFacts => PromotionDecision
+}
+
+message! {
+    pub struct PromotionFacts {
+        /// Highest `promotion_seq` that the source has used, or 0.
+        pub last_promotion_seq: u64,
+        /// An empty list refuses the parser.
+        pub required_checks: Vec<String>,
+        /// A check that is listed twice passes only if both results pass.
+        pub results: Vec<CheckResult>,
+    }
+}
+
+message! {
+    pub struct CheckResult {
+        pub check: String,
+        pub passed: bool,
+    }
+}
+
+message! {
+    pub enum PromotionDecision {
+        Promote { promotion_seq: u64 },
+        Refuse,
+    }
+}
+
+decision! {
+    /// V6. If the program fails, the caller leaves the group unreviewed and retries.
+    ///
+    /// It does not know about `mandatory_alert`. Detection has already sent those alerts, and the
+    /// signals are scored like any other.
+    Escalation, "escalation", EscalationFacts => NextStep
+}
+
+message! {
+    pub struct EscalationFacts {
+        pub math_score: u8,
+        /// A group at or above this score is investigated when no model reviewed it.
+        pub investigate_at: u8,
+        pub review: ModelReview,
+    }
+}
+
+message! {
+    pub enum ModelReview {
+        /// Not reviewed yet, or no model is usable.
+        NotRun,
+        /// The model failed, or its output did not match the schema.
+        Failed,
+        Escalate,
+        Dismiss,
+    }
+}
+
+message! {
+    pub enum NextStep {
+        Investigate,
+        /// Record that no model reviewed it. It must never look benign.
+        LeaveUnreviewed,
+        /// Only after a model reviewed the group and dismissed it.
+        Dismiss,
+    }
+}
+
+decision! {
+    /// V7. If the program fails, the caller retries every message in the batch.
+    BatchDisposition, "batch_disposition", BatchFacts => BatchPlan
+}
+
+message! {
+    pub struct BatchFacts {
+        /// A message is given up after this many attempts.
+        pub max_attempts: u32,
+        pub messages: Vec<MessageFacts>,
+    }
+}
+
+message! {
+    pub struct MessageFacts {
+        /// Starts at 1.
+        pub attempt: u32,
+        pub result: MessageResult,
+    }
+}
+
+message! {
+    pub enum MessageResult {
+        /// The receipt is what the store returned for the durable write, such as a version. An
+        /// empty one is no receipt.
+        Written { receipt: Vec<u8> },
+        RetryableFailure,
+        PermanentFailure,
+        NotReached,
+    }
+}
+
+message! {
+    pub struct BatchPlan {
+        /// One entry per message, in the same order.
+        pub destinations: Vec<Destination>,
+    }
+}
+
+message! {
+    pub enum Destination { Succeeded, Retry, DeadLetter }
+}

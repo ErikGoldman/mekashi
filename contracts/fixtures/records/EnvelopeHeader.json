@@ -1,0 +1,35 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+      "record_id": "syslog-record-0",
+      "source_id": "syslog",
+      "received_at": "2026-01-15T12:00:31.000Z",
+      "content_type": "text/plain"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "missing record_id",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": "text/plain"
+      }
+    },
+    {
+      "why": "empty content type",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "fcfe4fbebf6398c9e6e7fa05d8a74f08",
+        "record_id": "syslog-record-0",
+        "source_id": "syslog",
+        "received_at": "2026-01-15T12:00:31.000Z",
+        "content_type": ""
+      }
+    }
+  ]
+}

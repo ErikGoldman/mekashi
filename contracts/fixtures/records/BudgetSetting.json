@@ -5,8 +5,8 @@
       "scope": {
         "kind": "total"
       },
+      "daily_limit_microusd": 5000000,
       "monthly_limit_microusd": 100000000,
-      "mode": "warn",
       "alert_percents": [
         50,
         80,
@@ -20,22 +20,36 @@
         "kind": "stage",
         "stage": "score"
       },
-      "monthly_limit_microusd": 0,
-      "mode": "enforce",
+      "daily_limit_microusd": 5000000,
       "alert_percents": [],
       "alert_every_percent_after": 50
     }
   ],
   "invalid": [
     {
-      "why": "unknown mode",
+      "why": "alert at zero percent",
       "value": {
         "schema_version": 1,
         "scope": {
           "kind": "total"
         },
+        "daily_limit_microusd": 5000000,
         "monthly_limit_microusd": 100000000,
-        "mode": "block",
+        "alert_percents": [
+          0
+        ],
+        "alert_every_percent_after": 50
+      }
+    },
+    {
+      "why": "a limit of zero",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "total"
+        },
+        "daily_limit_microusd": 0,
+        "monthly_limit_microusd": 100000000,
         "alert_percents": [
           50,
           80,
@@ -45,16 +59,18 @@
       }
     },
     {
-      "why": "alert at zero percent",
+      "why": "optional field set to null",
       "value": {
         "schema_version": 1,
         "scope": {
           "kind": "total"
         },
+        "daily_limit_microusd": null,
         "monthly_limit_microusd": 100000000,
-        "mode": "warn",
         "alert_percents": [
-          0
+          50,
+          80,
+          100
         ],
         "alert_every_percent_after": 50
       }

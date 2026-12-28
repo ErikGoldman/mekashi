@@ -53,14 +53,12 @@ pub struct AlertChannel {
     PartialOrd,
 )]
 pub enum AlertKind {
+    #[serde(rename = "mandatory_alert")]
+    MandatoryAlert,
     #[serde(rename = "budget_threshold")]
     BudgetThreshold,
-    #[serde(rename = "ingest_cap_reached")]
-    IngestCapReached,
     #[serde(rename = "work_skipped")]
     WorkSkipped,
-    #[serde(rename = "human_review_needed")]
-    HumanReviewNeeded,
     #[serde(rename = "report_ready")]
     ReportReady,
 }
@@ -81,10 +79,9 @@ impl ::std::convert::TryFrom<::std::string::String> for AlertKind {
 impl ::std::fmt::Display for AlertKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::MandatoryAlert => f.write_str("mandatory_alert"),
             Self::BudgetThreshold => f.write_str("budget_threshold"),
-            Self::IngestCapReached => f.write_str("ingest_cap_reached"),
             Self::WorkSkipped => f.write_str("work_skipped"),
-            Self::HumanReviewNeeded => f.write_str("human_review_needed"),
             Self::ReportReady => f.write_str("report_ready"),
         }
     }
@@ -93,10 +90,9 @@ impl ::std::str::FromStr for AlertKind {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
+            "mandatory_alert" => Ok(Self::MandatoryAlert),
             "budget_threshold" => Ok(Self::BudgetThreshold),
-            "ingest_cap_reached" => Ok(Self::IngestCapReached),
             "work_skipped" => Ok(Self::WorkSkipped),
-            "human_review_needed" => Ok(Self::HumanReviewNeeded),
             "report_ready" => Ok(Self::ReportReady),
             _ => Err("invalid value".into()),
         }
@@ -125,25 +121,6 @@ impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json:
     fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
         Self(value)
     }
-}
-///`Authorization`
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
-#[serde(tag = "decision")]
-pub enum Authorization {
-    ///FullAuthorization
-    #[serde(rename = "full")]
-    Full { hold_id: Id },
-    ///DegradedAuthorization
-    #[serde(rename = "degraded")]
-    Degraded { hold_id: Id, tier: DegradedTier },
-    ///DeferredAuthorization
-    #[serde(rename = "defer")]
-    Defer { until: Timestamp },
-    ///DeniedAuthorization
-    #[serde(rename = "deny")]
-    Deny { reason: NonEmptyText },
 }
 ///One raw object's rows are visible in a table. Written by Storage.
 #[derive(
@@ -222,57 +199,6 @@ impl<'de> ::serde::Deserialize<'de> for BlobPath {
             })
     }
 }
-///warn counts and alerts but never stops work. enforce can degrade, defer or deny.
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum BudgetMode {
-    #[serde(rename = "warn")]
-    Warn,
-    #[serde(rename = "enforce")]
-    Enforce,
-}
-impl ::std::convert::TryFrom<&str> for BudgetMode {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for BudgetMode {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::fmt::Display for BudgetMode {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Warn => f.write_str("warn"),
-            Self::Enforce => f.write_str("enforce"),
-        }
-    }
-}
-impl ::std::str::FromStr for BudgetMode {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "warn" => Ok(Self::Warn),
-            "enforce" => Ok(Self::Enforce),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
 ///`BudgetScope`
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
@@ -289,74 +215,31 @@ pub enum BudgetScope {
     #[serde(rename = "source")]
     Source { source_id: SourceId },
 }
-///`BudgetSetting`
+///When to alert about spending. A budget never stops work.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct BudgetSetting {
     ///After the last listed percent, alert again at each further step of this size. Default 50.
     pub alert_every_percent_after: ::std::num::NonZeroU64,
-    ///Ascending. Default 50, 80, 100.
+    ///Percentages of each limit, ascending. Default 50, 80, 100.
     pub alert_percents: ::std::vec::Vec<::std::num::NonZeroU64>,
-    pub mode: BudgetMode,
-    pub monthly_limit_microusd: Microusd,
+    ///Absent when daily spending needs no alert. A day is a UTC day.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub daily_limit_microusd: ::std::option::Option<::std::num::NonZeroU64>,
+    ///Absent when monthly spending needs no alert.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub monthly_limit_microusd: ::std::option::Option<::std::num::NonZeroU64>,
     pub schema_version: SchemaVersion,
     pub scope: BudgetScope,
-}
-///How the budget let the work run. skipped covers both defer and deny.
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum BudgetTier {
-    #[serde(rename = "full")]
-    Full,
-    #[serde(rename = "degraded")]
-    Degraded,
-    #[serde(rename = "skipped")]
-    Skipped,
-}
-impl ::std::convert::TryFrom<&str> for BudgetTier {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for BudgetTier {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::fmt::Display for BudgetTier {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Full => f.write_str("full"),
-            Self::Degraded => f.write_str("degraded"),
-            Self::Skipped => f.write_str("skipped"),
-        }
-    }
-}
-impl ::std::str::FromStr for BudgetTier {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "full" => Ok(Self::Full),
-            "degraded" => Ok(Self::Degraded),
-            "skipped" => Ok(Self::Skipped),
-            _ => Err("invalid value".into()),
-        }
-    }
 }
 ///`CaseChange`
 #[derive(
@@ -518,14 +401,12 @@ impl ::std::str::FromStr for Confidence {
         }
     }
 }
-///Row of cost_log. One per settled hold.
+///Row of cost_log. One per paid call.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct CostLogEntry {
-    pub actual_cost_microusd: Microusd,
-    pub hold_id: Id,
-    pub max_cost_microusd: Microusd,
+    pub cost_microusd: Microusd,
     ///Present only for model calls.
     #[serde(
         default,
@@ -533,10 +414,8 @@ pub struct CostLogEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub model_name: ::std::option::Option<NonEmptyText>,
-    pub overrun: bool,
     pub request_id: Id,
     pub schema_version: SchemaVersion,
-    pub settled_at: Timestamp,
     ///Absent when the spending belongs to no single source.
     #[serde(
         default,
@@ -544,50 +423,9 @@ pub struct CostLogEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub source_id: ::std::option::Option<SourceId>,
+    pub spent_at: Timestamp,
     pub stage: Stage,
     pub trace_id: TraceId,
-}
-///Degradation level. 1 is the mildest.
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-#[serde(transparent)]
-pub struct DegradedTier(pub ::std::num::NonZeroU64);
-impl ::std::ops::Deref for DegradedTier {
-    type Target = ::std::num::NonZeroU64;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl ::std::convert::From<DegradedTier> for ::std::num::NonZeroU64 {
-    fn from(value: DegradedTier) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::From<::std::num::NonZeroU64> for DegradedTier {
-    fn from(value: ::std::num::NonZeroU64) -> Self {
-        Self(value)
-    }
-}
-impl ::std::fmt::Display for DegradedTier {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-impl ::std::str::FromStr for DegradedTier {
-    type Err = <::std::num::NonZeroU64 as ::std::str::FromStr>::Err;
-    fn from_str(value: &str) -> ::std::result::Result<Self, Self::Err> {
-        Ok(Self(value.parse()?))
-    }
 }
 ///A typed value that signals are grouped by. Two entities match when both type and value are equal, so the value is already normalized.
 #[derive(
@@ -699,6 +537,18 @@ pub enum EnvelopeBody {
     ///StoredBody
     #[serde(rename = "stored")]
     Stored { path: BlobPath },
+}
+///An Envelope without its body. A raw object stores it beside the original body bytes.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct EnvelopeHeader {
+    pub content_type: NonEmptyText,
+    pub received_at: Timestamp,
+    pub record_id: Id,
+    pub schema_version: SchemaVersion,
+    pub source_id: SourceId,
+    pub trace_id: TraceId,
 }
 ///Every error from a portable interface is one of these. retryable: try again later, and the write may or may not have happened. conflict: another writer won. not_found: no such object. denied: missing permission. permanent: the same call will never work.
 #[derive(
@@ -916,7 +766,6 @@ impl ::std::str::FromStr for GroupModelResult {
 ///Row of group_reviews.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct GroupReview {
-    pub budget_tier: BudgetTier,
     pub entity_type: EntityType,
     pub entity_value: NonEmptyText,
     pub math_score: crate::checked::Bounded<0, 100>,
@@ -1096,7 +945,7 @@ pub struct ModelInput {
     pub instructions: NonEmptyText,
     pub untrusted: ::std::vec::Vec<UntrustedContent>,
 }
-///Only completed carries an answer. The other three mean the work was skipped, and the caller records that.
+///no_usable_model means the work was skipped, and the caller records that.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(tag = "outcome")]
 pub enum ModelOutcome {
@@ -1104,21 +953,8 @@ pub enum ModelOutcome {
     #[serde(rename = "completed")]
     Completed {
         cost_microusd: Microusd,
-        ///Present when the budget returned degraded.
-        #[serde(
-            default,
-            deserialize_with = "::json_serde::deserialize_some",
-            skip_serializing_if = "::std::option::Option::is_none"
-        )]
-        degraded_tier: ::std::option::Option<DegradedTier>,
         output: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     },
-    ///ModelDeferred
-    #[serde(rename = "deferred")]
-    Deferred { until: Timestamp },
-    ///ModelDenied
-    #[serde(rename = "denied")]
-    Denied { reason: NonEmptyText },
     /**ModelUnavailable
 
     No assigned model is usable.*/
@@ -1130,6 +966,7 @@ pub enum ModelOutcome {
 pub struct ModelRequest {
     pub context: SpendContext,
     pub input: ModelInput,
+    ///A call that could cost more is refused with a permanent error before it spends anything.
     pub max_cost_microusd: Microusd,
     ///JSON Schema the output must satisfy.
     pub output_schema: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -1381,7 +1218,7 @@ pub struct ParsedBatch {
     pub staged_path: BlobPath,
     pub trace_id: TraceId,
 }
-///Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.
+///Order in which waiting work runs.
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -1401,8 +1238,6 @@ pub enum Priority {
     Normal,
     #[serde(rename = "high")]
     High,
-    #[serde(rename = "mandatory")]
-    Mandatory,
 }
 impl ::std::convert::TryFrom<&str> for Priority {
     type Error = self::error::ConversionError;
@@ -1424,7 +1259,6 @@ impl ::std::fmt::Display for Priority {
             Self::Low => f.write_str("low"),
             Self::Normal => f.write_str("normal"),
             Self::High => f.write_str("high"),
-            Self::Mandatory => f.write_str("mandatory"),
         }
     }
 }
@@ -1435,7 +1269,6 @@ impl ::std::str::FromStr for Priority {
             "low" => Ok(Self::Low),
             "normal" => Ok(Self::Normal),
             "high" => Ok(Self::High),
-            "mandatory" => Ok(Self::Mandatory),
             _ => Err("invalid value".into()),
         }
     }
@@ -1485,34 +1318,10 @@ pub struct QueryPage {
 )]
 pub struct QueryRequest {
     pub context: SpendContext,
+    ///A call that could cost more is refused with a permanent error before it spends anything.
     pub max_cost_microusd: Microusd,
     ///One read-only statement in DuckDB's dialect. Storage translates it for the large engines.
     pub sql: NonEmptyText,
-}
-///Only started runs the query. The other two mean it was skipped, and the caller records that.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
-#[serde(tag = "outcome")]
-pub enum QueryStart {
-    ///QueryStarted
-    #[serde(rename = "started")]
-    Started {
-        ///Present when the budget returned degraded.
-        #[serde(
-            default,
-            deserialize_with = "::json_serde::deserialize_some",
-            skip_serializing_if = "::std::option::Option::is_none"
-        )]
-        degraded_tier: ::std::option::Option<DegradedTier>,
-        query_id: Id,
-    },
-    ///QueryDeferred
-    #[serde(rename = "deferred")]
-    Deferred { until: Timestamp },
-    ///QueryDenied
-    #[serde(rename = "denied")]
-    Denied { reason: NonEmptyText },
 }
 ///`QueryStatus`
 #[derive(
@@ -1621,7 +1430,7 @@ pub struct Report {
     pub status: ReportStatus,
     pub trace_id: TraceId,
 }
-///unfinished means the investigation stopped early, for example when its budget ran out.
+///unfinished means the investigation stopped early, for example at its cost limit.
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -1810,57 +1619,6 @@ impl ::std::str::FromStr for SettingName {
         }
     }
 }
-///overrun means the actual cost was above the hold's max_cost. The spending is counted either way.
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum Settlement {
-    #[serde(rename = "settled")]
-    Settled,
-    #[serde(rename = "overrun")]
-    Overrun,
-}
-impl ::std::convert::TryFrom<&str> for Settlement {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for Settlement {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::fmt::Display for Settlement {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Settled => f.write_str("settled"),
-            Self::Overrun => f.write_str("overrun"),
-        }
-    }
-}
-impl ::std::str::FromStr for Settlement {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "settled" => Ok(Self::Settled),
-            "overrun" => Ok(Self::Overrun),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
 ///`Severity`
 #[derive(
     ::serde::Deserialize,
@@ -1994,8 +1752,8 @@ pub struct Signal {
     ///Time of the newest matched event, or the window's end when there are no events.
     pub event_time: Timestamp,
     pub is_replay: bool,
-    ///When true, the signal always reaches a case or the human queue.
-    pub mandatory: bool,
+    ///When true, Detection also sends an Alert at once, with the signal_id as its alert_id. Everything else happens as for any other signal, and nothing that happens later can stop the alert.
+    pub mandatory_alert: bool,
     pub rule_id: Id,
     pub rule_version: ::std::num::NonZeroU64,
     pub schema_version: SchemaVersion,
@@ -2154,13 +1912,12 @@ impl ::std::convert::From<SourceId> for SourceScope {
         Self::Source(value)
     }
 }
-///Who is spending and why. Every paid call carries one, and the gateways pass it to authorize.
+///Who is spending and why. Every paid call carries one.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct SpendContext {
-    pub priority: Priority,
-    ///Same on every retry of the same call. A retry reuses the hold if it is not settled yet, and gets a new hold if it is, so repeated spending is always counted.
+    ///Same on every retry of the same call. Each retry that costs money is counted.
     pub request_id: Id,
     ///Absent when the work belongs to no single source.
     #[serde(
@@ -2261,7 +2018,7 @@ pub struct StageStat {
     pub records_in: u64,
     pub records_out: u64,
     pub schema_version: SchemaVersion,
-    ///Records not processed because of a budget or because no model was usable.
+    ///Records not processed, for example because no model was usable.
     pub skipped: u64,
     pub source_id: SourceId,
     pub stage: Stage,
@@ -2371,13 +2128,6 @@ impl ::std::str::FromStr for TableName {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct TaskAssignment {
-    ///Used when the budget returns degraded.
-    #[serde(
-        default,
-        deserialize_with = "::json_serde::deserialize_some",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub degraded: ::std::option::Option<NonEmptyText>,
     ///Used when the primary's provider is down.
     #[serde(
         default,

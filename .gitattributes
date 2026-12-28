@@ -1,1 +1,2 @@
 contracts/fixtures/golden/*/raw/* -text
+contracts/fixtures/golden/*/raw_object.* binary

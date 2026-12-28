@@ -86,10 +86,9 @@
     "AlertKind": {
       "type": "string",
       "enum": [
+        "mandatory_alert",
         "budget_threshold",
-        "ingest_cap_reached",
         "work_skipped",
-        "human_review_needed",
         "report_ready"
       ]
     },
@@ -97,82 +96,6 @@
       "description": "The JSON body a channel posts. Placeholders inside its text values are replaced: {{alert_id}}, {{kind}}, {{severity}}, {{title}}, {{body}}, {{link}} and {{created_at}}. The sender replaces them in the parsed JSON and never in its text form, so an alert cannot change the structure. The writer refuses an unknown placeholder before saving.",
       "type": "object",
       "additionalProperties": true
-    },
-    "Authorization": {
-      "oneOf": [
-        {
-          "title": "FullAuthorization",
-          "type": "object",
-          "required": [
-            "decision",
-            "hold_id"
-          ],
-          "properties": {
-            "decision": {
-              "type": "string",
-              "const": "full"
-            },
-            "hold_id": {
-              "$ref": "#/$defs/Id"
-            }
-          }
-        },
-        {
-          "title": "DegradedAuthorization",
-          "type": "object",
-          "required": [
-            "decision",
-            "hold_id",
-            "tier"
-          ],
-          "properties": {
-            "decision": {
-              "type": "string",
-              "const": "degraded"
-            },
-            "hold_id": {
-              "$ref": "#/$defs/Id"
-            },
-            "tier": {
-              "$ref": "#/$defs/DegradedTier"
-            }
-          }
-        },
-        {
-          "title": "DeferredAuthorization",
-          "type": "object",
-          "required": [
-            "decision",
-            "until"
-          ],
-          "properties": {
-            "decision": {
-              "type": "string",
-              "const": "defer"
-            },
-            "until": {
-              "$ref": "#/$defs/Timestamp"
-            }
-          }
-        },
-        {
-          "title": "DeniedAuthorization",
-          "type": "object",
-          "required": [
-            "decision",
-            "reason"
-          ],
-          "properties": {
-            "decision": {
-              "type": "string",
-              "const": "deny"
-            },
-            "reason": {
-              "$ref": "#/$defs/NonEmptyText"
-            }
-          }
-        }
-      ]
     },
     "BatchCommitted": {
       "description": "One raw object's rows are visible in a table. Written by Storage.",
@@ -210,14 +133,6 @@
       "description": "A blob path under one of the prefixes in the storage layout.",
       "type": "string",
       "pattern": "^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
-    },
-    "BudgetMode": {
-      "description": "warn counts and alerts but never stops work. enforce can degrade, defer or deny.",
-      "type": "string",
-      "enum": [
-        "warn",
-        "enforce"
-      ]
     },
     "BudgetScope": {
       "oneOf": [
@@ -271,12 +186,11 @@
       ]
     },
     "BudgetSetting": {
+      "description": "When to alert about spending. A budget never stops work.",
       "type": "object",
       "required": [
         "schema_version",
         "scope",
-        "monthly_limit_microusd",
-        "mode",
         "alert_percents",
         "alert_every_percent_after"
       ],
@@ -287,14 +201,18 @@
         "scope": {
           "$ref": "#/$defs/BudgetScope"
         },
-        "monthly_limit_microusd": {
-          "$ref": "#/$defs/Microusd"
+        "daily_limit_microusd": {
+          "description": "Absent when daily spending needs no alert. A day is a UTC day.",
+          "type": "integer",
+          "minimum": 1
         },
-        "mode": {
-          "$ref": "#/$defs/BudgetMode"
+        "monthly_limit_microusd": {
+          "description": "Absent when monthly spending needs no alert.",
+          "type": "integer",
+          "minimum": 1
         },
         "alert_percents": {
-          "description": "Ascending. Default 50, 80, 100.",
+          "description": "Percentages of each limit, ascending. Default 50, 80, 100.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -307,15 +225,6 @@
           "minimum": 1
         }
       }
-    },
-    "BudgetTier": {
-      "description": "How the budget let the work run. skipped covers both defer and deny.",
-      "type": "string",
-      "enum": [
-        "full",
-        "degraded",
-        "skipped"
-      ]
     },
     "CaseChange": {
       "type": "string",
@@ -434,18 +343,15 @@
       ]
     },
     "CostLogEntry": {
-      "description": "Row of cost_log. One per settled hold.",
+      "description": "Row of cost_log. One per paid call.",
       "type": "object",
       "required": [
         "schema_version",
         "trace_id",
-        "hold_id",
         "request_id",
         "stage",
-        "settled_at",
-        "max_cost_microusd",
-        "actual_cost_microusd",
-        "overrun"
+        "spent_at",
+        "cost_microusd"
       ],
       "properties": {
         "schema_version": {
@@ -453,9 +359,6 @@
         },
         "trace_id": {
           "$ref": "#/$defs/TraceId"
-        },
-        "hold_id": {
-          "$ref": "#/$defs/Id"
         },
         "request_id": {
           "$ref": "#/$defs/Id"
@@ -467,28 +370,17 @@
           "description": "Absent when the spending belongs to no single source.",
           "$ref": "#/$defs/SourceId"
         },
-        "settled_at": {
+        "spent_at": {
           "$ref": "#/$defs/Timestamp"
         },
-        "max_cost_microusd": {
+        "cost_microusd": {
           "$ref": "#/$defs/Microusd"
-        },
-        "actual_cost_microusd": {
-          "$ref": "#/$defs/Microusd"
-        },
-        "overrun": {
-          "type": "boolean"
         },
         "model_name": {
           "description": "Present only for model calls.",
           "$ref": "#/$defs/NonEmptyText"
         }
       }
-    },
-    "DegradedTier": {
-      "description": "Degradation level. 1 is the mildest.",
-      "type": "integer",
-      "minimum": 1
     },
     "Entity": {
       "description": "A typed value that signals are grouped by. Two entities match when both type and value are equal, so the value is already normalized.",
@@ -621,6 +513,38 @@
           }
         }
       ]
+    },
+    "EnvelopeHeader": {
+      "description": "An Envelope without its body. A raw object stores it beside the original body bytes.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "record_id",
+        "source_id",
+        "received_at",
+        "content_type"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "record_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "received_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "content_type": {
+          "$ref": "#/$defs/NonEmptyText"
+        }
+      }
     },
     "ErrorKind": {
       "description": "Every error from a portable interface is one of these. retryable: try again later, and the write may or may not have happened. conflict: another writer won. not_found: no such object. denied: missing permission. permanent: the same call will never work.",
@@ -766,8 +690,7 @@
         "reviewed_at",
         "math_score",
         "model_result",
-        "reason",
-        "budget_tier"
+        "reason"
       ],
       "properties": {
         "schema_version": {
@@ -796,9 +719,6 @@
         },
         "reason": {
           "$ref": "#/$defs/NonEmptyText"
-        },
-        "budget_tier": {
-          "$ref": "#/$defs/BudgetTier"
         }
       }
     },
@@ -888,7 +808,7 @@
       }
     },
     "ModelOutcome": {
-      "description": "Only completed carries an answer. The other three mean the work was skipped, and the caller records that.",
+      "description": "no_usable_model means the work was skipped, and the caller records that.",
       "oneOf": [
         {
           "title": "ModelCompleted",
@@ -909,44 +829,6 @@
             },
             "cost_microusd": {
               "$ref": "#/$defs/Microusd"
-            },
-            "degraded_tier": {
-              "description": "Present when the budget returned degraded.",
-              "$ref": "#/$defs/DegradedTier"
-            }
-          }
-        },
-        {
-          "title": "ModelDeferred",
-          "type": "object",
-          "required": [
-            "outcome",
-            "until"
-          ],
-          "properties": {
-            "outcome": {
-              "type": "string",
-              "const": "deferred"
-            },
-            "until": {
-              "$ref": "#/$defs/Timestamp"
-            }
-          }
-        },
-        {
-          "title": "ModelDenied",
-          "type": "object",
-          "required": [
-            "outcome",
-            "reason"
-          ],
-          "properties": {
-            "outcome": {
-              "type": "string",
-              "const": "denied"
-            },
-            "reason": {
-              "$ref": "#/$defs/NonEmptyText"
             }
           }
         },
@@ -995,6 +877,7 @@
           "additionalProperties": true
         },
         "max_cost_microusd": {
+          "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "#/$defs/Microusd"
         }
       }
@@ -1200,13 +1083,12 @@
       }
     },
     "Priority": {
-      "description": "Order in which waiting work runs. In enforce mode, mandatory work can also use the reserve.",
+      "description": "Order in which waiting work runs.",
       "type": "string",
       "enum": [
         "low",
         "normal",
-        "high",
-        "mandatory"
+        "high"
       ]
     },
     "QueryEstimate": {
@@ -1284,69 +1166,10 @@
           "$ref": "#/$defs/NonEmptyText"
         },
         "max_cost_microusd": {
+          "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "#/$defs/Microusd"
         }
       }
-    },
-    "QueryStart": {
-      "description": "Only started runs the query. The other two mean it was skipped, and the caller records that.",
-      "oneOf": [
-        {
-          "title": "QueryStarted",
-          "type": "object",
-          "required": [
-            "outcome",
-            "query_id"
-          ],
-          "properties": {
-            "outcome": {
-              "type": "string",
-              "const": "started"
-            },
-            "query_id": {
-              "$ref": "#/$defs/Id"
-            },
-            "degraded_tier": {
-              "description": "Present when the budget returned degraded.",
-              "$ref": "#/$defs/DegradedTier"
-            }
-          }
-        },
-        {
-          "title": "QueryDeferred",
-          "type": "object",
-          "required": [
-            "outcome",
-            "until"
-          ],
-          "properties": {
-            "outcome": {
-              "type": "string",
-              "const": "deferred"
-            },
-            "until": {
-              "$ref": "#/$defs/Timestamp"
-            }
-          }
-        },
-        {
-          "title": "QueryDenied",
-          "type": "object",
-          "required": [
-            "outcome",
-            "reason"
-          ],
-          "properties": {
-            "outcome": {
-              "type": "string",
-              "const": "denied"
-            },
-            "reason": {
-              "$ref": "#/$defs/NonEmptyText"
-            }
-          }
-        }
-      ]
     },
     "QueryStatus": {
       "oneOf": [
@@ -1610,7 +1433,7 @@
       }
     },
     "ReportStatus": {
-      "description": "unfinished means the investigation stopped early, for example when its budget ran out.",
+      "description": "unfinished means the investigation stopped early, for example at its cost limit.",
       "type": "string",
       "enum": [
         "root_cause_found",
@@ -1681,14 +1504,6 @@
         "alert_channel"
       ]
     },
-    "Settlement": {
-      "description": "overrun means the actual cost was above the hold's max_cost. The spending is counted either way.",
-      "type": "string",
-      "enum": [
-        "settled",
-        "overrun"
-      ]
-    },
     "Severity": {
       "type": "string",
       "enum": [
@@ -1718,7 +1533,7 @@
         "source_id",
         "entities",
         "severity",
-        "mandatory",
+        "mandatory_alert",
         "event_time",
         "is_replay"
       ],
@@ -1762,8 +1577,8 @@
         "severity": {
           "$ref": "#/$defs/Severity"
         },
-        "mandatory": {
-          "description": "When true, the signal always reaches a case or the human queue.",
+        "mandatory_alert": {
+          "description": "When true, Detection also sends an Alert at once, with the signal_id as its alert_id. Everything else happens as for any other signal, and nothing that happens later can stop the alert.",
           "type": "boolean"
         },
         "event_time": {
@@ -1865,17 +1680,16 @@
       ]
     },
     "SpendContext": {
-      "description": "Who is spending and why. Every paid call carries one, and the gateways pass it to authorize.",
+      "description": "Who is spending and why. Every paid call carries one.",
       "type": "object",
       "required": [
         "request_id",
         "trace_id",
-        "stage",
-        "priority"
+        "stage"
       ],
       "properties": {
         "request_id": {
-          "description": "Same on every retry of the same call. A retry reuses the hold if it is not settled yet, and gets a new hold if it is, so repeated spending is always counted.",
+          "description": "Same on every retry of the same call. Each retry that costs money is counted.",
           "$ref": "#/$defs/Id"
         },
         "trace_id": {
@@ -1887,9 +1701,6 @@
         "source_id": {
           "description": "Absent when the work belongs to no single source.",
           "$ref": "#/$defs/SourceId"
-        },
-        "priority": {
-          "$ref": "#/$defs/Priority"
         }
       }
     },
@@ -1952,7 +1763,7 @@
           "minimum": 0
         },
         "skipped": {
-          "description": "Records not processed because of a budget or because no model was usable.",
+          "description": "Records not processed, for example because no model was usable.",
           "type": "integer",
           "minimum": 0
         },
@@ -2050,10 +1861,6 @@
           "$ref": "#/$defs/ModelTask"
         },
         "primary": {
-          "$ref": "#/$defs/NonEmptyText"
-        },
-        "degraded": {
-          "description": "Used when the budget returns degraded.",
           "$ref": "#/$defs/NonEmptyText"
         },
         "fallback": {

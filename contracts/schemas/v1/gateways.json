@@ -11,12 +11,12 @@
       "enum": ["retryable", "conflict", "not_found", "denied", "permanent"]
     },
     "SpendContext": {
-      "description": "Who is spending and why. Every paid call carries one, and the gateways pass it to authorize.",
+      "description": "Who is spending and why. Every paid call carries one.",
       "type": "object",
-      "required": ["request_id", "trace_id", "stage", "priority"],
+      "required": ["request_id", "trace_id", "stage"],
       "properties": {
         "request_id": {
-          "description": "Same on every retry of the same call. A retry reuses the hold if it is not settled yet, and gets a new hold if it is, so repeated spending is always counted.",
+          "description": "Same on every retry of the same call. Each retry that costs money is counted.",
           "$ref": "common.json#/$defs/Id"
         },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -24,60 +24,8 @@
         "source_id": {
           "description": "Absent when the work belongs to no single source.",
           "$ref": "common.json#/$defs/SourceId"
-        },
-        "priority": { "$ref": "common.json#/$defs/Priority" }
-      }
-    },
-    "DegradedTier": {
-      "description": "Degradation level. 1 is the mildest.",
-      "type": "integer",
-      "minimum": 1
-    },
-    "Authorization": {
-      "oneOf": [
-        {
-          "title": "FullAuthorization",
-          "type": "object",
-          "required": ["decision", "hold_id"],
-          "properties": {
-            "decision": { "type": "string", "const": "full" },
-            "hold_id": { "$ref": "common.json#/$defs/Id" }
-          }
-        },
-        {
-          "title": "DegradedAuthorization",
-          "type": "object",
-          "required": ["decision", "hold_id", "tier"],
-          "properties": {
-            "decision": { "type": "string", "const": "degraded" },
-            "hold_id": { "$ref": "common.json#/$defs/Id" },
-            "tier": { "$ref": "gateways.json#/$defs/DegradedTier" }
-          }
-        },
-        {
-          "title": "DeferredAuthorization",
-          "type": "object",
-          "required": ["decision", "until"],
-          "properties": {
-            "decision": { "type": "string", "const": "defer" },
-            "until": { "$ref": "common.json#/$defs/Timestamp" }
-          }
-        },
-        {
-          "title": "DeniedAuthorization",
-          "type": "object",
-          "required": ["decision", "reason"],
-          "properties": {
-            "decision": { "type": "string", "const": "deny" },
-            "reason": { "$ref": "common.json#/$defs/NonEmptyText" }
-          }
         }
-      ]
-    },
-    "Settlement": {
-      "description": "overrun means the actual cost was above the hold's max_cost. The spending is counted either way.",
-      "type": "string",
-      "enum": ["settled", "overrun"]
+      }
     },
     "ModelInput": {
       "description": "Log content only ever goes in untrusted, where the gateway marks it as data and never as an instruction.",
@@ -114,11 +62,14 @@
           "type": "object",
           "additionalProperties": true
         },
-        "max_cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
+        "max_cost_microusd": {
+          "description": "A call that could cost more is refused with a permanent error before it spends anything.",
+          "$ref": "gateways.json#/$defs/Microusd"
+        }
       }
     },
     "ModelOutcome": {
-      "description": "Only completed carries an answer. The other three mean the work was skipped, and the caller records that.",
+      "description": "no_usable_model means the work was skipped, and the caller records that.",
       "oneOf": [
         {
           "title": "ModelCompleted",
@@ -130,29 +81,7 @@
               "type": "object",
               "additionalProperties": true
             },
-            "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" },
-            "degraded_tier": {
-              "description": "Present when the budget returned degraded.",
-              "$ref": "gateways.json#/$defs/DegradedTier"
-            }
-          }
-        },
-        {
-          "title": "ModelDeferred",
-          "type": "object",
-          "required": ["outcome", "until"],
-          "properties": {
-            "outcome": { "type": "string", "const": "deferred" },
-            "until": { "$ref": "common.json#/$defs/Timestamp" }
-          }
-        },
-        {
-          "title": "ModelDenied",
-          "type": "object",
-          "required": ["outcome", "reason"],
-          "properties": {
-            "outcome": { "type": "string", "const": "denied" },
-            "reason": { "$ref": "common.json#/$defs/NonEmptyText" }
+            "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
           }
         },
         {
@@ -176,7 +105,10 @@
           "description": "One read-only statement in DuckDB's dialect. Storage translates it for the large engines.",
           "$ref": "common.json#/$defs/NonEmptyText"
         },
-        "max_cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
+        "max_cost_microusd": {
+          "description": "A call that could cost more is refused with a permanent error before it spends anything.",
+          "$ref": "gateways.json#/$defs/Microusd"
+        }
       }
     },
     "QueryEstimate": {
@@ -186,42 +118,6 @@
         "scanned_bytes": { "type": "integer", "minimum": 0 },
         "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
       }
-    },
-    "QueryStart": {
-      "description": "Only started runs the query. The other two mean it was skipped, and the caller records that.",
-      "oneOf": [
-        {
-          "title": "QueryStarted",
-          "type": "object",
-          "required": ["outcome", "query_id"],
-          "properties": {
-            "outcome": { "type": "string", "const": "started" },
-            "query_id": { "$ref": "common.json#/$defs/Id" },
-            "degraded_tier": {
-              "description": "Present when the budget returned degraded.",
-              "$ref": "gateways.json#/$defs/DegradedTier"
-            }
-          }
-        },
-        {
-          "title": "QueryDeferred",
-          "type": "object",
-          "required": ["outcome", "until"],
-          "properties": {
-            "outcome": { "type": "string", "const": "deferred" },
-            "until": { "$ref": "common.json#/$defs/Timestamp" }
-          }
-        },
-        {
-          "title": "QueryDenied",
-          "type": "object",
-          "required": ["outcome", "reason"],
-          "properties": {
-            "outcome": { "type": "string", "const": "denied" },
-            "reason": { "$ref": "common.json#/$defs/NonEmptyText" }
-          }
-        }
-      ]
     },
     "QueryStatus": {
       "oneOf": [
