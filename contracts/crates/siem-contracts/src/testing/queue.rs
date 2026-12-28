@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -96,7 +96,7 @@ impl QueueState {
     }
 
     fn apply(&mut self, batch: Vec<Message>, disposition: &Disposition) -> Result<()> {
-        let complete = lists_each_message_once(&batch, disposition);
+        let complete = disposition.lists_each_once(&batch);
         for mut message in batch {
             let id = &message.message_id;
             if !complete || disposition.retry.contains(id) {
@@ -115,22 +115,6 @@ impl QueueState {
             ))
         }
     }
-}
-
-fn lists_each_message_once(batch: &[Message], disposition: &Disposition) -> bool {
-    let mut listed: HashMap<&str, u32> = HashMap::new();
-    for id in disposition
-        .succeeded
-        .iter()
-        .chain(&disposition.retry)
-        .chain(&disposition.dead_letter)
-    {
-        *listed.entry(id).or_default() += 1;
-    }
-    listed.len() == batch.len()
-        && batch
-            .iter()
-            .all(|message| listed.get(message.message_id.as_str()) == Some(&1))
 }
 
 #[async_trait]

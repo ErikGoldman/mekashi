@@ -5,6 +5,7 @@
 mod budget;
 mod decisions;
 mod faults;
+mod faulty;
 mod memory;
 mod model;
 mod query;
@@ -16,6 +17,7 @@ pub use decisions::{
     FakeDecisionProgram, UnverifiedDisposition, UnverifiedFraming, UnverifiedRetention,
 };
 pub use faults::{FaultTiming, Faults};
+pub use faulty::Faulty;
 pub use memory::{ManualClock, MemoryBlobStore, MemoryKv, MemorySecrets};
 pub use model::FakeModelGateway;
 pub use query::FakeQueryEngine;

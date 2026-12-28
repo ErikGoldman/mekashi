@@ -1,5 +1,11 @@
 # `make -j check` runs everything CI runs.
-.PHONY: setup check generate check-generated check-rust check-python check-typescript check-cloud-imports
+# rustup installs cargo here, which is not always on the PATH.
+export PATH := $(HOME)/.cargo/bin:$(PATH)
+
+.PHONY: local setup check generate check-generated check-rust check-python check-typescript check-cloud-imports
+
+local:
+	cargo run --release -p local-pipeline
 
 setup:
 	uv sync --all-packages --locked

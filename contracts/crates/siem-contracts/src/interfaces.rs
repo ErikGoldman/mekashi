@@ -69,6 +69,18 @@ pub struct Disposition {
     pub dead_letter: Vec<String>,
 }
 
+impl Disposition {
+    /// An adapter retries the whole batch if this is false, so a faulty handler loses nothing.
+    pub fn lists_each_once(&self, batch: &[Message]) -> bool {
+        let listed = [&self.succeeded, &self.retry, &self.dead_letter];
+        let mut listed: Vec<&str> = listed.into_iter().flatten().map(String::as_str).collect();
+        let mut delivered: Vec<&str> = batch.iter().map(|m| m.message_id.as_str()).collect();
+        listed.sort_unstable();
+        delivered.sort_unstable();
+        listed == delivered
+    }
+}
+
 /// Application code that processes messages. The adapter calls it and applies the result.
 #[async_trait]
 pub trait Handler: Send + Sync {

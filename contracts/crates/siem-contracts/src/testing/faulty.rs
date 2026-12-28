@@ -1,0 +1,120 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use super::Faults;
+use crate::interfaces::{
+    BlobPage, BlobStore, Kv, KvKey, KvPage, KvRecord, Queue, Secrets, SendFailure,
+};
+use crate::{BlobPath, Result, Timestamp};
+
+/// Adds planned faults to a real adapter, so that it can run the fault scenarios.
+pub struct Faulty<T> {
+    pub faults: Faults,
+    inner: Arc<T>,
+}
+
+impl<T> Faulty<T> {
+    pub fn new(inner: Arc<T>) -> Self {
+        Self {
+            faults: Faults::default(),
+            inner,
+        }
+    }
+}
+
+#[async_trait]
+impl<T: BlobStore> BlobStore for Faulty<T> {
+    async fn put_new(&self, path: &BlobPath, data: &[u8]) -> Result<()> {
+        let work = self.inner.put_new(path, data);
+        self.faults.around("blob.put_new", work).await
+    }
+
+    async fn get(&self, path: &BlobPath) -> Result<Vec<u8>> {
+        self.faults.around("blob.get", self.inner.get(path)).await
+    }
+
+    async fn get_range(&self, path: &BlobPath, offset: u64, length: u64) -> Result<Vec<u8>> {
+        let work = self.inner.get_range(path, offset, length);
+        self.faults.around("blob.get_range", work).await
+    }
+
+    async fn list(&self, prefix: &str, page: Option<&str>, limit: usize) -> Result<BlobPage> {
+        let work = self.inner.list(prefix, page, limit);
+        self.faults.around("blob.list", work).await
+    }
+
+    async fn delete(&self, path: &BlobPath) -> Result<()> {
+        let work = self.inner.delete(path);
+        self.faults.around("blob.delete", work).await
+    }
+}
+
+#[async_trait]
+impl<T: Queue> Queue for Faulty<T> {
+    async fn send(&self, body: &str) -> Result<()> {
+        self.faults
+            .around("queue.send", self.inner.send(body))
+            .await
+    }
+
+    async fn send_batch(&self, bodies: &[String]) -> Result<Vec<SendFailure>> {
+        let work = self.inner.send_batch(bodies);
+        self.faults.around("queue.send_batch", work).await
+    }
+}
+
+#[async_trait]
+impl<T: Kv> Kv for Faulty<T> {
+    async fn get(&self, key: &KvKey) -> Result<KvRecord> {
+        self.faults.around("kv.get", self.inner.get(key)).await
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &KvKey,
+        value: &str,
+        expires_at: Option<&Timestamp>,
+    ) -> Result<String> {
+        let work = self.inner.put_if_absent(key, value, expires_at);
+        self.faults.around("kv.put_if_absent", work).await
+    }
+
+    async fn compare_and_set(
+        &self,
+        key: &KvKey,
+        expected_version: &str,
+        value: &str,
+        expires_at: Option<&Timestamp>,
+    ) -> Result<String> {
+        let work = self
+            .inner
+            .compare_and_set(key, expected_version, value, expires_at);
+        self.faults.around("kv.compare_and_set", work).await
+    }
+
+    async fn query(
+        &self,
+        partition: &str,
+        sort_prefix: &str,
+        page: Option<&str>,
+        limit: usize,
+    ) -> Result<KvPage> {
+        let work = self.inner.query(partition, sort_prefix, page, limit);
+        self.faults.around("kv.query", work).await
+    }
+
+    async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>> {
+        let work = self.inner.batch_get(keys);
+        self.faults.around("kv.batch_get", work).await
+    }
+}
+
+#[async_trait]
+impl<T: Secrets> Secrets for Faulty<T> {
+    async fn get(&self, name: &str) -> Result<String> {
+        self.faults
+            .around("secrets.get", self.inner.get(name))
+            .await
+    }
+}

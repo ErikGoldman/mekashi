@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local pipeline</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f6f7f9, #14171c);
+    --card: light-dark(#fff, #1d2128);
+    --line: light-dark(#d9dde4, #343a45);
+    --text: light-dark(#1b2029, #e6e9ef);
+    --quiet: light-dark(#5c6675, #98a2b3);
+    --accent: light-dark(#1f5fd0, #7fb0ff);
+    --good: light-dark(#1d7a45, #6fd39b);
+    --busy: light-dark(#94600a, #f0be62);
+    --bad: light-dark(#b3261e, #ff8f87);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  main { max-width: 1280px; margin: auto; display: grid; gap: 16px; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  p { margin: 0; }
+  .quiet { color: var(--quiet); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  #flow { display: flex; align-items: stretch; gap: 6px; overflow-x: auto; }
+  .stage { flex: 1 0 128px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; transition: background .8s, border-color .8s; }
+  .stage.moved { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--card)); transition: none; }
+  .stage.missing { border-style: dashed; color: var(--quiet); }
+  .stage b { display: block; }
+  .number { font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.3; }
+  .arrow { align-self: center; color: var(--quiet); }
+
+  .columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+  .lists { display: grid; gap: 16px; min-width: 0; }
+  @media (max-width: 900px) { .columns { grid-template-columns: minmax(0, 1fr); } }
+  .scroll { overflow: auto; max-height: 340px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: 500; color: var(--quiet); position: sticky; top: 0; background: var(--card); }
+  th, td { padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  tr.selected td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .link { border: 0; padding: 0; background: none; color: var(--accent); font: 12px ui-monospace, monospace; }
+  .succeeded { color: var(--good); }
+  .waiting, .in_progress { color: var(--busy); }
+  .dead_letter { color: var(--bad); }
+  #details { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 0 0 12px; }
+  dt { color: var(--quiet); }
+  dd { margin: 0; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; }
+  pre { background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 0 0 12px; max-height: 320px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #problem { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <header class="bar">
+    <h1>Local pipeline</h1>
+    <span class="quiet">Made-up sample logs. Decisions use test stand-ins, not Rattle.</span>
+    <span id="problem" role="alert"></span>
+  </header>
+
+  <section class="card bar" aria-label="Send logs">
+    <label>Send from <select id="source"></select></label>
+    <button data-send="1">One request</button>
+    <button data-send="50">50 requests</button>
+    <button data-send="large">One large request (300 KB)</button>
+    <button data-send="damaged">A broken request</button>
+    <span id="sent" class="quiet" role="status"></span>
+    <span style="flex: 1"></span>
+    <button id="pause">Pause batcher</button>
+    <button id="run-once">Run one batch</button>
+  </section>
+
+  <section id="flow" aria-label="Stages"></section>
+
+  <div class="columns">
+    <div class="lists">
+      <section class="card"><h2>Requests <span class="quiet">last 50</span></h2><div class="scroll" id="requests"></div></section>
+      <section class="card"><h2>Raw files <span class="quiet">last 50</span></h2><div class="scroll" id="raw-files"></div></section>
+      <section class="card"><h2>Totals by source</h2><div class="scroll" id="totals"></div></section>
+    </div>
+    <section class="card" id="details" aria-label="Details"><p class="quiet">Select a request or a raw file to see what is inside.</p></section>
+  </div>
+</main>
+
+<script type="module">
+const byId = (id) => document.getElementById(id);
+const LARGE_BODY_BYTES = 300_000;
+const REFRESH_MS = 1000;
+let samples = {};
+let selected = null;
+let lastNumbers = {};
+
+// Log content is untrusted, so it only ever goes into the page as text.
+function element(tag, attributes = {}, ...children) {
+  const made = Object.assign(document.createElement(tag), attributes);
+  made.append(...children.map((child) => child ?? ""));
+  return made;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const text = await response.text();
+  const answer = text ? JSON.parse(text) : null;
+  if (!response.ok) throw new Error(answer?.error ?? `${path}: ${response.status}`);
+  return answer;
+}
+
+const time = (timestamp) => new Date(timestamp).toLocaleTimeString([], { hour12: false });
+const count = (number) => number.toLocaleString();
+const size = (bytes) => bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+const plural = (number, word) => `${count(number)} ${word}${number === 1 ? "" : "s"}`;
+const fileName = (path) => path.split("/").pop().slice(0, 10);
+const stateName = (state) => state.replace("_", " ");
+
+function showStages({ queues, batcher_is_paused, totals }) {
+  const sum = (field) => totals.reduce((total, source) => total + source[field], 0);
+  const queue = queues.accepted;
+  const stages = [
+    { name: "Accepted, waiting", number: queue.waiting, note: "in the queue" },
+    { name: "Batcher", number: queue.in_progress, note: batcher_is_paused ? "paused" : queue.in_progress ? "being written" : "idle" },
+    { name: "Raw files", number: sum("files"), note: `${plural(sum("records"), "request")}, ${size(sum("bytes"))}` },
+    { name: "For parsers", number: queues.parse.waiting, note: "files waiting. Not built yet", missing: true },
+    { name: "For storage", number: queues.stats.waiting, note: "counts waiting. Not built yet", missing: true },
+    { name: "Failed", number: queue.dead_letter, note: "need a person", bad: queue.dead_letter > 0 },
+  ];
+  const boxes = stages.map(({ name, number, note, missing, bad }) => {
+    const moved = name in lastNumbers && lastNumbers[name] !== number;
+    lastNumbers[name] = number;
+    return element("div", { className: `stage ${missing ? "missing" : ""} ${moved ? "moved" : ""}` },
+      element("b", {}, name),
+      element("div", { className: `number ${bad ? "dead_letter" : ""}` }, count(number)),
+      element("span", { className: "quiet" }, note));
+  });
+  const arrows = ["→", "→", "→", "+", ""];
+  byId("flow").replaceChildren(...boxes.flatMap((box, index) =>
+    arrows[index] ? [box, element("span", { className: "arrow", ariaHidden: "true" }, arrows[index])] : [box]));
+  requestAnimationFrame(() => requestAnimationFrame(() =>
+    boxes.forEach((box) => box.classList.remove("moved"))));
+}
+
+function showTable(id, headings, rows, emptyText) {
+  if (rows.length === 0) return byId(id).replaceChildren(element("p", { className: "quiet" }, emptyText));
+  const head = element("tr", {}, ...headings.map((heading) => element("th", { scope: "col" }, heading)));
+  const body = rows.map(({ key, cells }) =>
+    element("tr", { className: key && key === selected ? "selected" : "" },
+      ...cells.map((cell) => element("td", {}, cell))));
+  // Replacing the rows would take the keyboard focus away.
+  const focused = byId(id).contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  byId(id).replaceChildren(element("table", {}, element("thead", {}, head), element("tbody", {}, ...body)));
+  if (focused) byId(id).querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+}
+
+function link(text, key) {
+  const button = element("button", { className: "link", onclick: () => select(key) }, text);
+  button.dataset.key = key;
+  return button;
+}
+
+const requestKey = (messageId) => `requests/${messageId}`;
+const fileKey = (path) => `raw-files/${path}`;
+
+function showLists({ requests, raw_files, totals }) {
+  showTable("requests", ["Arrived", "Source", "Request", "State", "Raw file"], requests.map((request) => ({
+    key: requestKey(request.message_id),
+    cells: [
+      time(request.sent_at),
+      request.source_id ?? "unreadable",
+      link((request.record_id ?? `message ${request.message_id}`).slice(0, 10) + (request.is_large ? " (large)" : ""), requestKey(request.message_id)),
+      element("span", { className: request.state }, stateName(request.state) + (request.attempt > 1 ? `, try ${request.attempt}` : "")),
+      request.raw_file ? link(fileName(request.raw_file), fileKey(request.raw_file)) : "",
+    ],
+  })), "Nothing arrived yet. Send one with the buttons above.");
+  showTable("raw-files", ["Written", "Source", "File", "Requests", "Parsed or discarded"], raw_files.map((file) => ({
+    key: fileKey(file.path),
+    cells: [
+      time(file.announced_at),
+      file.source_id,
+      link(fileName(file.path), fileKey(file.path)),
+      count(file.record_count),
+      file.waiting_records === null ? "unknown" : `${count(file.record_count - file.waiting_records)} of ${count(file.record_count)}`,
+    ],
+  })), "No raw files yet. The batcher writes one for each source in a batch.");
+  showTable("totals", ["Source", "Raw files", "Requests", "Size before compression"], totals.map((source) => ({
+    cells: [source.source_id, count(source.files), count(source.records), size(source.bytes)],
+  })), "Nothing counted yet.");
+}
+
+function facts(pairs) {
+  return element("dl", {}, ...Object.entries(pairs)
+    .filter(([, value]) => value !== null && value !== undefined)
+    .flatMap(([name, value]) => [element("dt", {}, name), element("dd", {}, String(value))]));
+}
+
+function content({ text, is_cut }) {
+  let shown = text;
+  if (!is_cut) try { shown = JSON.stringify(JSON.parse(text), null, 2); } catch { /* not JSON */ }
+  return element("pre", { tabIndex: 0 }, shown + (is_cut ? "\n… (cut)" : ""));
+}
+
+function requestDetails(request) {
+  return [
+    element("h2", {}, "Request"),
+    facts({
+      State: stateName(request.state), Tries: request.attempt, Source: request.source_id,
+      "Record ID": request.record_id, "Trace ID": request.trace_id, Type: request.content_type,
+      Arrived: request.sent_at, Finished: request.finished_at,
+      Size: request.body_bytes === undefined ? null : size(request.body_bytes),
+      "Temporary copy": request.waits_in,
+    }),
+    content(request.body),
+  ];
+}
+
+function rawFileDetails({ reference, stored_bytes, framed_bytes, records }) {
+  return [
+    element("h2", {}, "Raw file"),
+    facts({
+      Path: reference.path, Source: reference.source_id, "SHA-256": reference.sha256,
+      Size: `${size(stored_bytes)} stored, ${size(framed_bytes)} before compression`,
+    }),
+    element("h2", {}, plural(records.length, "request")),
+    ...records.flatMap((record) => [
+      facts({ "Record ID": record.header.record_id, Arrived: record.header.received_at, State: record.state, Size: size(record.body_bytes) }),
+      content(record.body),
+    ]),
+  ];
+}
+
+async function select(key) {
+  selected = key;
+  await guarded(async () => {
+    const details = await api(`/api/${key}`);
+    if (selected !== key) return;
+    byId("details").replaceChildren(...(key.startsWith("requests/") ? requestDetails(details) : rawFileDetails(details)));
+    byId("details").scrollTop = 0;
+  });
+  await refresh();
+}
+
+async function refresh() {
+  await guarded(async () => {
+    const overview = await api("/api/overview");
+    showStages(overview);
+    showLists(overview);
+    byId("pause").textContent = overview.batcher_is_paused ? "Resume batcher" : "Pause batcher";
+    byId("pause").dataset.action = overview.batcher_is_paused ? "resume" : "pause";
+  });
+}
+
+async function guarded(work) {
+  try {
+    await work();
+    byId("problem").textContent = "";
+  } catch (error) {
+    byId("problem").textContent = error instanceof TypeError ? "The local pipeline is not running." : error.message;
+  }
+}
+
+function post(source, body, headers = {}) {
+  return fetch(`/v1/logs/${source}`, {
+    method: "POST",
+    headers: { authorization: "Bearer local-only", "content-type": "text/plain", ...headers },
+    body,
+  });
+}
+
+async function send(what) {
+  const source = byId("source").value;
+  const sample = samples[source];
+  const requests = {
+    large: () => [post(source, sample.repeat(Math.ceil(LARGE_BODY_BYTES / sample.length)))],
+    damaged: () => [post(source, "this is not gzip", { "content-encoding": "gzip" })],
+  }[what] ?? (() => Array.from({ length: Number(what) }, () => post(source, sample)));
+  await guarded(async () => {
+    const responses = await Promise.all(requests());
+    const refused = responses.find((response) => !response.ok);
+    byId("sent").textContent = refused
+      ? `Refused with ${refused.status}: ${(await refused.json()).error}`
+      : `${plural(responses.length, "request")} accepted`;
+  });
+  await refresh();
+}
+
+document.querySelectorAll("[data-send]").forEach((button) => {
+  button.onclick = () => send(button.dataset.send);
+});
+byId("pause").onclick = async (event) => {
+  await guarded(() => api(`/api/batcher/${event.target.dataset.action}`, { method: "POST" }));
+  await refresh();
+};
+byId("run-once").onclick = async () => {
+  await guarded(() => api("/api/batcher/run-once", { method: "POST" }));
+  await refresh();
+};
+
+await guarded(async () => {
+  samples = await api("/api/samples");
+  byId("source").replaceChildren(...Object.keys(samples).map((source) => element("option", {}, source)));
+});
+async function keepRefreshing() {
+  await refresh();
+  setTimeout(keepRefreshing, REFRESH_MS);
+}
+keepRefreshing();
+</script>
+</body>
+</html>

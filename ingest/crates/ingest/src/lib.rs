@@ -15,7 +15,7 @@ mod raw_writer;
 pub use batcher::Batcher;
 pub use endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
 pub use http::router;
-pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS};
+pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS, load as load_inbox_body};
 pub use raw_sweeper::RawSweeper;
 pub use raw_writer::RawWriter;
 

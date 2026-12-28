@@ -39,10 +39,8 @@ pub(crate) async fn store(
     }
 }
 
-pub(crate) async fn load(
-    blobs: &dyn BlobStore,
-    path: &BlobPath,
-) -> Result<Vec<u8>, InterfaceError> {
+/// Reads and decompresses a body that waits under `inbox/`.
+pub async fn load(blobs: &dyn BlobStore, path: &BlobPath) -> Result<Vec<u8>, InterfaceError> {
     let compressed = blobs.get(path).await?;
     zstd::decode_all(&compressed[..]).map_err(|error| {
         let message = format!("{} is damaged: {error}", path.as_str());

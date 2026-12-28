@@ -1,0 +1,27 @@
+[package]
+name = "local-pipeline"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+default-run = "local-pipeline"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = "0.8.9"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive"] }
+ingest = { path = "../../../ingest/crates/ingest" }
+local-adapters = { path = "../../../adapters/crates/local-adapters" }
+serde_json = "1.0.157"
+# "testing" has the unverified stand-ins for the Rattle programs, which do not exist yet.
+siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
+ureq = "3.6.1"
