@@ -9,8 +9,8 @@ Ingest writes it under `raw/`, and Parsers read it, today or in a replay years l
    read first, so a raw object never depends on another file.
 2. The `record_framing` program (V3) joins the records into one framed object.
 3. Rust compresses it as one Zstandard frame.
-4. Ingest writes it to `raw/{source_id}/{YYYY-MM-DD}/{raw_object_id}.zst`, with the UTC day of the
-   write, and then sends a `RawObjectRef`. Its `sha256` is the digest of the compressed bytes.
+4. Ingest writes it to `raw/{source_id}/{YYYY-MM-DD}/{raw_object_id}.zst`, with the UTC day
+   of its newest `received_at`, and then sends a `RawObjectRef`. Its `sha256` is the digest of the compressed bytes.
 
 A reader goes the other way. It checks the digest before it decompresses, and the record count after.
 

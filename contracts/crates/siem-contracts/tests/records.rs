@@ -56,6 +56,7 @@ fn round_trip_named(name: &str, value: &Value) -> serde_json::Result<Value> {
             SettingChange,
             Signal,
             SignalEntity,
+            Source,
             StageStat,
             StagedFile,
             TaskAssignment,

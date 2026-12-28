@@ -10,6 +10,7 @@ mod generated;
 pub mod identity;
 mod interface_error;
 pub mod interfaces;
+pub mod kv_keys;
 pub mod raw_object;
 #[cfg(feature = "testing")]
 pub mod testing;

@@ -1501,7 +1501,8 @@
         "budget",
         "registered_model",
         "task_assignment",
-        "alert_channel"
+        "alert_channel",
+        "source"
       ]
     },
     "Severity": {
@@ -1638,6 +1639,38 @@
       "description": "Iceberg snapshot ID as decimal text. It is a 64-bit integer, which JavaScript numbers cannot hold exactly.",
       "type": "string",
       "pattern": "^[0-9]{1,19}$"
+    },
+    "Source": {
+      "description": "A log source that may send data. Written by Console.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "source_id",
+        "name",
+        "enabled",
+        "credential_digests"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "name": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "credential_digests": {
+          "description": "SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Sha256"
+          }
+        }
+      }
     },
     "SourceId": {
       "description": "Names a log source. Safe to use as a path segment.",

@@ -76,9 +76,10 @@ pub fn decompress(stored: &[u8], expected: &Sha256) -> Result<Vec<u8>, RawObject
     Ok(framed)
 }
 
-/// Where Ingest writes an object. The date is the UTC day of `written_at`.
-pub fn path(source_id: &SourceId, written_at: &Timestamp, raw_object_id: &Id) -> BlobPath {
-    let date = &written_at[..10];
+/// Where Ingest writes an object. The date comes from the newest record and not from the clock, so
+/// a retry after midnight finds the object that the first try wrote.
+pub fn path(source_id: &SourceId, newest_received_at: &Timestamp, raw_object_id: &Id) -> BlobPath {
+    let date = &newest_received_at[..10];
     BlobPath::try_from(format!(
         "raw/{}/{date}/{}.zst",
         source_id.as_str(),

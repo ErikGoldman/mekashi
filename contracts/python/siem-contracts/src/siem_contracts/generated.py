@@ -336,6 +336,7 @@ class SettingName(StrEnum):
     registered_model = 'registered_model'
     task_assignment = 'task_assignment'
     alert_channel = 'alert_channel'
+    source = 'source'
 
 
 class Severity(StrEnum):
@@ -861,6 +862,21 @@ class SignalEntity(ContractModel):
     source_id: SourceId
     rule_id: Id
     severity: Severity
+
+
+class Source(ContractModel):
+    """
+    A log source that may send data. Written by Console.
+    """
+
+    schema_version: SchemaVersion
+    source_id: SourceId
+    name: NonEmptyText
+    enabled: bool
+    credential_digests: list[Sha256]
+    """
+    SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.
+    """
 
 
 class SpendContext(ContractModel):

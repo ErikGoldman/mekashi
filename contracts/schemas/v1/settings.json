@@ -244,9 +244,25 @@
         "payload": { "$ref": "settings.json#/$defs/AlertPayload" }
       }
     },
+    "Source": {
+      "description": "A log source that may send data. Written by Console.",
+      "type": "object",
+      "required": ["schema_version", "source_id", "name", "enabled", "credential_digests"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "name": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "enabled": { "type": "boolean" },
+        "credential_digests": {
+          "description": "SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Sha256" }
+        }
+      }
+    },
     "SettingName": {
       "type": "string",
-      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel"]
+      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel", "source"]
     },
     "SettingChange": {
       "description": "History of one change to a setting. Values are the whole setting record before and after.",

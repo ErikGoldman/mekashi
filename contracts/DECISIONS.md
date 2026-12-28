@@ -74,6 +74,7 @@ passes. V1 to V7 come first, because gates 2 to 4 depend on them.
 | `StagedFile` | "Other stages append to a table by sending a staged file to Storage" needs a message |
 | `CostLogEntry` | `cost_log` is written by E, stored by H and read by L |
 | `SettingChange` and the setting records | L writes them, and F, G, J and E read them |
+| `Source` | F checks the credential of every request, and L creates it. It holds digests, so no stage can read a credential back |
 | `EnvelopeHeader` | A raw object stores the body as original bytes, beside the rest of the envelope |
 | `Alert` and `AlertChannel` | The spec raises alerts but does not say who receives them |
 

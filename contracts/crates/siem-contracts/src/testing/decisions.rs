@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
-    Decision, DecisionProgram, FramingAnswer, FramingQuestion, ProgramFailure, RecordFraming,
+    BatchDisposition, BatchFacts, BatchPlan, Decision, DecisionProgram, Destination, FramingAnswer,
+    FramingQuestion, MessageResult, ProgramFailure, RecordFraming,
 };
 use crate::raw_object::{MAGIC, RawRecord};
 
@@ -70,6 +71,25 @@ impl DecisionProgram<RecordFraming> for UnverifiedFraming {
                 Ok(object) if object.magic == MAGIC => FramingAnswer::Decoded(object.records),
                 _ => FramingAnswer::Damaged,
             },
+        })
+    }
+}
+
+/// Really disposes of batches, so queue handlers can be tested before V7 exists.
+pub struct UnverifiedDisposition;
+
+#[async_trait]
+impl DecisionProgram<BatchDisposition> for UnverifiedDisposition {
+    async fn ask(&self, batch: &BatchFacts) -> Result<BatchPlan, ProgramFailure> {
+        let destinations = batch.messages.iter().map(|message| match &message.result {
+            MessageResult::Written { receipt } if !receipt.is_empty() => Destination::Succeeded,
+            MessageResult::PermanentFailure => Destination::DeadLetter,
+            MessageResult::NotReached => Destination::Retry,
+            _ if message.attempt >= batch.max_attempts => Destination::DeadLetter,
+            _ => Destination::Retry,
+        });
+        Ok(BatchPlan {
+            destinations: destinations.collect(),
         })
     }
 }

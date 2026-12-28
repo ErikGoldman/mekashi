@@ -589,3 +589,32 @@ fn damaged_messages_are_refused() {
     *unknown_variant.last_mut().unwrap() = 4;
     assert_eq!(decode(&unknown_variant), Err(WireError::Damaged));
 }
+
+#[tokio::test]
+async fn the_stand_ins_give_the_known_answers() {
+    use siem_contracts::testing::{UnverifiedDisposition, UnverifiedFraming};
+    check_stand_in(&UnverifiedFraming, record_framing()).await;
+    check_stand_in(&UnverifiedDisposition, batch_disposition()).await;
+}
+
+async fn check_stand_in<D: Decision>(program: &impl DecisionProgram<D>, known: Vec<KnownAnswer>) {
+    for KnownAnswer {
+        name,
+        request,
+        reply,
+        ..
+    } in known
+    {
+        let request: Request<D::Question> = decode_message(&from_hex(&request)).unwrap();
+        let reply: Reply<D::Answer> = decode_message(&from_hex(&reply)).unwrap();
+        let answer = program.ask(&request.question).await.unwrap();
+        assert_eq!(ReplyBody::Answer(answer), reply.body, "{name}");
+    }
+}
+
+fn from_hex(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}

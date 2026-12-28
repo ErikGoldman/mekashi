@@ -132,7 +132,14 @@ export type ReportStatus = "root_cause_found" | "inconclusive" | "unfinished";
  */
 export type SupportingQueries = [QueryEvidence, ...QueryEvidence[]];
 export type SettingName =
-  "raw_ttl" | "group_fields" | "grouping" | "budget" | "registered_model" | "task_assignment" | "alert_channel";
+  | "raw_ttl"
+  | "group_fields"
+  | "grouping"
+  | "budget"
+  | "registered_model"
+  | "task_assignment"
+  | "alert_channel"
+  | "source";
 export type VerdictLabel = "true_positive" | "false_positive" | "benign_expected" | "undetermined";
 
 /**
@@ -723,6 +730,19 @@ export interface SignalEntity {
   source_id: SourceId;
   rule_id: Id;
   severity: Severity;
+}
+/**
+ * A log source that may send data. Written by Console.
+ */
+export interface Source {
+  schema_version: SchemaVersion;
+  source_id: SourceId;
+  name: NonEmptyText;
+  enabled: boolean;
+  /**
+   * SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.
+   */
+  credential_digests: Sha256[];
 }
 /**
  * What one stage did for one source in one window. Written by every stage.

@@ -12,7 +12,7 @@ mod queue;
 pub mod suite;
 
 pub use budget::FakeBudget;
-pub use decisions::{FakeDecisionProgram, UnverifiedFraming};
+pub use decisions::{FakeDecisionProgram, UnverifiedDisposition, UnverifiedFraming};
 pub use faults::{FaultTiming, Faults};
 pub use memory::{ManualClock, MemoryBlobStore, MemoryKv, MemorySecrets};
 pub use model::FakeModelGateway;

@@ -1576,6 +1576,8 @@ pub enum SettingName {
     TaskAssignment,
     #[serde(rename = "alert_channel")]
     AlertChannel,
+    #[serde(rename = "source")]
+    Source,
 }
 impl ::std::convert::TryFrom<&str> for SettingName {
     type Error = self::error::ConversionError;
@@ -1601,6 +1603,7 @@ impl ::std::fmt::Display for SettingName {
             Self::RegisteredModel => f.write_str("registered_model"),
             Self::TaskAssignment => f.write_str("task_assignment"),
             Self::AlertChannel => f.write_str("alert_channel"),
+            Self::Source => f.write_str("source"),
         }
     }
 }
@@ -1615,6 +1618,7 @@ impl ::std::str::FromStr for SettingName {
             "registered_model" => Ok(Self::RegisteredModel),
             "task_assignment" => Ok(Self::TaskAssignment),
             "alert_channel" => Ok(Self::AlertChannel),
+            "source" => Ok(Self::Source),
             _ => Err("invalid value".into()),
         }
     }
@@ -1835,6 +1839,18 @@ impl<'de> ::serde::Deserialize<'de> for SnapshotId {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
     }
+}
+///A log source that may send data. Written by Console.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct Source {
+    ///SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.
+    pub credential_digests: ::std::vec::Vec<Sha256>,
+    pub enabled: bool,
+    pub name: NonEmptyText,
+    pub schema_version: SchemaVersion,
+    pub source_id: SourceId,
 }
 ///Names a log source. Safe to use as a path segment.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

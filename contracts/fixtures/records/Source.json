@@ -1,0 +1,46 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "name": "Office syslog",
+      "enabled": true,
+      "credential_digests": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "name": "Office syslog",
+      "enabled": false,
+      "credential_digests": []
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a credential instead of its digest",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "name": "Office syslog",
+        "enabled": true,
+        "credential_digests": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "why": "source_id that is not safe in a path",
+      "value": {
+        "schema_version": 1,
+        "source_id": "../x",
+        "name": "Office syslog",
+        "enabled": true,
+        "credential_digests": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      }
+    }
+  ]
+}
