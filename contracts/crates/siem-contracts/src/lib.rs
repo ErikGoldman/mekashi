@@ -12,6 +12,7 @@ mod interface_error;
 pub mod interfaces;
 pub mod kv_keys;
 pub mod raw_object;
+mod raw_object_status;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod time;

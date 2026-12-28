@@ -3,8 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use ingest::{Batcher, Endpoint, Submission};
-use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion};
+use ingest::{Batcher, Endpoint, RawWriter, Submission};
+use serde::de::DeserializeOwned;
+use siem_contracts::decisions::{
+    BatchDisposition, DecisionProgram, FramingAnswer, FramingQuestion, RecordFraming, RecordState,
+};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message};
 use siem_contracts::raw_object::decompress;
@@ -12,17 +15,19 @@ use siem_contracts::testing::{
     ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedDisposition, UnverifiedFraming,
 };
 use siem_contracts::{
-    BlobPath, ErrorKind, NonEmptyText, RawObjectRef, SchemaVersion, Source, SourceId, Timestamp,
-    kv_keys,
+    BlobPath, ErrorKind, NonEmptyText, RawObjectRef, RawObjectStatus, SchemaVersion, Source,
+    SourceId, StageStat, Timestamp, kv_keys,
 };
 
 pub const CREDENTIAL: &str = "a-test-credential";
 
 pub struct Pipeline {
+    pub clock: Arc<ManualClock>,
     pub kv: Arc<MemoryKv>,
     pub blobs: Arc<MemoryBlobStore>,
     pub accepted: Arc<MemoryQueue>,
     pub announced: Arc<MemoryQueue>,
+    pub counted: Arc<MemoryQueue>,
     pub endpoint: Arc<Endpoint>,
     pub batcher: Batcher,
 }
@@ -45,6 +50,7 @@ impl Pipeline {
         let blobs = Arc::new(MemoryBlobStore::default());
         let accepted = Arc::new(MemoryQueue::default());
         let announced = Arc::new(MemoryQueue::default());
+        let counted = Arc::new(MemoryQueue::default());
         for (source_id, enabled) in [("syslog", true), ("cloudtrail", true), ("retired", false)] {
             let source = Source {
                 schema_version: SchemaVersion::try_from(1).unwrap(),
@@ -62,18 +68,22 @@ impl Pipeline {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
                 queue: accepted.clone(),
-                clock,
+                clock: clock.clone(),
             }),
-            batcher: Batcher {
-                blobs: blobs.clone(),
-                announcements: announced.clone(),
-                framing: Arc::new(UnverifiedFraming),
-                disposition: Arc::new(UnverifiedDisposition),
-            },
+            batcher: batcher(
+                &kv,
+                &blobs,
+                &announced,
+                &counted,
+                Arc::new(UnverifiedFraming),
+                Arc::new(UnverifiedDisposition),
+            ),
+            clock,
             kv,
             blobs,
             accepted,
             announced,
+            counted,
         }
     }
 
@@ -115,6 +125,11 @@ impl Pipeline {
                 panic!("{answer:?}");
             };
             assert_eq!(records.len() as u64, reference.record_count);
+            let status = self
+                .status(&reference)
+                .await
+                .expect("every object has a status");
+            assert_eq!(status.states(), vec![RecordState::Pending; records.len()]);
             for record in records {
                 let header = record.envelope_header().unwrap();
                 assert_eq!(header.source_id, reference.source_id);
@@ -139,12 +154,64 @@ impl Pipeline {
     }
 
     pub async fn announcements(&self) -> Vec<RawObjectRef> {
-        let collector = Collector::default();
-        while self.announced.waiting() > 0 {
-            self.announced.deliver(&collector, 10).await.unwrap();
-        }
-        collector.references.into_inner().unwrap()
+        take_all(&self.announced).await
     }
+
+    pub async fn stats(&self) -> Vec<StageStat> {
+        take_all(&self.counted).await
+    }
+
+    pub async fn status(&self, reference: &RawObjectRef) -> Option<RawObjectStatus> {
+        let key = kv_keys::raw_object_status(&reference.source_id, &reference.path);
+        let record = self.kv.batch_get(&[key]).await.unwrap().remove(0);
+        record.map(|record| serde_json::from_str(&record.value).unwrap())
+    }
+
+    /// The same pipeline with other programs of the core.
+    pub fn batcher_with(
+        &self,
+        framing: Arc<dyn DecisionProgram<RecordFraming>>,
+        disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
+    ) -> Batcher {
+        batcher(
+            &self.kv,
+            &self.blobs,
+            &self.announced,
+            &self.counted,
+            framing,
+            disposition,
+        )
+    }
+}
+
+fn batcher(
+    kv: &Arc<MemoryKv>,
+    blobs: &Arc<MemoryBlobStore>,
+    announced: &Arc<MemoryQueue>,
+    counted: &Arc<MemoryQueue>,
+    framing: Arc<dyn DecisionProgram<RecordFraming>>,
+    disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
+) -> Batcher {
+    Batcher {
+        writer: RawWriter {
+            kv: kv.clone(),
+            blobs: blobs.clone(),
+            announcements: announced.clone(),
+            stats: counted.clone(),
+            framing,
+        },
+        disposition,
+    }
+}
+
+async fn take_all<T: DeserializeOwned + Send>(queue: &MemoryQueue) -> Vec<T> {
+    let collector = Collector {
+        received: Mutex::new(Vec::new()),
+    };
+    while queue.waiting() > 0 {
+        queue.deliver(&collector, 10).await.unwrap();
+    }
+    collector.received.into_inner().unwrap()
 }
 
 pub fn submission(key: &str, body: &[u8]) -> Submission {
@@ -155,18 +222,17 @@ pub fn submission(key: &str, body: &[u8]) -> Submission {
     }
 }
 
-#[derive(Default)]
-struct Collector {
-    references: Mutex<Vec<RawObjectRef>>,
+struct Collector<T> {
+    received: Mutex<Vec<T>>,
 }
 
 #[async_trait]
-impl Handler for Collector {
+impl<T: DeserializeOwned + Send> Handler for Collector<T> {
     async fn handle(&self, messages: &[Message]) -> Disposition {
         let mut disposition = Disposition::default();
         for message in messages {
-            let reference = serde_json::from_str(&message.body).unwrap();
-            self.references.lock().unwrap().push(reference);
+            let received = serde_json::from_str(&message.body).unwrap();
+            self.received.lock().unwrap().push(received);
             disposition.succeeded.push(message.message_id.clone());
         }
         disposition

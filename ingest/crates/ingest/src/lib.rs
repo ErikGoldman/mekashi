@@ -1,12 +1,30 @@
-//! Receives logs and stores them as raw objects.
+//! Receives logs, stores them as raw objects, and deletes them when nobody needs them any more.
 //!
 //! [`Endpoint`] acknowledges a request once its body is in the queue or in blob storage. [`Batcher`]
-//! then moves queued bodies into raw objects and announces each one to Parsers.
+//! then moves queued bodies into raw objects and announces each one to Parsers. [`RawSweeper`] and
+//! [`InboxSweeper`] run on a schedule and delete what has served its purpose.
 
 mod batcher;
+mod content_encoding;
 mod endpoint;
 mod http;
+mod inbox;
+mod raw_sweeper;
+mod raw_writer;
 
 pub use batcher::Batcher;
 pub use endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
 pub use http::router;
+pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS};
+pub use raw_sweeper::RawSweeper;
+pub use raw_writer::RawWriter;
+
+/// How many objects a sweeper deleted, and how many it could not check or delete. It tries those
+/// again on its next run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SweepReport {
+    pub deleted: u64,
+    pub failed: u64,
+}
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;

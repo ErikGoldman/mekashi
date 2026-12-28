@@ -1,5 +1,8 @@
+use std::io::Write;
+
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use flate2::{Compression, write::GzEncoder};
 use ingest::{MAX_BODY_BYTES, router};
 use serde_json::Value;
 use siem_contracts::ErrorKind;
@@ -7,6 +10,18 @@ use siem_contracts::testing::FaultTiming;
 use tower::ServiceExt;
 
 use crate::pipeline::{CREDENTIAL, Pipeline};
+
+fn gzip(body: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(body).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn post_gzip(body: Vec<u8>) -> axum::http::Result<Request<Body>> {
+    post("syslog", CREDENTIAL)
+        .header("content-encoding", "gzip")
+        .body(body.into())
+}
 
 struct Answer {
     status: StatusCode,
@@ -93,9 +108,21 @@ async fn requests_that_cannot_be_accepted_store_nothing() {
         ),
         (
             post("syslog", CREDENTIAL)
-                .header("content-encoding", "gzip")
+                .header("content-encoding", "br")
                 .body(body()),
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (
+            post_gzip(b"this is not gzip".to_vec()),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post_gzip(gzip(b"cut off")[..15].to_vec()),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            post_gzip(gzip(&vec![0; MAX_BODY_BYTES + 1])),
+            StatusCode::PAYLOAD_TOO_LARGE,
         ),
         (
             post("syslog", CREDENTIAL).body(Body::from(vec![0; MAX_BODY_BYTES + 1])),
@@ -159,4 +186,17 @@ async fn requests_without_a_key_are_separate_records() {
     let first = send(&pipeline, request()).await.json;
     let second = send(&pipeline, request()).await.json;
     assert_ne!(first["record_id"], second["record_id"]);
+}
+
+#[tokio::test]
+async fn a_gzip_body_is_stored_decompressed() {
+    let pipeline = Pipeline::new().await;
+    let two_members = [gzip(b"first\n"), gzip(b"second\n")].concat();
+    let request = post_gzip(two_members).unwrap();
+    assert_eq!(status(&pipeline, request).await, StatusCode::ACCEPTED);
+    pipeline.run_batcher(10).await;
+    assert_eq!(
+        pipeline.announced_records().await[0].body,
+        b"first\nsecond\n"
+    );
 }

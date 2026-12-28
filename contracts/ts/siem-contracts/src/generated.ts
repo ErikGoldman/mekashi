@@ -82,7 +82,7 @@ export type Microusd = number;
  */
 export type EntityTypeScope = AllEntityTypes | OneEntityType;
 /**
- * The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.
+ * The bytes a sender posted. Bodies too large for a queue message are stored under inbox/, as one Zstandard frame, and travel as a path.
  */
 export type EnvelopeBody = InlineBody | StoredBody;
 /**
@@ -600,6 +600,25 @@ export interface RawObjectRef {
    */
   sha256: Sha256;
 }
+/**
+ * Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.
+ */
+export interface RawObjectStatus {
+  schema_version: SchemaVersion;
+  raw_object: RawObjectRef;
+  /**
+   * The time to live counts from here.
+   */
+  newest_received_at: Timestamp;
+  /**
+   * One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+   */
+  record_states: string;
+  /**
+   * When true, the object may already be gone. Do not parse or replay it.
+   */
+  deletion_started: boolean;
+}
 export interface KeepForever {
   kind: "forever";
 }
@@ -750,6 +769,10 @@ export interface Source {
 export interface StageStat {
   schema_version: SchemaVersion;
   trace_id: TraceId;
+  /**
+   * Same on every retry of the same work, so no work is counted twice. Unique within a stage and source.
+   */
+  stat_id: Id;
   stage: Stage;
   source_id: SourceId;
   window: TimeWindow;

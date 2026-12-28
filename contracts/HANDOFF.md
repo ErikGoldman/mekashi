@@ -26,8 +26,7 @@ on a guess.
 
 | Gap | Affects |
 | --- | --- |
-| The state of each stored record: pending, parsed or discarded. V2 needs it to allow a delete | F, G, H |
-| Where a stage sends its `StageStat` | All stages |
+| How Parsers learn that a raw object's events are committed. `BatchCommitted` has the object's ID, but the key of its `RawObjectStatus` needs the source and path | G, H |
 | A parser version record: code path, tests path, promotion state | G, H, L |
 | Writing a secret. `Secrets` can only read, but the console stores model credentials | B, L |
 | The messages of V8, V10 to V14 and V16. V1 to V7 are in `DECISION_MESSAGES.md` | D, E, H to K |

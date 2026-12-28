@@ -475,7 +475,7 @@
       }
     },
     "EnvelopeBody": {
-      "description": "The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.",
+      "description": "The bytes a sender posted. Bodies too large for a queue message are stored under inbox/, as one Zstandard frame, and travel as a path.",
       "oneOf": [
         {
           "title": "InlineBody",
@@ -1273,6 +1273,38 @@
         }
       }
     },
+    "RawObjectStatus": {
+      "description": "Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "raw_object",
+        "newest_received_at",
+        "record_states",
+        "deletion_started"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "raw_object": {
+          "$ref": "#/$defs/RawObjectRef"
+        },
+        "newest_received_at": {
+          "description": "The time to live counts from here.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "record_states": {
+          "description": "One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.",
+          "type": "string",
+          "pattern": "^[wpd]*$"
+        },
+        "deletion_started": {
+          "description": "When true, the object may already be gone. Do not parse or replay it.",
+          "type": "boolean"
+        }
+      }
+    },
     "RawTtl": {
       "oneOf": [
         {
@@ -1758,6 +1790,7 @@
       "required": [
         "schema_version",
         "trace_id",
+        "stat_id",
         "stage",
         "source_id",
         "window",
@@ -1773,6 +1806,10 @@
         },
         "trace_id": {
           "$ref": "#/$defs/TraceId"
+        },
+        "stat_id": {
+          "description": "Same on every retry of the same work, so no work is counted twice. Unique within a stage and source.",
+          "$ref": "#/$defs/Id"
         },
         "stage": {
           "$ref": "#/$defs/Stage"

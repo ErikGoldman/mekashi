@@ -525,7 +525,7 @@ pub struct Envelope {
     pub source_id: SourceId,
     pub trace_id: TraceId,
 }
-///The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.
+///The bytes a sender posted. Bodies too large for a queue message are stored under inbox/, as one Zstandard frame, and travel as a path.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
@@ -1356,6 +1356,76 @@ pub struct RawObjectRef {
     pub source_id: SourceId,
     pub trace_id: TraceId,
 }
+///Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct RawObjectStatus {
+    ///When true, the object may already be gone. Do not parse or replay it.
+    pub deletion_started: bool,
+    ///The time to live counts from here.
+    pub newest_received_at: Timestamp,
+    pub raw_object: RawObjectRef,
+    ///One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+    pub record_states: RawObjectStatusRecordStates,
+    pub schema_version: SchemaVersion,
+}
+///One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct RawObjectStatusRecordStates(::std::string::String);
+impl ::std::ops::Deref for RawObjectStatusRecordStates {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<RawObjectStatusRecordStates> for ::std::string::String {
+    fn from(value: RawObjectStatusRecordStates) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for RawObjectStatusRecordStates {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::with_flags("^[wpd]*$", "u").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[wpd]*$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RawObjectStatusRecordStates {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for RawObjectStatusRecordStates {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for RawObjectStatusRecordStates {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for RawObjectStatusRecordStates {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`RawTtl`
 #[derive(
     ::serde::Deserialize,
@@ -2038,6 +2108,8 @@ pub struct StageStat {
     pub skipped: u64,
     pub source_id: SourceId,
     pub stage: Stage,
+    ///Same on every retry of the same work, so no work is counted twice. Unique within a stage and source.
+    pub stat_id: Id,
     pub trace_id: TraceId,
     pub window: TimeWindow,
 }

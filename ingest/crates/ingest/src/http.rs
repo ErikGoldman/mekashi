@@ -10,6 +10,7 @@ use axum::{Json, Router};
 use serde_json::json;
 use siem_contracts::NonEmptyText;
 
+use crate::content_encoding;
 use crate::endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
 
 const RETRY_AFTER_SECONDS: &str = "5";
@@ -35,19 +36,20 @@ async fn receive(
         Ok(source_id) => source_id,
         Err(rejection) => return rejection.into_response(),
     };
-    if headers.contains_key(CONTENT_ENCODING) {
-        return problem(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "send the body without a content encoding",
-        );
-    }
     let Ok(body) = to_bytes(body, MAX_BODY_BYTES).await else {
         return Rejection::BodyTooLarge.into_response();
+    };
+    let encoding = headers
+        .get(CONTENT_ENCODING)
+        .map(|value| value.to_str().unwrap_or("unreadable"));
+    let body = match content_encoding::decode(encoding, body.into()) {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
     };
     let submission = Submission {
         content_type: content_type(&headers),
         idempotency_key: text(&headers, "idempotency-key").map(str::to_owned),
-        body: body.into(),
+        body,
     };
     match endpoint.accept(source_id, submission).await {
         Ok(record_id) => (
@@ -82,6 +84,8 @@ impl IntoResponse for Rejection {
             Rejection::Disabled => StatusCode::FORBIDDEN,
             Rejection::EmptyBody => StatusCode::BAD_REQUEST,
             Rejection::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Rejection::UnsupportedEncoding => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Rejection::DamagedEncoding => StatusCode::BAD_REQUEST,
             Rejection::NotStored(error) => {
                 tracing::error!(%error, "a request could not be stored");
                 StatusCode::SERVICE_UNAVAILABLE

@@ -3,18 +3,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use siem_contracts::decisions::{
-    BatchDisposition, BatchFacts, DecisionProgram, Destination, FramingAnswer, FramingQuestion,
-    MessageFacts, MessageResult, ProgramFailure, RecordFraming,
+    BatchDisposition, BatchFacts, DecisionProgram, Destination, MessageFacts, MessageResult,
 };
-use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Message, Queue};
-use siem_contracts::raw_object::{
-    self, MAX_FRAMED_BYTES, RawObjectError, RawRecord, StoredObject, compress, decompress,
-};
+use siem_contracts::interfaces::{Disposition, Handler, Message};
+use siem_contracts::raw_object::{MAX_FRAMED_BYTES, RawObjectError, RawRecord};
 use siem_contracts::{
-    BlobPath, Envelope, EnvelopeBody, ErrorKind, Id, InterfaceError, RawObjectRef, SchemaVersion,
-    SourceId, Timestamp, TraceId,
+    BlobPath, Envelope, EnvelopeBody, InterfaceError, SourceId, Timestamp, TraceId,
 };
+
+use crate::inbox;
+use crate::raw_writer::{RawWriter, RecordGroup, WriteError};
 
 /// The data was acknowledged, so it gets many tries before a person must look at it.
 const MAX_ATTEMPTS: u32 = 20;
@@ -25,10 +23,7 @@ const RECORD_OVERHEAD: usize = 8;
 
 /// Reads envelopes from the endpoint's queue and writes them as raw objects, one source at a time.
 pub struct Batcher {
-    pub blobs: Arc<dyn BlobStore>,
-    /// Receives a [`RawObjectRef`] for every raw object. Read by Parsers.
-    pub announcements: Arc<dyn Queue>,
-    pub framing: Arc<dyn DecisionProgram<RecordFraming>>,
+    pub writer: RawWriter,
     pub disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
 }
 
@@ -37,32 +32,38 @@ struct LoadedRecord {
     message_index: usize,
     received_at: Timestamp,
     trace_id: TraceId,
+    /// Where the body waited, if it was too large for the message.
+    inbox_path: Option<BlobPath>,
     record: RawRecord,
 }
 
 #[derive(Debug, thiserror::Error)]
-enum BatchError {
+enum LoadError {
     #[error("the message is not an envelope: {0}")]
     NotAnEnvelope(String),
     #[error(transparent)]
     Interface(#[from] InterfaceError),
-    #[error(transparent)]
-    RawObject(#[from] RawObjectError),
-    #[error("record framing failed: {0}")]
-    Framing(#[from] ProgramFailure),
-    #[error("record framing gave the wrong kind of answer")]
-    UnexpectedAnswer,
-    #[error("{} holds other data", .0.as_str())]
-    PathTaken(BlobPath),
 }
 
-impl BatchError {
+impl LoadError {
     /// Only a message that nobody can ever read is given up at once.
     fn result(&self) -> MessageResult {
         match self {
             Self::NotAnEnvelope(_) => MessageResult::PermanentFailure,
-            _ => MessageResult::RetryableFailure,
+            Self::Interface(_) => MessageResult::RetryableFailure,
         }
+    }
+}
+
+impl From<serde_json::Error> for LoadError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::NotAnEnvelope(error.to_string())
+    }
+}
+
+impl From<RawObjectError> for LoadError {
+    fn from(error: RawObjectError) -> Self {
+        Self::NotAnEnvelope(error.to_string())
     }
 }
 
@@ -87,7 +88,7 @@ impl Handler for Batcher {
                     Ok(receipt) => MessageResult::Written { receipt },
                     Err(error) => {
                         tracing::warn!(%error, source_id = source_id.as_str(), "a raw object was not stored");
-                        error.result()
+                        MessageResult::RetryableFailure
                     }
                 };
                 for index in indexes {
@@ -104,81 +105,58 @@ impl Batcher {
         &self,
         message_index: usize,
         message: &Message,
-    ) -> Result<(SourceId, LoadedRecord), BatchError> {
-        let not_an_envelope = |error: &dyn ToString| BatchError::NotAnEnvelope(error.to_string());
-        let envelope: Envelope =
-            serde_json::from_str(&message.body).map_err(|error| not_an_envelope(&error))?;
+    ) -> Result<(SourceId, LoadedRecord), LoadError> {
+        let envelope: Envelope = serde_json::from_str(&message.body)?;
         let source_id = envelope.source_id.clone();
         let received_at = envelope.received_at.clone();
         let trace_id = envelope.trace_id.clone();
-        let record = match &envelope.body {
-            EnvelopeBody::Stored { path } => {
-                let body = self.blobs.get(path).await?;
+        let inbox_path = match &envelope.body {
+            EnvelopeBody::Stored { path } => Some(path.clone()),
+            EnvelopeBody::Inline { .. } => None,
+        };
+        let record = match &inbox_path {
+            Some(path) => {
+                let body = inbox::load(&*self.writer.blobs, path).await?;
                 RawRecord::with_body(envelope, body)?
             }
-            EnvelopeBody::Inline { .. } => {
-                RawRecord::from_envelope(envelope).map_err(|error| not_an_envelope(&error))?
-            }
+            None => RawRecord::from_envelope(envelope)?,
         };
         let loaded = LoadedRecord {
             message_index,
             received_at,
             trace_id,
+            inbox_path,
             record,
         };
         Ok((source_id, loaded))
     }
 
-    /// Writes one raw object and announces it. Returns the digest of the stored bytes.
+    /// Returns the receipt of the write.
     async fn store(
         &self,
         source_id: &SourceId,
-        group: Vec<LoadedRecord>,
-    ) -> Result<Vec<u8>, BatchError> {
-        let newest = group.iter().map(|loaded| &loaded.received_at).max();
-        let newest = newest.expect("a group is never empty").clone();
-        let trace_id = group[0].trace_id.clone();
-        let record_count = group.len() as u64;
-        let records = group.into_iter().map(|loaded| loaded.record).collect();
-        let framed = match self.framing.ask(&FramingQuestion::Encode(records)).await? {
-            FramingAnswer::Encoded(framed) => framed,
-            _ => return Err(BatchError::UnexpectedAnswer),
-        };
-
-        // The ID comes from the content, so a repeated batch finds its own object.
-        let raw_object_id = Id::try_from(sha256(&framed).to_string()).expect("hex digits");
-        let path = raw_object::path(source_id, &newest, &raw_object_id);
-        let stored = self.write_once(&path, &framed).await?;
-        let reference = RawObjectRef {
-            schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
-            trace_id,
-            raw_object_id,
-            path,
+        loaded: Vec<LoadedRecord>,
+    ) -> Result<Vec<u8>, WriteError> {
+        let received = || loaded.iter().map(|loaded| loaded.received_at.clone());
+        let oldest_received_at = received().min().expect("a group is never empty");
+        let newest_received_at = received().max().expect("a group is never empty");
+        let trace_id = loaded[0].trace_id.clone();
+        let (inbox_paths, records): (Vec<_>, Vec<_>) = loaded
+            .into_iter()
+            .map(|loaded| (loaded.inbox_path, loaded.record))
+            .unzip();
+        let group = RecordGroup {
             source_id: source_id.clone(),
-            record_count,
-            sha256: stored.sha256.clone(),
+            trace_id,
+            oldest_received_at,
+            newest_received_at,
+            records,
         };
-        let announcement = serde_json::to_string(&reference).expect("a reference is valid JSON");
-        self.announcements.send(&announcement).await?;
-        Ok(stored.sha256.as_bytes().to_vec())
-    }
-
-    /// Returns the object that is at `path` afterwards. An earlier try can have compressed the same
-    /// data to other bytes, for example before an upgrade of the compression library.
-    async fn write_once(&self, path: &BlobPath, framed: &[u8]) -> Result<StoredObject, BatchError> {
-        let new = compress(framed)?;
-        match self.blobs.put_new(path, &new.bytes).await {
-            Ok(()) => Ok(new),
-            Err(error) if error.kind == ErrorKind::Conflict => {
-                let bytes = self.blobs.get(path).await?;
-                let sha256 = sha256(&bytes);
-                if decompress(&bytes, &sha256)? != framed {
-                    return Err(BatchError::PathTaken(path.clone()));
-                }
-                Ok(StoredObject { bytes, sha256 })
-            }
-            Err(error) => Err(error.into()),
+        let digest = self.writer.write(group).await?;
+        for path in inbox_paths.iter().flatten() {
+            inbox::mark_finished(&*self.writer.kv, path).await?;
         }
+        Ok(digest.as_bytes().to_vec())
     }
 
     async fn dispose(&self, messages: &[Message], results: Vec<MessageResult>) -> Disposition {
@@ -249,6 +227,7 @@ mod tests {
                 message_index,
                 received_at: Timestamp::try_from("2026-01-15T00:00:00.000Z").unwrap(),
                 trace_id: TraceId::try_from("0".repeat(32)).unwrap(),
+                inbox_path: None,
                 record: RawRecord {
                     header: vec![],
                     body: vec![0; *size],
@@ -275,6 +254,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_overhead_matches_the_real_framing() {
+        use siem_contracts::decisions::{FramingAnswer, FramingQuestion};
         use siem_contracts::testing::UnverifiedFraming;
         let framed = |sizes: &'static [usize]| async {
             let records = records(sizes).into_iter().map(|loaded| loaded.record);

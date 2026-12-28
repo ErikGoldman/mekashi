@@ -5,10 +5,12 @@ use base64::engine::general_purpose::STANDARD;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, MAX_MESSAGE_BYTES, Queue};
 use siem_contracts::{
-    BlobPath, Envelope, EnvelopeBody, ErrorKind, Id, InterfaceError, NonEmptyText, SchemaVersion,
-    Source, SourceId, TraceId, kv_keys,
+    Envelope, EnvelopeBody, ErrorKind, Id, InterfaceError, NonEmptyText, SchemaVersion, Source,
+    SourceId, TraceId, kv_keys,
 };
 use uuid::Uuid;
+
+use crate::inbox;
 
 /// Largest request body. Several of them still fit in one raw object.
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -37,8 +39,12 @@ pub enum Rejection {
     Disabled,
     #[error("the body is empty")]
     EmptyBody,
-    #[error("the body is larger than {MAX_BODY_BYTES} bytes")]
+    #[error("the body is larger than {MAX_BODY_BYTES} bytes, counted after decompression")]
     BodyTooLarge,
+    #[error("only gzip is supported as a content encoding")]
+    UnsupportedEncoding,
+    #[error("the body is not valid gzip")]
+    DamagedEncoding,
     /// The data may or may not be stored. The sender keeps it and tries again.
     #[error("the request could not be stored")]
     NotStored(#[from] InterfaceError),
@@ -91,7 +97,8 @@ impl Endpoint {
         };
         let mut message = to_json(&envelope);
         if message.len() >= MAX_MESSAGE_BYTES {
-            let path = self.store_in_inbox(&envelope, &submission.body).await?;
+            let path = inbox::path(&envelope.received_at, &envelope.record_id);
+            inbox::store(&*self.blobs, &path, &submission.body).await?;
             envelope.body = EnvelopeBody::Stored { path };
             message = to_json(&envelope);
         }
@@ -108,21 +115,6 @@ impl Endpoint {
             let message = format!("the record of source {} is damaged: {error}", **source_id);
             Rejection::NotStored(InterfaceError::new(ErrorKind::Permanent, message))
         })
-    }
-
-    async fn store_in_inbox(
-        &self,
-        envelope: &Envelope,
-        body: &[u8],
-    ) -> Result<BlobPath, InterfaceError> {
-        let date = &envelope.received_at[..10];
-        let path = BlobPath::try_from(format!("inbox/{date}/{}", *envelope.record_id))
-            .expect("a date and an ID have only characters that a blob path allows");
-        match self.blobs.put_new(&path, body).await {
-            // Only an earlier try with this very body can have the same record ID.
-            Err(error) if error.kind == ErrorKind::Conflict => Ok(path),
-            written => written.map(|()| path),
-        }
     }
 }
 

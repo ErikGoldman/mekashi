@@ -11,14 +11,16 @@ workspace = true
 async-trait = "0.1"
 axum = "0.8.9"
 base64 = "0.23.1"
+flate2 = "1.2.0"
+serde = "1.0.230"
 serde_json = "1"
 siem-contracts = { path = "../../../contracts/crates/siem-contracts" }
 thiserror = "2"
 tracing = "0.1.45"
 uuid = { version = "1.30.0", features = ["v4"] }
+zstd = "0.14.6"
 
 [dev-dependencies]
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 tower = { version = "0.5.3", features = ["util"] }
-zstd = "0.14.6"

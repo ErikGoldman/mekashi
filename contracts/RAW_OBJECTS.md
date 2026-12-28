@@ -6,7 +6,7 @@ Ingest writes it under `raw/`, and Parsers read it, today or in a replay years l
 ## From records to a stored file
 
 1. Ingest turns each `Envelope` into a record: a header and the body bytes. A body under `inbox/` is
-   read first, so a raw object never depends on another file.
+   read and decompressed first, so a raw object never depends on another file.
 2. The `record_framing` program (V3) joins the records into one framed object.
 3. Rust compresses it as one Zstandard frame.
 4. Ingest writes it to `raw/{source_id}/{YYYY-MM-DD}/{raw_object_id}.zst`, with the UTC day

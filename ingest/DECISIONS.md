@@ -7,8 +7,9 @@
   parser's work.
 - **An unknown source and a wrong credential get the same answer**, so a stranger cannot find out
   which sources exist. The credential is checked before the body is read.
-- **A body is at most 16 MiB** and must not be compressed. A compressed body gets `415`, because
-  storing it as it is would hide its text from parsers.
+- **A body is at most 16 MiB**, counted after decompression, because a small body can expand to
+  gigabytes. Only gzip is supported. Ingest undoes
+  it and compresses again with Zstandard, so every stored body has one format.
 - **`Idempotency-Key` is optional.** The same key with the same body gives the same record ID, so a
   repeated request does not become a second event. The ID also covers the body: a key reused for
   other data must not hide that data as a duplicate.
@@ -18,5 +19,24 @@
   record ID, so Storage can hide the copy.
 - **An acknowledged record gets 20 tries** before it becomes a dead letter. Only a message that is no
   envelope becomes one at once.
-- **There is no ingest cap and no `429`.** The spec's text for F still has them, but budgets now only
-  alert.
+- **A sent record is counted once per raw object.** If a retry puts it in two, it is counted twice, so
+  a trend can be slightly high after an outage. Refused requests are not counted.
+- **There is no ingest cap and no `429`**, because budgets only alert.
+
+## Deleting raw objects
+
+- **Ingest creates the status of a raw object before it announces the object**, with every record
+  waiting. Without a status nothing is deleted.
+- **Anything unknown keeps the data**: no time to live, a damaged setting or status, or a program that
+  fails. A damaged setting of one source never falls back to the global one.
+- **The sweeper writes `deletion_started` before it deletes.** The write fails if a parser changed the
+  status in the meantime, and it tells parsers to leave the object alone. The status goes last, so an
+  interrupted deletion is finished by the next run.
+- **A deletion that has started is finished**, even if someone makes the time to live longer.
+
+## Deleting bodies from `inbox/`
+
+- **Bodies are compressed with Zstandard**, because they stay for weeks.
+- **A body is deleted 35 days after it arrived, and only if it is in a raw object.** No queue keeps a
+  message that long, so nothing can ask for the body again.
+- **A body that is in no raw object stays forever.** Its message failed, and a person must look at it.

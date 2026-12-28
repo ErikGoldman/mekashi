@@ -592,7 +592,8 @@ fn damaged_messages_are_refused() {
 
 #[tokio::test]
 async fn the_stand_ins_give_the_known_answers() {
-    use siem_contracts::testing::{UnverifiedDisposition, UnverifiedFraming};
+    use siem_contracts::testing::{UnverifiedDisposition, UnverifiedFraming, UnverifiedRetention};
+    check_stand_in(&UnverifiedRetention, raw_retention()).await;
     check_stand_in(&UnverifiedFraming, record_framing()).await;
     check_stand_in(&UnverifiedDisposition, batch_disposition()).await;
 }

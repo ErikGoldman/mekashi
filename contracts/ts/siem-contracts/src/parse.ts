@@ -27,6 +27,7 @@ export interface ContractRecords {
   SettingChange: contracts.SettingChange;
   Signal: contracts.Signal;
   SignalEntity: contracts.SignalEntity;
+  RawObjectStatus: contracts.RawObjectStatus;
   Source: contracts.Source;
   StageStat: contracts.StageStat;
   StagedFile: contracts.StagedFile;

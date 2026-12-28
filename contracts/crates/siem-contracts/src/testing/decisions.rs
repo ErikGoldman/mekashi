@@ -6,7 +6,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
     BatchDisposition, BatchFacts, BatchPlan, Decision, DecisionProgram, Destination, FramingAnswer,
-    FramingQuestion, MessageResult, ProgramFailure, RecordFraming,
+    FramingQuestion, MessageResult, ProgramFailure, RawRetention, RecordFraming, RecordState,
+    RetentionDecision, RetentionFacts,
 };
 use crate::raw_object::{MAGIC, RawRecord};
 
@@ -90,6 +91,28 @@ impl DecisionProgram<BatchDisposition> for UnverifiedDisposition {
         });
         Ok(BatchPlan {
             destinations: destinations.collect(),
+        })
+    }
+}
+
+/// Really decides what to delete, so the retention sweeper can be tested before V2 exists.
+pub struct UnverifiedRetention;
+
+#[async_trait]
+impl DecisionProgram<RawRetention> for UnverifiedRetention {
+    async fn ask(&self, facts: &RetentionFacts) -> Result<RetentionDecision, ProgramFailure> {
+        const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+        let age = facts.now.checked_sub(facts.written_at);
+        let expired = matches!(
+            (age, facts.ttl_days),
+            (Some(age), Some(days)) if age >= u64::from(days) * DAY_MS
+        );
+        let complete = facts.records.len() as u64 == facts.record_count
+            && !facts.records.contains(&RecordState::Pending);
+        Ok(if expired && complete {
+            RetentionDecision::Delete
+        } else {
+            RetentionDecision::Keep
         })
     }
 }

@@ -75,11 +75,21 @@ passes. V1 to V7 come first, because gates 2 to 4 depend on them.
 | `CostLogEntry` | `cost_log` is written by E, stored by H and read by L |
 | `SettingChange` and the setting records | L writes them, and F, G, J and E read them |
 | `Source` | F checks the credential of every request, and L creates it. It holds digests, so no stage can read a credential back |
+| `RawObjectStatus` | V2 needs the state of every record before it allows a delete, and no record held it. It lives in the KV store, because Parsers update it |
 | `EnvelopeHeader` | A raw object stores the body as original bytes, beside the rest of the envelope |
 | `Alert` and `AlertChannel` | The spec raises alerts but does not say who receives them |
 
-`StageStat.skipped` was added for invariant I6. `value_index` has no row schema because only Storage
+`StageStat.skipped` was added for invariant I6, and `StageStat.stat_id` so that a retry is not counted
+twice. `value_index` has no row schema because only Storage
 reads and writes it.
+
+## Counts and trends
+
+- **Each stage puts one `StageStat` on the stats queue for each piece of work**, such as one raw object.
+- **Storage collects them and appends them to `stage_stats`**, one row per `stage`, `source_id` and
+  `stat_id`. A repeated message adds no second row.
+- **Rows are kept and never summed up in place**, so the console can chart any period by hour, day or
+  month with a query.
 
 ## Signals and alerts
 

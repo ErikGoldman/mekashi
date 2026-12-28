@@ -13,6 +13,7 @@ fn faults<'a>(pipeline: &'a Pipeline, place: &str) -> &'a Faults {
         "blobs" => &pipeline.blobs.faults,
         "accepted" => &pipeline.accepted.faults,
         "announced" => &pipeline.announced.faults,
+        "counted" => &pipeline.counted.faults,
         other => panic!("{other}"),
     }
 }
@@ -47,6 +48,8 @@ async fn a_failure_at_any_step_loses_nothing() {
         ("blobs", "blob.get", 2),
         ("accepted", "queue.send", 4),
         ("announced", "queue.send", 4),
+        ("counted", "queue.send", 4),
+        ("kv", "kv.put_if_absent", 6),
     ];
     for (place, operation, calls) in steps {
         for timing in [FaultTiming::Before, FaultTiming::After] {
@@ -77,6 +80,8 @@ async fn random_failures_and_duplicates_lose_nothing() {
             ("blobs", "blob.get"),
             ("accepted", "queue.send"),
             ("announced", "queue.send"),
+            ("counted", "queue.send"),
+            ("kv", "kv.put_if_absent"),
         ];
         for _ in 0..random.below(12) {
             let (place, operation) = places[random.below(places.len())];

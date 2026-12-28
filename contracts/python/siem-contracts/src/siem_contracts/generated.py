@@ -93,7 +93,7 @@ Where a grouping setting applies. An entity type without its own value follows t
 
 class InlineBody(ContractModel):
     """
-    The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.
+    The bytes a sender posted. Bodies too large for a queue message are stored under inbox/, as one Zstandard frame, and travel as a path.
     """
 
     kind: Literal['inline']
@@ -102,7 +102,7 @@ class InlineBody(ContractModel):
 
 class StoredBody(ContractModel):
     """
-    The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.
+    The bytes a sender posted. Bodies too large for a queue message are stored under inbox/, as one Zstandard frame, and travel as a path.
     """
 
     kind: Literal['stored']
@@ -111,7 +111,7 @@ class StoredBody(ContractModel):
 
 type EnvelopeBody = Annotated[InlineBody | StoredBody, Field(discriminator='kind')]
 """
-The bytes a sender posted. Bodies too large for a queue message are stored under inbox/ and travel as a path.
+The bytes a sender posted. Bodies too large for a queue message are stored under inbox/, as one Zstandard frame, and travel as a path.
 """
 
 
@@ -798,6 +798,27 @@ class RawObjectRef(ContractModel):
     """
 
 
+class RawObjectStatus(ContractModel):
+    """
+    Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.
+    """
+
+    schema_version: SchemaVersion
+    raw_object: RawObjectRef
+    newest_received_at: Timestamp
+    """
+    The time to live counts from here.
+    """
+    record_states: Annotated[str, Field(pattern='^[wpd]*$')]
+    """
+    One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+    """
+    deletion_started: bool
+    """
+    When true, the object may already be gone. Do not parse or replay it.
+    """
+
+
 class RawTtlSetting(ContractModel):
     """
     How long raw data is kept. The sweeper reads it at each run.
@@ -1072,6 +1093,10 @@ class StageStat(ContractModel):
 
     schema_version: SchemaVersion
     trace_id: TraceId
+    stat_id: Id
+    """
+    Same on every retry of the same work, so no work is counted twice. Unique within a stage and source.
+    """
     stage: Stage
     source_id: SourceId
     window: TimeWindow

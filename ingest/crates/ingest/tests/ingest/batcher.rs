@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
-use ingest::Batcher;
 use siem_contracts::decisions::{BatchDisposition, RecordFraming};
 use siem_contracts::interfaces::{BlobStore, Queue};
-use siem_contracts::testing::{FakeDecisionProgram, FaultTiming, UnverifiedFraming};
+use siem_contracts::testing::{
+    FakeDecisionProgram, FaultTiming, UnverifiedDisposition, UnverifiedFraming,
+};
 use siem_contracts::{ErrorKind, raw_object};
 
 use crate::pipeline::Pipeline;
@@ -111,23 +112,38 @@ async fn a_source_that_fails_does_not_hold_back_another() {
 async fn a_batch_is_retried_when_a_program_of_the_core_is_down() {
     let pipeline = Pipeline::new().await;
     pipeline.send_until_accepted("syslog", "key", b"a").await;
-    let working = &pipeline.batcher;
-    let without_framing = Batcher {
-        blobs: working.blobs.clone(),
-        announcements: working.announcements.clone(),
-        framing: Arc::new(FakeDecisionProgram::<RecordFraming>::default()),
-        disposition: working.disposition.clone(),
-    };
-    let without_disposition = Batcher {
-        blobs: working.blobs.clone(),
-        announcements: working.announcements.clone(),
-        framing: Arc::new(UnverifiedFraming),
-        disposition: Arc::new(FakeDecisionProgram::<BatchDisposition>::default()),
-    };
+    let without_framing = pipeline.batcher_with(
+        Arc::new(FakeDecisionProgram::<RecordFraming>::default()),
+        Arc::new(UnverifiedDisposition),
+    );
+    let without_disposition = pipeline.batcher_with(
+        Arc::new(UnverifiedFraming),
+        Arc::new(FakeDecisionProgram::<BatchDisposition>::default()),
+    );
     for broken in [without_framing, without_disposition] {
         pipeline.accepted.deliver(&broken, 10).await.unwrap();
         assert_eq!(pipeline.accepted.waiting(), 1);
     }
     pipeline.run_batcher(10).await;
     assert!(!pipeline.announced_records().await.is_empty());
+}
+
+#[tokio::test]
+async fn each_raw_object_is_counted_once_however_often_it_is_retried() {
+    let pipeline = Pipeline::new().await;
+    pipeline.accepted.duplicate_next();
+    pipeline
+        .send_until_accepted("syslog", "key", b"12345")
+        .await;
+    pipeline.run_batcher(1).await;
+
+    let mut stats = pipeline.stats().await;
+    assert_eq!(stats.len(), 2);
+    stats.dedup();
+    let [stat] = &stats[..] else {
+        panic!("the retry has another identity: {stats:?}");
+    };
+    assert_eq!((stat.records_in, stat.records_out, stat.bytes), (1, 1, 5));
+    assert_eq!(stat.window.start.as_str(), "2026-01-15T00:00:00.000Z");
+    assert_eq!(stat.window.end.as_str(), "2026-01-15T00:00:00.001Z");
 }
