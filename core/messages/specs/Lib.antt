@@ -1,3 +1,5 @@
+pub mod Lemmas
+
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -19,3 +21,33 @@ from RattleOwnership.References use RefValue
 abbrev pub Splits : (count : ℕ) → List ℕ → Option (ℕ × RefValue (List ℕ)) → Type 0
 Splits count bytes =
     Gets (count ≤ length bytes) λ it. (bytes ≡ little_endian count it.0 ++ it.1.now) × (it.0 < 256 ^ count)
+
+abbrev pub text_bytes : List ℕ → List ℕ
+text_bytes text = little_endian 4 (length text) ++ text
+
+abbrev pub SplitsText : List ℕ → Option (RefValue (List ℕ) × RefValue (List ℕ)) → Type 0
+SplitsText bytes (Some it) = (length it.0.now < 2 ^ 32) × (bytes ≡ text_bytes it.0.now ++ it.1.now)
+SplitsText bytes None = (text rest : List ℕ) → length text < 2 ^ 32 → bytes ≢ text_bytes text ++ rest
+
+-- ---- Lists
+
+-- The bytes of all items, one after the other.
+abbrev pub all_bytes : {A : Type 0} → (A → List ℕ) → List A → List ℕ
+all_bytes _ [] = []
+all_bytes item_bytes (item ∷ rest) = item_bytes item ++ all_bytes item_bytes rest
+
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All _ [] = ⊤
+All Holds (item ∷ rest) = Holds item × All Holds rest
+
+-- What a function promises that reads one item, or `count` of them. It fails only if nothing that fits is there.
+abbrev pub ReadsOne : {A : Type 0} → (A → List ℕ) → (A → Type 0) → List ℕ → Option (A × RefValue (List ℕ)) → Type 0
+ReadsOne item_bytes Fits bytes (Some it) = Fits it.0 × (bytes ≡ item_bytes it.0 ++ it.1.now)
+ReadsOne {A = A} item_bytes Fits bytes None = (item : A) (rest : List ℕ) → Fits item → bytes ≢ item_bytes item ++ rest
+
+abbrev pub ReadsList :
+    {A : Type 0} → (A → List ℕ) → (A → Type 0) → (count : ℕ) → List ℕ → Option (List A × RefValue (List ℕ)) → Type 0
+ReadsList item_bytes Fits count bytes (Some it) =
+    (length it.0 ≡ count) × All Fits it.0 × (bytes ≡ all_bytes item_bytes it.0 ++ it.1.now)
+ReadsList {A = A} item_bytes Fits count bytes None =
+    (items : List A) (rest : List ℕ) → length items ≡ count → All Fits items → bytes ≢ all_bytes item_bytes items ++ rest

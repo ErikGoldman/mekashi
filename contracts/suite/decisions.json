@@ -418,49 +418,65 @@
   {
     "program": "batch_disposition",
     "name": "an empty batch",
-    "question": "BatchFacts { max_attempts: 5, messages: [] }",
+    "question": "BatchFacts { max_attempts: 5, saved: [], messages: [] }",
     "answer": "BatchPlan { destinations: [] }",
-    "request": "010007000000000000000500000000000000",
+    "request": "01000700000000000000050000000000000000000000",
     "reply": "07000000000000000000000000"
   },
   {
     "program": "batch_disposition",
     "name": "one of each",
-    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 1, result: Written { receipt: [118, 49] } }, MessageFacts { attempt: 1, result: RetryableFailure }, MessageFacts { attempt: 1, result: PermanentFailure }, MessageFacts { attempt: 1, result: NotReached }] }",
+    "question": "BatchFacts { max_attempts: 5, saved: [SavedItem { item: [97], receipt: [118, 49] }], messages: [MessageFacts { attempt: 1, item: [97], progress: Tried }, MessageFacts { attempt: 1, item: [98], progress: Tried }, MessageFacts { attempt: 1, item: [], progress: Unusable }, MessageFacts { attempt: 1, item: [], progress: NotTried }] }",
     "answer": "BatchPlan { destinations: [Succeeded, Retry, DeadLetter, Retry] }",
-    "request": "0100070000000000000005000000040000000100000000020000007631010000000101000000020100000003",
+    "request": "0100070000000000000005000000010000000100000061020000007631040000000100000001000000610101000000010000006201010000000000000002010000000000000000",
     "reply": "0700000000000000000400000000010201"
   },
   {
     "program": "batch_disposition",
-    "name": "success without a receipt",
-    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 1, result: Written { receipt: [] } }] }",
+    "name": "a receipt for another record saves nothing",
+    "question": "BatchFacts { max_attempts: 5, saved: [SavedItem { item: [98], receipt: [118, 49] }, SavedItem { item: [97, 98], receipt: [118, 49] }, SavedItem { item: [], receipt: [118, 49] }], messages: [MessageFacts { attempt: 1, item: [97], progress: Tried }, MessageFacts { attempt: 5, item: [97], progress: Tried }, MessageFacts { attempt: 1, item: [], progress: Tried }] }",
+    "answer": "BatchPlan { destinations: [Retry, DeadLetter, Retry] }",
+    "request": "010007000000000000000500000003000000010000006202000000763102000000616202000000763100000000020000007631030000000100000001000000610105000000010000006101010000000000000001",
+    "reply": "07000000000000000003000000010201"
+  },
+  {
+    "program": "batch_disposition",
+    "name": "a write without a receipt",
+    "question": "BatchFacts { max_attempts: 5, saved: [SavedItem { item: [97], receipt: [] }], messages: [MessageFacts { attempt: 1, item: [97], progress: Tried }] }",
     "answer": "BatchPlan { destinations: [Retry] }",
-    "request": "010007000000000000000500000001000000010000000000000000",
+    "request": "0100070000000000000005000000010000000100000061000000000100000001000000010000006101",
     "reply": "0700000000000000000100000001"
   },
   {
     "program": "batch_disposition",
+    "name": "one write covers a record that was delivered twice",
+    "question": "BatchFacts { max_attempts: 5, saved: [SavedItem { item: [97], receipt: [] }, SavedItem { item: [97], receipt: [118, 49] }], messages: [MessageFacts { attempt: 1, item: [97], progress: Tried }, MessageFacts { attempt: 2, item: [97], progress: Tried }] }",
+    "answer": "BatchPlan { destinations: [Succeeded, Succeeded] }",
+    "request": "0100070000000000000005000000020000000100000061000000000100000061020000007631020000000100000001000000610102000000010000006101",
+    "reply": "070000000000000000020000000000"
+  },
+  {
+    "program": "batch_disposition",
     "name": "the last attempt",
-    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 4, result: RetryableFailure }, MessageFacts { attempt: 5, result: RetryableFailure }, MessageFacts { attempt: 6, result: RetryableFailure }, MessageFacts { attempt: 5, result: Written { receipt: [] } }] }",
-    "answer": "BatchPlan { destinations: [Retry, DeadLetter, DeadLetter, DeadLetter] }",
-    "request": "010007000000000000000500000004000000040000000105000000010600000001050000000000000000",
-    "reply": "0700000000000000000400000001020202"
+    "question": "BatchFacts { max_attempts: 5, saved: [], messages: [MessageFacts { attempt: 4, item: [97], progress: Tried }, MessageFacts { attempt: 5, item: [98], progress: Tried }, MessageFacts { attempt: 6, item: [], progress: Tried }] }",
+    "answer": "BatchPlan { destinations: [Retry, DeadLetter, DeadLetter] }",
+    "request": "010007000000000000000500000000000000030000000400000001000000610105000000010000006201060000000000000001",
+    "reply": "07000000000000000003000000010202"
   },
   {
     "program": "batch_disposition",
     "name": "a message that was never tried is not given up",
-    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 9, result: NotReached }] }",
+    "question": "BatchFacts { max_attempts: 5, saved: [], messages: [MessageFacts { attempt: 9, item: [], progress: NotTried }] }",
     "answer": "BatchPlan { destinations: [Retry] }",
-    "request": "0100070000000000000005000000010000000900000003",
+    "request": "01000700000000000000050000000000000001000000090000000000000000",
     "reply": "0700000000000000000100000001"
   },
   {
     "program": "batch_disposition",
     "name": "a late success still succeeds",
-    "question": "BatchFacts { max_attempts: 5, messages: [MessageFacts { attempt: 9, result: Written { receipt: [118, 49] } }] }",
+    "question": "BatchFacts { max_attempts: 5, saved: [SavedItem { item: [97], receipt: [118, 49] }], messages: [MessageFacts { attempt: 9, item: [97], progress: Tried }] }",
     "answer": "BatchPlan { destinations: [Succeeded] }",
-    "request": "0100070000000000000005000000010000000900000000020000007631",
+    "request": "01000700000000000000050000000100000001000000610200000076310100000009000000010000006101",
     "reply": "0700000000000000000100000000"
   }
 ]

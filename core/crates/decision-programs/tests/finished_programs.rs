@@ -1,20 +1,25 @@
 //! Tests of the programs that Bazel built, from outside. A proof cannot find a compiler that
 //! translates wrongly, and these can. `make check-core` runs them.
 
+use std::fmt::Debug;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use decision_programs::ProgramClient;
 use serde::Deserialize;
 use siem_contracts::decisions::{
-    Decision, DecisionProgram, LENGTH_PREFIX_BYTES, RawRetention, RecordState, RetentionDecision,
-    RetentionFacts,
+    BatchDisposition, BatchFacts, Decision, DecisionProgram, Destination, LENGTH_PREFIX_BYTES,
+    MessageFacts, Progress, RawRetention, RecordState, RetentionDecision, RetentionFacts,
+    SavedItem,
 };
-use siem_contracts::testing::UnverifiedRetention;
+use siem_contracts::identity::sha256;
+use siem_contracts::testing::{UnverifiedDisposition, UnverifiedRetention};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 const DAY_MS: u64 = 86_400_000;
+/// Of every known answer.
+const REQUEST_ID: u64 = 7;
 
 #[derive(Deserialize)]
 struct KnownAnswer {
@@ -79,66 +84,191 @@ fn from_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-#[tokio::test]
-async fn raw_retention_gives_the_known_answers() {
-    let mut program = Raw::start(RawRetention::PROGRAM);
-    for known in known_answers(RawRetention::PROGRAM) {
+async fn gives_the_known_answers<D: Decision>() {
+    let mut program = Raw::start(D::PROGRAM);
+    for known in known_answers(D::PROGRAM) {
         let reply = program.ask(&from_hex(&known.request)).await;
         assert_eq!(reply, from_hex(&known.reply), "{}", known.name);
     }
 }
 
-#[tokio::test]
-async fn raw_retention_refuses_damaged_requests_and_goes_on() {
-    let mut program = Raw::start(RawRetention::PROGRAM);
-    let known = known_answers(RawRetention::PROGRAM).remove(0);
-    let request = from_hex(&known.request);
-    let refused = |request_id: u64| [&request_id.to_le_bytes()[..], &[1]].concat();
-    for length in 0..request.len() {
-        let request_id = if length < 10 { 0 } else { 7 };
-        let reply = program.ask(&request[..length]).await;
-        assert_eq!(reply, refused(request_id), "{length} bytes");
-    }
-    let too_long = [&request[..], &[0]].concat();
-    assert_eq!(program.ask(&too_long).await, refused(7));
-    let other_version = [&[2], &request[1..]].concat();
-    assert_eq!(program.ask(&other_version).await, refused(7));
-    let unknown_state = [&request[..request.len() - 1], &[3]].concat();
-    assert_eq!(program.ask(&unknown_state).await, refused(7));
+/// Every request is refused if it is cut short, too long or of another version.
+async fn refuses_damaged_requests_and_goes_on<D: Decision>() {
+    let mut program = Raw::start(D::PROGRAM);
+    for known in known_answers(D::PROGRAM) {
+        let request = from_hex(&known.request);
+        for length in 0..request.len() {
+            let request_id = if length < 10 { 0 } else { REQUEST_ID };
+            let reply = program.ask(&request[..length]).await;
+            assert_eq!(reply, refused(request_id), "{}, {length} bytes", known.name);
+        }
+        let too_long = [&request[..], &[0]].concat();
+        assert_eq!(program.ask(&too_long).await, refused(REQUEST_ID));
+        let other_version = [&[2], &request[1..]].concat();
+        assert_eq!(program.ask(&other_version).await, refused(REQUEST_ID));
 
-    assert_eq!(program.ask(&request).await, from_hex(&known.reply));
+        assert_eq!(program.ask(&request).await, from_hex(&known.reply));
+    }
 }
 
-/// Also shows that the stand-in, which other tests use, follows the proved rule.
-#[tokio::test(flavor = "multi_thread")]
-async fn raw_retention_agrees_with_the_stand_in_on_a_million_cases() {
+/// The last byte of `name`'s request is an enum, and `variants` is one more than it has.
+async fn refuses_an_unknown_variant<D: Decision>(name: &str, variants: u8) {
+    let known = known_answers(D::PROGRAM);
+    let known = known.iter().find(|known| known.name == name).unwrap();
+    let mut request = from_hex(&known.request);
+    *request.last_mut().unwrap() = variants;
+    let mut program = Raw::start(D::PROGRAM);
+    assert_eq!(program.ask(&request).await, refused(REQUEST_ID));
+}
+
+fn refused(request_id: u64) -> Vec<u8> {
+    [&request_id.to_le_bytes()[..], &[1]].concat()
+}
+
+/// Also shows that the stand-in, which other tests use, follows the proved rule. Returns the
+/// answers, so that the caller can check that the cases were a fair mix.
+async fn agrees_with_the_stand_in<D>(
+    stand_in: impl DecisionProgram<D> + Copy + 'static,
+    random_facts: fn(&mut fastrand::Rng) -> D::Question,
+    cases: u64,
+) -> Vec<D::Answer>
+where
+    D: Decision,
+    D::Question: Debug + Send + Sync,
+    D::Answer: Debug + PartialEq + Send,
+{
     const PROGRAMS: u64 = 8;
     let mut checks = tokio::task::JoinSet::new();
     for seed in 0..PROGRAMS {
-        checks.spawn(count_deletions(seed, 1_000_000 / PROGRAMS));
+        checks.spawn(async move {
+            let program = ProgramClient::<D>::new(finished(D::PROGRAM), Duration::from_secs(10));
+            let mut random = fastrand::Rng::with_seed(seed);
+            let mut answers = Vec::new();
+            for _ in 0..cases / PROGRAMS {
+                let facts = random_facts(&mut random);
+                let answer = program.ask(&facts).await.unwrap();
+                let expected = stand_in.ask(&facts).await.unwrap();
+                assert_eq!(answer, expected, "{facts:?}");
+                answers.push(answer);
+            }
+            answers
+        });
     }
-    let deletions: u64 = checks.join_all().await.into_iter().sum();
+    checks.join_all().await.into_iter().flatten().collect()
+}
+
+#[tokio::test]
+async fn raw_retention_gives_the_known_answers() {
+    gives_the_known_answers::<RawRetention>().await;
+}
+
+#[tokio::test]
+async fn batch_disposition_gives_the_known_answers() {
+    gives_the_known_answers::<BatchDisposition>().await;
+}
+
+#[tokio::test]
+async fn raw_retention_refuses_damaged_requests_and_goes_on() {
+    refuses_damaged_requests_and_goes_on::<RawRetention>().await;
+    refuses_an_unknown_variant::<RawRetention>("expired and complete", 3).await;
+}
+
+#[tokio::test]
+async fn batch_disposition_refuses_damaged_requests_and_goes_on() {
+    refuses_damaged_requests_and_goes_on::<BatchDisposition>().await;
+    refuses_an_unknown_variant::<BatchDisposition>("a late success still succeeds", 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn raw_retention_agrees_with_the_stand_in_on_a_million_cases() {
+    let answers =
+        agrees_with_the_stand_in(UnverifiedRetention, random_retention_facts, 1_000_000).await;
+    let deletions = answers
+        .iter()
+        .filter(|answer| **answer == RetentionDecision::Delete)
+        .count();
     let is_a_fair_mix = (100_000..900_000).contains(&deletions);
     assert!(is_a_fair_mix, "{deletions} deletions");
 }
 
-async fn count_deletions(seed: u64, cases: u64) -> u64 {
-    let path = finished(RawRetention::PROGRAM);
-    let program = ProgramClient::<RawRetention>::new(path, Duration::from_secs(10));
-    let mut random = fastrand::Rng::with_seed(seed);
-    let mut deletions = 0;
-    for _ in 0..cases {
-        let facts = random_facts(&mut random);
-        let answer = program.ask(&facts).await.unwrap();
-        let expected = UnverifiedRetention.ask(&facts).await.unwrap();
-        assert_eq!(answer, expected, "{facts:?}");
-        deletions += u64::from(answer == RetentionDecision::Delete);
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_disposition_agrees_with_the_stand_in_on_many_cases() {
+    let plans = agrees_with_the_stand_in(UnverifiedDisposition, random_batch, 400_000).await;
+    let destinations: Vec<Destination> = plans
+        .into_iter()
+        .flat_map(|plan| plan.destinations)
+        .collect();
+    for destination in [
+        Destination::Succeeded,
+        Destination::Retry,
+        Destination::DeadLetter,
+    ] {
+        let count = destinations.iter().filter(|d| **d == destination).count();
+        assert!(count > destinations.len() / 10, "{count} {destination:?}");
     }
-    deletions
+}
+
+/// The program compares every message with every write.
+#[tokio::test]
+async fn batch_disposition_is_fast_enough_for_the_largest_batch() {
+    const MESSAGES: usize = 10_000;
+    let digest = |number: usize| sha256(&number.to_le_bytes()).as_bytes().to_vec();
+    let facts = BatchFacts {
+        max_attempts: 5,
+        saved: (0..MESSAGES)
+            .map(|number| SavedItem {
+                item: digest(number),
+                receipt: digest(0),
+            })
+            .collect(),
+        messages: (0..MESSAGES)
+            .map(|number| MessageFacts {
+                attempt: 1,
+                item: digest(number),
+                progress: Progress::Tried,
+            })
+            .collect(),
+    };
+    let path = finished(BatchDisposition::PROGRAM);
+    let program = ProgramClient::<BatchDisposition>::new(path, Duration::from_secs(10));
+    let started = std::time::Instant::now();
+    let plan = program.ask(&facts).await.unwrap();
+    println!("{MESSAGES} messages took {:?}", started.elapsed());
+    assert_eq!(plan.destinations, vec![Destination::Succeeded; MESSAGES]);
+}
+
+/// Items are short and similar, so that many are equal, or begin alike.
+fn random_batch(random: &mut fastrand::Rng) -> BatchFacts {
+    fn text(random: &mut fastrand::Rng) -> Vec<u8> {
+        random.choice(["", "a", "b", "ab"]).unwrap().into()
+    }
+    let max_attempts = random.u32(0..=6);
+    let saved = (0..random.usize(0..=4))
+        .map(|_| SavedItem {
+            item: text(random),
+            receipt: text(random),
+        })
+        .collect();
+    let messages = (0..random.usize(0..=8))
+        .map(|_| MessageFacts {
+            attempt: random.u32(0..=8),
+            item: text(random),
+            progress: match random.u8(0..3) {
+                0 => Progress::NotTried,
+                1 => Progress::Tried,
+                _ => Progress::Unusable,
+            },
+        })
+        .collect();
+    BatchFacts {
+        max_attempts,
+        saved,
+        messages,
+    }
 }
 
 /// Mostly close to the moment when the object expires, and mostly complete.
-fn random_facts(random: &mut fastrand::Rng) -> RetentionFacts {
+fn random_retention_facts(random: &mut fastrand::Rng) -> RetentionFacts {
     let written_at = random.u64(0..=2_000_000_000_000);
     let days = random.u32(0..=60);
     let expiry = written_at + u64::from(days) * DAY_MS;

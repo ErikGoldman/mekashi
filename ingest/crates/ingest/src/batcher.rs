@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use siem_contracts::batch::dispose;
-use siem_contracts::decisions::{BatchDisposition, DecisionProgram, MessageResult};
+use siem_contracts::batch::BatchLog;
+use siem_contracts::decisions::{BatchDisposition, DecisionProgram, SavedItem};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
 use siem_contracts::raw_object::{MAX_FRAMED_BYTES, RawObjectError, RawRecord};
 use siem_contracts::{
@@ -28,7 +28,6 @@ pub struct Batcher {
 
 /// A record whose body is in memory.
 struct LoadedRecord {
-    message_index: usize,
     received_at: Timestamp,
     trace_id: TraceId,
     /// Where the body waited, if it was too large for the message.
@@ -42,16 +41,6 @@ enum LoadError {
     NotAnEnvelope(String),
     #[error(transparent)]
     Interface(#[from] InterfaceError),
-}
-
-impl LoadError {
-    /// Only a message that nobody can ever read is given up at once.
-    fn result(&self) -> MessageResult {
-        match self {
-            Self::NotAnEnvelope(_) => MessageResult::PermanentFailure,
-            Self::Interface(_) => MessageResult::RetryableFailure,
-        }
-    }
 }
 
 impl From<serde_json::Error> for LoadError {
@@ -69,42 +58,39 @@ impl From<RawObjectError> for LoadError {
 #[async_trait]
 impl Handler for Batcher {
     async fn handle(&self, messages: &[Message]) -> Disposition {
-        let mut results = vec![MessageResult::NotReached; messages.len()];
+        let mut log = BatchLog::new(messages);
         let mut by_source: BTreeMap<SourceId, Vec<LoadedRecord>> = BTreeMap::new();
         for (index, message) in messages.iter().enumerate() {
-            match self.load(index, message).await {
-                Ok((source_id, record)) => by_source.entry(source_id).or_default().push(record),
+            match self.load(message).await {
+                Ok((source_id, loaded)) => {
+                    log.tried(index, loaded.record.digest().as_bytes());
+                    by_source.entry(source_id).or_default().push(loaded);
+                }
                 Err(error) => {
                     tracing::warn!(%error, message_id = message.message_id, "a record was not loaded");
-                    results[index] = error.result();
+                    match error {
+                        LoadError::NotAnEnvelope(_) => log.unusable(index),
+                        LoadError::Interface(_) => log.not_loaded(index),
+                    }
                 }
             }
         }
         for (source_id, records) in by_source {
             for group in split_by_size(records, MAX_FRAMED_BYTES) {
-                let indexes: Vec<usize> = group.iter().map(|loaded| loaded.message_index).collect();
-                let result = match self.store(&source_id, group).await {
-                    Ok(receipt) => MessageResult::Written { receipt },
+                match self.store(&source_id, group).await {
+                    Ok(saved) => log.saved(saved),
                     Err(error) => {
                         tracing::warn!(%error, source_id = source_id.as_str(), "a raw object was not stored");
-                        MessageResult::RetryableFailure
                     }
-                };
-                for index in indexes {
-                    results[index] = result.clone();
                 }
             }
         }
-        dispose(&*self.disposition, MAX_ATTEMPTS, messages, results).await
+        log.dispose(&*self.disposition, MAX_ATTEMPTS).await
     }
 }
 
 impl Batcher {
-    async fn load(
-        &self,
-        message_index: usize,
-        message: &Message,
-    ) -> Result<(SourceId, LoadedRecord), LoadError> {
+    async fn load(&self, message: &Message) -> Result<(SourceId, LoadedRecord), LoadError> {
         let envelope: Envelope = serde_json::from_str(&message.body)?;
         let source_id = envelope.source_id.clone();
         let received_at = envelope.received_at.clone();
@@ -121,7 +107,6 @@ impl Batcher {
             None => RawRecord::from_envelope(envelope)?,
         };
         let loaded = LoadedRecord {
-            message_index,
             received_at,
             trace_id,
             inbox_path,
@@ -130,12 +115,11 @@ impl Batcher {
         Ok((source_id, loaded))
     }
 
-    /// Returns the receipt of the write.
     async fn store(
         &self,
         source_id: &SourceId,
         loaded: Vec<LoadedRecord>,
-    ) -> Result<Vec<u8>, WriteError> {
+    ) -> Result<Vec<SavedItem>, WriteError> {
         let received = || loaded.iter().map(|loaded| loaded.received_at.clone());
         let oldest_received_at = received().min().expect("a group is never empty");
         let newest_received_at = received().max().expect("a group is never empty");
@@ -151,11 +135,11 @@ impl Batcher {
             newest_received_at,
             records,
         };
-        let digest = self.writer.write(group).await?;
+        let saved = self.writer.write(group).await?;
         for path in inbox_paths.iter().flatten() {
             inbox::mark_finished(&*self.writer.kv, path).await?;
         }
-        Ok(digest.as_bytes().to_vec())
+        Ok(saved)
     }
 }
 
@@ -187,9 +171,7 @@ mod tests {
     fn records(body_sizes: &[usize]) -> Vec<LoadedRecord> {
         body_sizes
             .iter()
-            .enumerate()
-            .map(|(message_index, size)| LoadedRecord {
-                message_index,
+            .map(|size| LoadedRecord {
                 received_at: Timestamp::try_from("2026-01-15T00:00:00.000Z").unwrap(),
                 trace_id: TraceId::try_from("0".repeat(32)).unwrap(),
                 inbox_path: None,

@@ -244,26 +244,39 @@ message! {
     pub struct BatchFacts {
         /// A message is given up after this many attempts.
         pub max_attempts: u32,
+        /// What the durable writes of this batch saved.
+        pub saved: Vec<SavedItem>,
         pub messages: Vec<MessageFacts>,
     }
 }
 
 message! {
-    pub struct MessageFacts {
-        /// Starts at 1.
-        pub attempt: u32,
-        pub result: MessageResult,
+    pub struct SavedItem {
+        /// Computed from what was written, and not copied from the message.
+        pub item: Vec<u8>,
+        /// What the store returned for the write, such as a version. An empty one is no receipt.
+        pub receipt: Vec<u8>,
     }
 }
 
 message! {
-    pub enum MessageResult {
-        /// The receipt is what the store returned for the durable write, such as a version. An
-        /// empty one is no receipt.
-        Written { receipt: Vec<u8> },
-        RetryableFailure,
-        PermanentFailure,
-        NotReached,
+    /// A message succeeded only if its item is in [`BatchFacts::saved`] with a receipt.
+    pub struct MessageFacts {
+        /// Starts at 1.
+        pub attempt: u32,
+        /// Identifies what the message carries, such as a digest. Empty if that is not known.
+        pub item: Vec<u8>,
+        pub progress: Progress,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum Progress {
+        NotTried,
+        Tried,
+        /// Nobody can ever process this message.
+        Unusable,
     }
 }
 

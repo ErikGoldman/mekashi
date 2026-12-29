@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.batch_disposition.crate.given use
+    are_equal-given, destinations-given, facts-read_all_saved-given, facts-read_messages-given, is_saved-given
+use Rattle.batch_disposition.specs as specs
+from Rattle.messages.specs use All, all_bytes
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub are_equal {𝓁} : are_equal-given {𝓁, _}
+are_equal = record {
+  loop-byte = λ now. (length now.byte-iterator ≡ length now.rest.now)
+    × (specs.are_equal now.byte-iterator now.rest.now ≡ specs.are_equal now.left.now now.right.now);
+}
+
+abbrev pub is_saved {𝓁} : is_saved-given {𝓁, _}
+is_saved = record {
+  loop-entry = λ now. specs.is_saved now.item.now now.entry-iterator ≡ specs.is_saved now.item.now now.saved.now;
+}
+
+abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
+destinations = record {
+  loop-message = λ now.
+    now.destinations ++ specs.destinations now.facts.now now.message-iterator
+    ≡ specs.destinations now.facts.now now.facts.now.messages;
+}
+
+abbrev pub facts-read_all_saved {𝓁} : facts-read_all_saved-given {𝓁, _}
+facts-read_all_saved = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.SavedFits now.all
+    × (now.bytes.now ≡ all_bytes specs.saved_bytes now.all ++ now.rest.now);
+}
+
+abbrev pub facts-read_messages {𝓁} : facts-read_messages-given {𝓁, _}
+facts-read_messages = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.MessageFits now.all
+    × (now.bytes.now ≡ all_bytes specs.message_bytes now.all ++ now.rest.now);
+}

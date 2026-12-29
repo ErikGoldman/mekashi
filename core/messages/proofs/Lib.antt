@@ -2,6 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use take-append-drop
+from Rattle.messages.specs.Lemmas.Lists use split_same
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -16,4 +18,4 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 
-pub ruleset default_tactic = (auto, append_assoc)
+pub ruleset default_tactic = (auto, append_assoc, take-append-drop)

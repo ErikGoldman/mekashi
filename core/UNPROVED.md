@@ -3,11 +3,11 @@
 Every property that a program of the core promises is proved, or is on this list. `PROPERTIES.md` has
 the promises, and those of programs that do not exist yet.
 
-## Raw retention (V2)
+## Every program (V2 and V7)
 
 | Property | Why | Tests, and what they miss | What could go wrong | Decision |
 | --- | --- | --- | --- | --- |
-| It reads each message from its input and writes each reply to its output | Not started. The proof covers everything between the two | The known answers, damaged requests and a million random cases run through the finished program. A fault that needs a special timing could stay hidden | The service gets no reply or a damaged one, and keeps the object | Open |
+| It reads each message from its input and writes each reply to its output | Not started. The proof covers everything between the two | The known answers, damaged requests and hundreds of thousands of random cases run through the finished program. A fault that needs a special timing could stay hidden | The service gets no reply or a damaged one. It then keeps the object (V2) or retries the batch (V7) | Open |
 | A refusal names the request that it refuses | Not started | A test for every damaged length | A confusing log line. The service treats every refusal the same | Open |
 
 ## The compiler

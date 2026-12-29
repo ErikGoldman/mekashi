@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use siem_contracts::decisions::{
-    DecisionProgram, FramingAnswer, FramingQuestion, ProgramFailure, RecordFraming,
+    DecisionProgram, FramingAnswer, FramingQuestion, ProgramFailure, RecordFraming, SavedItem,
 };
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Kv, Queue};
@@ -49,11 +49,12 @@ pub(crate) enum WriteError {
 }
 
 impl RawWriter {
-    /// Returns the digest of the stored bytes.
-    pub(crate) async fn write(&self, group: RecordGroup) -> Result<Sha256, WriteError> {
+    /// Returns what was saved: the digest of each record, with the digest of the object as receipt.
+    pub(crate) async fn write(&self, group: RecordGroup) -> Result<Vec<SavedItem>, WriteError> {
         let record_count = group.records.len() as u64;
         let bytes = group.records.iter().map(|record| record.body.len() as u64);
         let bytes = bytes.sum();
+        let digests: Vec<Sha256> = group.records.iter().map(RawRecord::digest).collect();
         let framed = self.frame(group.records).await?;
 
         // The ID comes from the content, so a repeated group finds its own object.
@@ -86,7 +87,11 @@ impl RawWriter {
             .await?;
         self.announcements.send(&to_json(&reference)).await?;
         self.stats.send(&to_json(&stat)).await?;
-        Ok(stored.sha256)
+        let saved = digests.into_iter().map(|digest| SavedItem {
+            item: digest.as_bytes().to_vec(),
+            receipt: stored.sha256.as_bytes().to_vec(),
+        });
+        Ok(saved.collect())
     }
 
     async fn frame(&self, records: Vec<RawRecord>) -> Result<Vec<u8>, WriteError> {

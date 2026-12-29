@@ -1,0 +1,124 @@
+//! V7. Decides what happens to each message of a batch. `specs/Lib.antt` has the rule.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, Message, Saved, read_facts};
+use messages::{read_message, split_u16, split_u64, write_message};
+
+const PROTOCOL_VERSION: u16 = 1;
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let plan = destinations(&facts);
+            let mut reply = Vec::new();
+            reply.extend_from_slice(&request_id.to_le_bytes());
+            reply.push(0);
+            reply.extend_from_slice(&(plan.len() as u32).to_le_bytes());
+            reply.extend_from_slice(&plan);
+            reply
+        }
+        None => {
+            let mut reply = Vec::new();
+            reply.extend_from_slice(&request_id(message).to_le_bytes());
+            reply.push(1);
+            reply
+        }
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (version, message) = split_u16(message)?;
+    if version != PROTOCOL_VERSION {
+        return None;
+    }
+    let (request_id, question) = split_u64(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+/// Tells the service which request was refused, if that much can be read.
+fn request_id(message: &[u8]) -> u64 {
+    let Some((_, message)) = split_u16(message) else {
+        return 0;
+    };
+    let Some((request_id, _)) = split_u64(message) else {
+        return 0;
+    };
+    request_id
+}
+
+fn destinations(facts: &Facts) -> Vec<u8>
+    ensures { result ≡ specs.destinations facts.now facts.now.messages }
+{
+    let mut destinations = Vec::new();
+    for &message in &facts.messages {
+        destinations.push(destination(facts.max_attempts, &facts.saved, message));
+    }
+    destinations
+}
+
+fn destination(max_attempts: u32, saved: &[Saved], message: Message) -> u8
+    ensures { result ≡ specs.destination max_attempts saved.now message }
+{
+    if is_saved(saved, message.item) {
+        0
+    } else if message.progress == 2 || (message.progress == 1 && message.attempt >= max_attempts) {
+        2
+    } else {
+        1
+    }
+}
+
+fn is_saved(saved: &[Saved], item: &[u8]) -> bool
+    ensures { result ≡ specs.is_saved item.now saved.now }
+{
+    for &entry in saved {
+        if is_evidence(entry, item) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_evidence(entry: Saved, item: &[u8]) -> bool
+    ensures { result ≡ specs.is_evidence item.now entry }
+{
+    item.len() > 0 && entry.receipt.len() > 0 && are_equal(entry.item, item)
+}
+
+fn are_equal(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ specs.are_equal left.now right.now }
+{
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut rest = right;
+    for &byte in left {
+        let Some((&other, others)) = rest.split_first() else {
+            return false;
+        };
+        if byte != other {
+            return false;
+        }
+        rest = others;
+    }
+    true
+}

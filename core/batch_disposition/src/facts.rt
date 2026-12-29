@@ -1,0 +1,83 @@
+use messages::{split_text, split_u8, split_u32};
+
+/// The question. `BatchFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts<'a> {
+    pub max_attempts: u32,
+    pub saved: Vec<Saved<'a>>,
+    pub messages: Vec<Message<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Saved<'a> {
+    pub item: &'a [u8],
+    pub receipt: &'a [u8],
+}
+
+#[derive(Clone, Copy)]
+pub struct Message<'a> {
+    pub attempt: u32,
+    pub item: &'a [u8],
+    /// 0 is not tried, 1 is tried, 2 is unusable.
+    pub progress: u8,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (max_attempts, bytes) = split_u32(bytes)?;
+    let (count, bytes) = split_u32(bytes)?;
+    let (saved, bytes) = read_all_saved(count, bytes)?;
+    let (count, bytes) = split_u32(bytes)?;
+    let (messages, bytes) = read_messages(count, bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { max_attempts, saved, messages })
+}
+
+fn read_all_saved(count: u32, bytes: &[u8]) -> Option<(Vec<Saved>, &[u8])>
+    ensures { specs.ReadsList specs.saved_bytes specs.SavedFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (saved, after) = read_saved(rest)?;
+        all.push(saved);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_saved(bytes: &[u8]) -> Option<(Saved, &[u8])>
+    ensures { specs.ReadsOne specs.saved_bytes specs.SavedFits bytes.now result }
+{
+    let (item, bytes) = split_text(bytes)?;
+    let (receipt, bytes) = split_text(bytes)?;
+    Some((Saved { item, receipt }, bytes))
+}
+
+fn read_messages(count: u32, bytes: &[u8]) -> Option<(Vec<Message>, &[u8])>
+    ensures { specs.ReadsList specs.message_bytes specs.MessageFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (message, after) = read_message(rest)?;
+        all.push(message);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_message(bytes: &[u8]) -> Option<(Message, &[u8])>
+    ensures { specs.ReadsOne specs.message_bytes specs.MessageFits bytes.now result }
+{
+    let (attempt, bytes) = split_u32(bytes)?;
+    let (item, bytes) = split_text(bytes)?;
+    let (progress, bytes) = split_u8(bytes)?;
+    if progress > 2 {
+        return None;
+    }
+    Some((Message { attempt, item, progress }, bytes))
+}

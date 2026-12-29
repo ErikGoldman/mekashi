@@ -131,6 +131,7 @@ async fn a_fake_decision_program_fails_when_no_answer_is_planned() {
     let program = FakeDecisionProgram::<BatchDisposition>::default();
     let question = BatchFacts {
         max_attempts: 5,
+        saved: vec![],
         messages: vec![],
     };
     let answer = BatchPlan {

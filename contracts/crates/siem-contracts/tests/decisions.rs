@@ -466,15 +466,24 @@ fn escalation() -> Vec<KnownAnswer> {
 }
 
 fn batch_disposition() -> Vec<KnownAnswer> {
-    let written = |receipt: &[u8]| MessageResult::Written {
-        receipt: receipt.to_vec(),
+    let save = |item: &str, receipt: &str| SavedItem {
+        item: item.into(),
+        receipt: receipt.into(),
     };
-    let case = |name, messages: Vec<(u32, MessageResult)>, destinations: &[Destination]| {
+    let case = |name,
+                saved: &[SavedItem],
+                messages: &[(u32, &str, Progress)],
+                destinations: &[Destination]| {
         let facts = BatchFacts {
             max_attempts: 5,
+            saved: saved.to_vec(),
             messages: messages
-                .into_iter()
-                .map(|(attempt, result)| MessageFacts { attempt, result })
+                .iter()
+                .map(|&(attempt, item, progress)| MessageFacts {
+                    attempt,
+                    item: item.into(),
+                    progress,
+                })
                 .collect(),
         };
         let plan = BatchPlan {
@@ -483,42 +492,54 @@ fn batch_disposition() -> Vec<KnownAnswer> {
         known::<BatchDisposition>(name, facts, plan)
     };
     use Destination::{DeadLetter, Retry, Succeeded};
-    use MessageResult::{NotReached, PermanentFailure, RetryableFailure};
+    use Progress::{NotTried, Tried, Unusable};
     vec![
-        case("an empty batch", vec![], &[]),
+        case("an empty batch", &[], &[], &[]),
         case(
             "one of each",
-            vec![
-                (1, written(b"v1")),
-                (1, RetryableFailure),
-                (1, PermanentFailure),
-                (1, NotReached),
+            &[save("a", "v1")],
+            &[
+                (1, "a", Tried),
+                (1, "b", Tried),
+                (1, "", Unusable),
+                (1, "", NotTried),
             ],
             &[Succeeded, Retry, DeadLetter, Retry],
         ),
         case(
-            "success without a receipt",
-            vec![(1, written(b""))],
+            "a receipt for another record saves nothing",
+            &[save("b", "v1"), save("ab", "v1"), save("", "v1")],
+            &[(1, "a", Tried), (5, "a", Tried), (1, "", Tried)],
+            &[Retry, DeadLetter, Retry],
+        ),
+        case(
+            "a write without a receipt",
+            &[save("a", "")],
+            &[(1, "a", Tried)],
             &[Retry],
         ),
         case(
+            "one write covers a record that was delivered twice",
+            &[save("a", ""), save("a", "v1")],
+            &[(1, "a", Tried), (2, "a", Tried)],
+            &[Succeeded, Succeeded],
+        ),
+        case(
             "the last attempt",
-            vec![
-                (4, RetryableFailure),
-                (5, RetryableFailure),
-                (6, RetryableFailure),
-                (5, written(b"")),
-            ],
-            &[Retry, DeadLetter, DeadLetter, DeadLetter],
+            &[],
+            &[(4, "a", Tried), (5, "b", Tried), (6, "", Tried)],
+            &[Retry, DeadLetter, DeadLetter],
         ),
         case(
             "a message that was never tried is not given up",
-            vec![(9, NotReached)],
+            &[],
+            &[(9, "", NotTried)],
             &[Retry],
         ),
         case(
             "a late success still succeeds",
-            vec![(9, written(b"v1"))],
+            &[save("a", "v1")],
+            &[(9, "a", Tried)],
             &[Succeeded],
         ),
     ]

@@ -112,6 +112,12 @@ impl RawRecord {
         Ok(Self { header, body })
     }
 
+    /// Identifies the record. The length keeps the header and the body apart.
+    pub fn digest(&self) -> Sha256 {
+        let header_length = (self.header.len() as u64).to_le_bytes();
+        sha256(&[&header_length, &self.header[..], &self.body].concat())
+    }
+
     pub fn envelope_header(&self) -> Result<EnvelopeHeader, RawObjectError> {
         Ok(serde_json::from_slice(&self.header)?)
     }

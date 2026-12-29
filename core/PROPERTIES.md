@@ -33,6 +33,35 @@ The rule in the proof language is `MayDelete` in `raw_retention/specs/Lib.antt`.
 
 An object without records may be deleted when its time is over. No stage writes such an object.
 
+## Retry or give up (V7): proved
+
+A stage says two things separately: what each message carries, and what its writes saved. The program
+matches the two. For Ingest an item is the digest of a record, and for Parsers it is the ID of a raw
+object.
+
+| Outcome | Exactly if |
+| --- | --- |
+| Succeeded | A write with a receipt saved this very item |
+| Given up | Not succeeded, and nobody can ever process it, or it was tried and has no attempts left |
+| Retry | Everything else |
+
+| Promise | Without it |
+| --- | --- |
+| Every message gets exactly one outcome, in order | A message could disappear, or get another one's outcome |
+| "Succeeded" needs a receipt for this message's item | A log is lost if a stage mixes up its messages |
+| A message whose item is unknown never succeeds | An empty name could match another empty name |
+| A message that was not tried is never given up | A log could be set aside without a try |
+| It refuses a request only if the request is not valid, and a request has only one meaning | It could refuse everything, and every message would be retried forever |
+| It always ends, and never crashes or overflows | The stage would stop |
+
+The rule in the proof language is `destination` in `batch_disposition/specs/Lib.antt`.
+`batch_disposition/proofs/Meaning.antt` proves the second and fourth promise in words that do not follow
+the program.
+
+The proof trusts the stage on one point: an item is reported as saved only after the store confirmed the
+write. For Ingest, the digests are taken before packing, so V3 has to promise that packing keeps every
+record.
+
 ## Packing raw files (V3): stand-in
 
 | Promise | Without it |
@@ -40,17 +69,6 @@ An object without records may be deleted when its time is over. No stage writes 
 | Unpacking a packed file gives the same records in the same order | Logs are lost or mixed up |
 | Unpacking gives records only for bytes that packing could have written | Damage could pass as data |
 | Packing refuses only a batch that is too large | It could refuse everything, and the queue would fill up |
-
-## Retry or give up (V7): stand-in
-
-| Promise | Without it |
-| --- | --- |
-| Every message gets exactly one outcome | A message could disappear |
-| "Succeeded" needs a receipt that covers this message's record | A log is lost if a stage reports the wrong message as saved |
-| Giving up needs a permanent failure, or a real try that was the last one | A log could be set aside without a try |
-| A message that was not tried is always retried | The same |
-
-Today a receipt only has to exist. Covering the record needs a change to the messages of V7.
 
 ## Deleting temporary copies of large requests (V17): not started
 

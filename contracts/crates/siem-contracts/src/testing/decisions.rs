@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -6,7 +6,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
     BatchDisposition, BatchFacts, BatchPlan, Decision, DecisionProgram, Destination, FramingAnswer,
-    FramingQuestion, MessageResult, ProgramFailure, RawRetention, RecordFraming, RecordState,
+    FramingQuestion, ProgramFailure, Progress, RawRetention, RecordFraming, RecordState,
     RetentionDecision, RetentionFacts,
 };
 use crate::raw_object::{MAGIC, RawRecord};
@@ -77,17 +77,26 @@ impl DecisionProgram<RecordFraming> for UnverifiedFraming {
 }
 
 /// Really disposes of batches, so queue handlers can be tested before V7 exists.
+#[derive(Clone, Copy)]
 pub struct UnverifiedDisposition;
 
 #[async_trait]
 impl DecisionProgram<BatchDisposition> for UnverifiedDisposition {
     async fn ask(&self, batch: &BatchFacts) -> Result<BatchPlan, ProgramFailure> {
-        let destinations = batch.messages.iter().map(|message| match &message.result {
-            MessageResult::Written { receipt } if !receipt.is_empty() => Destination::Succeeded,
-            MessageResult::PermanentFailure => Destination::DeadLetter,
-            MessageResult::NotReached => Destination::Retry,
-            _ if message.attempt >= batch.max_attempts => Destination::DeadLetter,
-            _ => Destination::Retry,
+        let evidence: HashSet<&[u8]> = batch
+            .saved
+            .iter()
+            .filter(|saved| !saved.item.is_empty() && !saved.receipt.is_empty())
+            .map(|saved| &saved.item[..])
+            .collect();
+        let destinations = batch.messages.iter().map(|message| {
+            let is_last_attempt = message.attempt >= batch.max_attempts;
+            match message.progress {
+                _ if evidence.contains(&message.item[..]) => Destination::Succeeded,
+                Progress::Unusable => Destination::DeadLetter,
+                Progress::Tried if is_last_attempt => Destination::DeadLetter,
+                Progress::Tried | Progress::NotTried => Destination::Retry,
+            }
         });
         Ok(BatchPlan {
             destinations: destinations.collect(),
@@ -96,6 +105,7 @@ impl DecisionProgram<BatchDisposition> for UnverifiedDisposition {
 }
 
 /// Really decides what to delete, so the retention sweeper can be tested before V2 exists.
+#[derive(Clone, Copy)]
 pub struct UnverifiedRetention;
 
 #[async_trait]

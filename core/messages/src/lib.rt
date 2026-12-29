@@ -34,3 +34,11 @@ pub fn split_u64(bytes: &[u8]) -> Option<(u64, &[u8])>
     let (front, rest) = bytes.split_first_chunk::<8>()?;
     Some((u64::from_le_bytes(*front), rest))
 }
+
+/// A length and as many bytes.
+pub fn split_text(bytes: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures { specs.SplitsText bytes.now result }
+{
+    let (length, bytes) = split_u32(bytes)?;
+    bytes.split_at_checked(length as usize)
+}

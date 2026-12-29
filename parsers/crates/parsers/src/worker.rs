@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use siem_contracts::batch::dispose;
+use siem_contracts::batch::BatchLog;
 use siem_contracts::decisions::{
-    BatchDisposition, DecisionProgram, FramingAnswer, FramingQuestion, MessageResult,
-    ProgramFailure, RecordFraming,
+    BatchDisposition, DecisionProgram, FramingAnswer, FramingQuestion, ProgramFailure,
+    RecordFraming, SavedItem,
 };
 use siem_contracts::identity::{event_id, sha256};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
@@ -70,8 +70,6 @@ struct ParsedObject {
 
 #[derive(Debug, thiserror::Error)]
 enum WorkerError {
-    #[error("the message is not a raw object reference: {0}")]
-    NotAReference(serde_json::Error),
     #[error(transparent)]
     Interface(#[from] InterfaceError),
     #[error(transparent)]
@@ -89,28 +87,31 @@ enum WorkerError {
 #[async_trait]
 impl Handler for ParseWorker {
     async fn handle(&self, messages: &[Message]) -> Disposition {
-        let mut results = Vec::new();
-        for message in messages {
-            results.push(match self.process(message).await {
-                Ok(receipt) => MessageResult::Written { receipt },
+        let mut log = BatchLog::new(messages);
+        for (index, message) in messages.iter().enumerate() {
+            let reference: RawObjectRef = match serde_json::from_str(&message.body) {
+                Ok(reference) => reference,
+                Err(error) => {
+                    tracing::warn!(%error, message_id = message.message_id, "not a raw object reference");
+                    log.unusable(index);
+                    continue;
+                }
+            };
+            log.tried(index, reference.raw_object_id.as_bytes());
+            match self.process(reference).await {
+                Ok(saved) => log.saved([saved]),
                 Err(error) => {
                     tracing::warn!(%error, message_id = message.message_id, "a raw object was not parsed");
-                    match error {
-                        WorkerError::NotAReference(_) => MessageResult::PermanentFailure,
-                        _ => MessageResult::RetryableFailure,
-                    }
                 }
-            });
+            }
         }
-        dispose(&*self.disposition, MAX_ATTEMPTS, messages, results).await
+        log.dispose(&*self.disposition, MAX_ATTEMPTS).await
     }
 }
 
 impl ParseWorker {
-    /// Returns the digest of the staged events as the receipt.
-    async fn process(&self, message: &Message) -> Result<Vec<u8>, WorkerError> {
-        let reference: RawObjectRef =
-            serde_json::from_str(&message.body).map_err(WorkerError::NotAReference)?;
+    /// Returns which raw object was parsed, with the digest of the staged events as the receipt.
+    async fn process(&self, reference: RawObjectRef) -> Result<SavedItem, WorkerError> {
         let version = self.active_version(&reference.source_id).await?;
         let group_fields: Option<GroupFieldsSetting> =
             setting_for_source(&*self.kv, kv_keys::group_fields, &reference.source_id).await?;
@@ -181,7 +182,7 @@ impl ParseWorker {
         &self,
         parsed: ParsedObject,
         version: &ParserVersion,
-    ) -> Result<Vec<u8>, WorkerError> {
+    ) -> Result<SavedItem, WorkerError> {
         let reference = &parsed.reference;
         let raw_object_id = &reference.raw_object_id;
         if !parsed.failures.is_empty() {
@@ -232,7 +233,10 @@ impl ParseWorker {
             bytes: parsed.bytes,
         };
         self.stats.send(&to_json(&stat)).await?;
-        Ok(digest.as_bytes().to_vec())
+        Ok(SavedItem {
+            item: batch.raw_object_id.as_bytes().to_vec(),
+            receipt: digest.as_bytes().to_vec(),
+        })
     }
 
     /// The name has the digest of the content, so a file that exists already is this very file.

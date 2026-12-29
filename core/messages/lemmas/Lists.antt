@@ -1,0 +1,85 @@
+-- Bytes can be taken apart in only one way.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, all_bytes, text_bytes
+
+pub split_same : (a b r s : List ℕ) → length a ≡ length b → a ++ r ≡ b ++ s → (a ≡ b) × (r ≡ s)
+split_same [] [] r s _ same = (refl, same)
+split_same [] (_ ∷ _) r s long _ = grind (long)
+split_same (_ ∷ _) [] r s long _ = grind (long)
+split_same (x ∷ a) (y ∷ b) r s long same =
+    let rest = split_same a b r s grind grind in
+    grind (same, rest)
+
+pub same_text : (a b r s : List ℕ) → length a < 2 ^ 32 → length b < 2 ^ 32
+    → text_bytes a ++ r ≡ text_bytes b ++ s → (a ≡ b) × (r ≡ s)
+same_text a b r s short_a short_b same =
+    split_same a b r s (grind (same, short_a, short_b, append_assoc)) (grind (same, append_assoc))
+
+-- The bytes of an item show where it ends.
+abbrev pub ShowsEnd : {A : Type 0} → (A → List ℕ) → (A → Type 0) → Type 0
+ShowsEnd {A = A} item_bytes Fits =
+    (a b : A) (r s : List ℕ) → Fits a → Fits b → item_bytes a ++ r ≡ item_bytes b ++ s → (a ≡ b) × (r ≡ s)
+
+mod _ {A : Type 0} (item_bytes : A → List ℕ) (Fits : A → Type 0) (shows_end : ShowsEnd item_bytes Fits) where
+  -- If some items of a list are read, the bytes that are left begin with the others.
+  pub others : (first all : List A) (rest r : List ℕ) → All Fits first → All Fits all → length first ≤ length all
+      → all_bytes item_bytes first ++ rest ≡ all_bytes item_bytes all ++ r
+      → (more : List A) × All Fits more × (length first + length more ≡ length all) × (first ++ more ≡ all)
+        × (rest ≡ all_bytes item_bytes more ++ r)
+  others [] all rest r _ fit _ same = (all, fit, grind, refl, same)
+  others (_ ∷ _) [] rest r _ _ few _ = absurd (omega few)
+  others (x ∷ first) (y ∷ all) rest r (fit_x, fit) (fit_y, fit_all) few same =
+      let bytes : item_bytes x ++ (all_bytes item_bytes first ++ rest) ≡ item_bytes y ++ (all_bytes item_bytes all ++ r)
+        = grind (same, append_assoc) in
+      let both = shows_end x y _ _ fit_x fit_y bytes in
+      let found = others first all rest r fit fit_all (omega few) both.1 in
+      (found.0, found.1, omega found.2, grind (both.0, found.3), found.4)
+
+  pub same_list : (a b : List A) (r s : List ℕ) → All Fits a → All Fits b → length a ≡ length b
+      → all_bytes item_bytes a ++ r ≡ all_bytes item_bytes b ++ s → (a ≡ b) × (r ≡ s)
+  same_list [] [] r s _ _ _ same = (refl, same)
+  same_list [] (_ ∷ _) r s _ _ long _ = grind (long)
+  same_list (_ ∷ _) [] r s _ _ long _ = grind (long)
+  same_list (x ∷ a) (y ∷ b) r s (fit_x, fit_a) (fit_y, fit_b) long same =
+      let bytes : item_bytes x ++ (all_bytes item_bytes a ++ r) ≡ item_bytes y ++ (all_bytes item_bytes b ++ s)
+        = grind (same, append_assoc) in
+      let both = shows_end x y _ _ fit_x fit_y bytes in
+      let rest = same_list a b r s fit_a fit_b (omega long) both.1 in
+      (grind (both.0, rest.0), rest.1)
+
+  -- What reading one more item keeps true.
+  pub one_more : (first : List A) (item : A) (bytes rest after : List ℕ) → All Fits first → Fits item
+      → bytes ≡ all_bytes item_bytes first ++ rest → rest ≡ item_bytes item ++ after
+      → All Fits (first ++ [ item ]) × (bytes ≡ all_bytes item_bytes (first ++ [ item ]) ++ after)
+  one_more [] item bytes rest after _ fits is_bytes is_rest = ((fits, tt), grind (is_bytes, is_rest, append_assoc, append-nil))
+  one_more (x ∷ first) item bytes rest after (fit_x, fit) fits is_bytes is_rest =
+      let kept = one_more first item _ rest after fit fits refl is_rest in
+      ((fit_x, kept.0), grind (is_bytes, kept.1, append_assoc))
+
+  -- An item that cannot be read leaves no way to read the whole list.
+  pub none_left : (first : List A) (count : ℕ) (bytes rest : List ℕ) → All Fits first → length first < count
+      → bytes ≡ all_bytes item_bytes first ++ rest
+      → ((item : A) (r : List ℕ) → Fits item → rest ≢ item_bytes item ++ r)
+      → (all : List A) (r : List ℕ) → length all ≡ count → All Fits all → bytes ≢ all_bytes item_bytes all ++ r
+  none_left first count bytes rest fit few is_bytes none all r long fit_all same =
+      ends (others first all rest r fit fit_all (omega (few, long)) (sym is_bytes ∙ same))
+    where
+      ends : (more : List A) × All Fits more × (length first + length more ≡ length all) × (first ++ more ≡ all)
+          × (rest ≡ all_bytes item_bytes more ++ r) → ⊥
+      ends ([], _, sum, _, _) = omega (sum, few, long)
+      ends (x ∷ more, fits, _, _, is_rest) =
+          none x (all_bytes item_bytes more ++ r) fits.0 (grind (is_rest, append_assoc))

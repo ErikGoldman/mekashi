@@ -71,3 +71,5 @@ runs them on the real host. They are examples and do not replace the proofs.
 - **V6 investigates a group without a review only at or above `investigate_at`.** Below it the group
   stays visible as unreviewed.
 - **V7 never gives up a message that was not tried,** however often it was delivered.
+- **V7 matches messages with writes by itself.** A stage names what each message carries and what each
+  write saved. If the stage said "message 3 is saved", a mix-up in it could lose a log.
