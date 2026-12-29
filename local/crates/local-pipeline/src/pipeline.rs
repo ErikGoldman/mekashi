@@ -4,21 +4,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper, RawWriter};
+use ingest::{Endpoint, InboxSweeper, RawSweeper};
 use local_adapters::{
     LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, QueueSettings, SystemClock,
 };
-use parsers::{CompiledParsers, ParseWorker, install_starter_parsers};
+use parsers::install_starter_parsers;
 use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{Handler, Kv, KvKey};
-use siem_contracts::testing::{
-    UnverifiedAccounting, UnverifiedDisposition, UnverifiedFraming, UnverifiedInboxCleanup,
-    UnverifiedRetention, UnverifiedSplit,
-};
+use siem_contracts::interfaces::{Handler, Kv, KvKey, Queue};
 use siem_contracts::{
     ErrorKind, InterfaceError, NonEmptyText, Result, SchemaVersion, Source, SourceId, SourceScope,
     kv_keys,
 };
+use storage::{DuckDbEngine, StorageWorker, WorkerSettings};
+
+use crate::seams::{Programs, Queues, Seams};
+use crate::stage::LocalStage;
 
 /// Works for every local source. It protects nothing, because the server accepts only connections
 /// from this machine.
@@ -30,46 +30,23 @@ const LOCAL_SOURCES: [(&str, &str); 3] = [
     ("syslog", "Syslog"),
 ];
 const GROUP_FIELDS: &str = include_str!("../../../../contracts/fixtures/golden/group_fields.json");
+const STORAGE_TIME_LIMIT: Duration = Duration::from_secs(60);
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
-
-/// A stage that takes its work from a queue.
-#[derive(Clone, Copy, Debug)]
-pub enum LocalStage {
-    Batcher,
-    ParseWorker,
-}
-
-impl LocalStage {
-    pub const ALL: [Self; 2] = [Self::Batcher, Self::ParseWorker];
-
-    /// A raw object can hold many records, so the parse worker takes few at a time.
-    fn max_batch(self) -> usize {
-        match self {
-            Self::Batcher => 100,
-            Self::ParseWorker => 4,
-        }
-    }
-}
 
 pub struct PipelineSettings {
     pub data: PathBuf,
     pub batch_interval: Duration,
+    /// The Python program that reads and writes the tables.
+    pub storage_worker: PathBuf,
 }
 
 pub struct LocalPipeline {
     pub endpoint: Arc<Endpoint>,
     pub kv: Arc<LocalKv>,
     pub blobs: Arc<LocalBlobStore>,
-    /// From the endpoint to the batcher.
-    pub accepted: Arc<LocalQueue>,
-    /// From the batcher to the parse worker.
-    pub announced: Arc<LocalQueue>,
-    /// The next three go to Storage, which does not exist yet.
-    pub parsed: Arc<LocalQueue>,
-    pub staged_files: Arc<LocalQueue>,
-    pub stats: Arc<LocalQueue>,
-    batcher: Batcher,
-    parse_worker: ParseWorker,
+    pub queues: Queues<Arc<LocalQueue>>,
+    pub query_engine: DuckDbEngine,
+    stages: Vec<(LocalStage, Box<dyn Handler>)>,
     is_paused: AtomicBool,
     batch_interval: Duration,
     raw_sweeper: RawSweeper,
@@ -85,73 +62,47 @@ impl LocalPipeline {
         })?;
         let clock = Arc::new(SystemClock);
         let database = LocalDatabase::open(&settings.data.join("local.db"), clock.clone())?;
-        let blobs = Arc::new(LocalBlobStore::open(&settings.data.join("blobs"))?);
+        let blob_folder = settings.data.join("blobs");
+        let blobs = Arc::new(LocalBlobStore::open(&blob_folder)?);
         let kv = Arc::new(LocalKv {
             database: database.clone(),
         });
-        let queue = |name: &str| {
+        let queues = Queues::new(|name| {
             Arc::new(LocalQueue {
                 database: database.clone(),
                 name: name.to_owned(),
                 settings: QueueSettings::default(),
             })
+        });
+        install_local_settings(&*kv).await?;
+        for queue in queues.all() {
+            queue.release_leases().await?;
+        }
+        let worker = WorkerSettings {
+            program: settings.storage_worker,
+            catalog: settings.data.join("iceberg"),
+            blobs: blob_folder,
+            time_limit: STORAGE_TIME_LIMIT,
         };
-        let (accepted, announced) = (queue("accepted"), queue("parse"));
-        let (parsed, staged_files) = (queue("parsed"), queue("staged_files"));
-        let stats = queue("stats");
-        create_sources(&kv).await?;
-        create_group_fields(&kv).await?;
-        install_starter_parsers(&*kv).await?;
-        accepted.release_leases().await?;
-        announced.release_leases().await?;
+        let seams = Seams {
+            kv: kv.clone(),
+            blobs: blobs.clone(),
+            clock,
+            tables: Arc::new(StorageWorker::new(worker.clone())),
+            queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
+            programs: Programs::stand_ins(),
+        };
         Ok(Self {
-            endpoint: Arc::new(Endpoint {
-                kv: kv.clone(),
-                blobs: blobs.clone(),
-                queue: accepted.clone(),
-                clock: clock.clone(),
-            }),
-            batcher: Batcher {
-                writer: RawWriter {
-                    kv: kv.clone(),
-                    blobs: blobs.clone(),
-                    announcements: announced.clone(),
-                    stats: stats.clone(),
-                    framing: Arc::new(UnverifiedFraming),
-                },
-                split: Arc::new(UnverifiedSplit),
-                disposition: Arc::new(UnverifiedDisposition),
-            },
-            parse_worker: ParseWorker {
-                kv: kv.clone(),
-                blobs: blobs.clone(),
-                parsed: parsed.clone(),
-                staged_files: staged_files.clone(),
-                stats: stats.clone(),
-                framing: Arc::new(UnverifiedFraming),
-                accounting: Arc::new(UnverifiedAccounting),
-                disposition: Arc::new(UnverifiedDisposition),
-                compiled: CompiledParsers::default(),
-            },
-            raw_sweeper: RawSweeper {
-                kv: kv.clone(),
-                blobs: blobs.clone(),
-                clock: clock.clone(),
-                retention: Arc::new(UnverifiedRetention),
-            },
-            inbox_sweeper: InboxSweeper {
-                kv: kv.clone(),
-                blobs: blobs.clone(),
-                clock,
-                cleanup: Arc::new(UnverifiedInboxCleanup),
-            },
+            endpoint: Arc::new(seams.endpoint()),
+            stages: LocalStage::ALL
+                .map(|stage| (stage, stage.start(&seams)))
+                .into(),
+            raw_sweeper: seams.raw_sweeper(),
+            inbox_sweeper: seams.inbox_sweeper(),
+            query_engine: DuckDbEngine::new(worker),
             kv,
             blobs,
-            accepted,
-            announced,
-            parsed,
-            staged_files,
-            stats,
+            queues,
             is_paused: AtomicBool::new(false),
             batch_interval: settings.batch_interval,
         })
@@ -174,11 +125,13 @@ impl LocalPipeline {
 
     /// Returns how many messages were in the batch.
     pub async fn run_once(&self, stage: LocalStage) -> Result<usize> {
-        let (queue, handler): (_, &dyn Handler) = match stage {
-            LocalStage::Batcher => (&self.accepted, &self.batcher),
-            LocalStage::ParseWorker => (&self.announced, &self.parse_worker),
-        };
-        queue.deliver(handler, stage.max_batch()).await
+        let (_, handler) = self
+            .stages
+            .iter()
+            .find(|(started, _)| *started == stage)
+            .expect("every stage is started");
+        let queue = stage.input(&self.queues);
+        queue.deliver(&**handler, stage.max_batch()).await
     }
 
     /// Moves everything on by one stage at most, so that a person can follow it.
@@ -214,7 +167,14 @@ impl LocalPipeline {
     }
 }
 
-async fn create_sources(kv: &LocalKv) -> Result<()> {
+/// Gives a new installation its sources, their parsers and the group fields.
+pub async fn install_local_settings(kv: &dyn Kv) -> Result<()> {
+    create_sources(kv).await?;
+    create_group_fields(kv).await?;
+    install_starter_parsers(kv).await
+}
+
+async fn create_sources(kv: &dyn Kv) -> Result<()> {
     for (source_id, name) in LOCAL_SOURCES {
         let source = Source {
             schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
@@ -229,7 +189,7 @@ async fn create_sources(kv: &LocalKv) -> Result<()> {
     Ok(())
 }
 
-async fn create_group_fields(kv: &LocalKv) -> Result<()> {
+async fn create_group_fields(kv: &dyn Kv) -> Result<()> {
     create(
         kv,
         &kv_keys::group_fields(&SourceScope::Global),
@@ -239,7 +199,7 @@ async fn create_group_fields(kv: &LocalKv) -> Result<()> {
 }
 
 /// Leaves an existing record alone.
-async fn create(kv: &LocalKv, key: &KvKey, value: &str) -> Result<()> {
+async fn create(kv: &dyn Kv, key: &KvKey, value: &str) -> Result<()> {
     match kv.put_if_absent(key, value, None).await {
         Err(error) if error.kind == ErrorKind::Conflict => Ok(()),
         created => created.map(|_| ()),

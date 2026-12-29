@@ -1,0 +1,149 @@
+-- What the rule gives when batches arrive in any order and any number of times.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_planner.crate.proofs.Bytes use active_shows_end, version_shows_end
+from Rattle.commit_planner.specs use Facts, IsRequest, Version, facts_bytes, plan, version_bytes
+from Rattle.messages.specs.Lemmas.Numbers use same_u64
+
+-- The active version after a plan is carried out. To append or replace makes the incoming one active.
+abbrev pub after : (active : Option Version) → (incoming : Version) → Option Version
+after active incoming = cond (ltb (plan active incoming) 2) (Some incoming) active
+
+-- The active version after all arrivals, the first of the list first.
+abbrev pub after_all : (active : Option Version) → (arrivals : List Version) → Option Version
+after_all active [] = active
+after_all active (first ∷ rest) = after_all (after active first) rest
+
+abbrev pub IsIn : Version → List Version → Type 0
+IsIn _ [] = ⊥
+IsIn version (first ∷ rest) = (version ≡ first) ⊎ IsIn version rest
+
+-- The version was active before, or it arrived.
+abbrev pub Came : Version → (active : Option Version) → (arrivals : List Version) → Type 0
+Came version active arrivals = (active ≡ Some version) ⊎ IsIn version arrivals
+
+-- What one arrival changes.
+abbrev Steps : (active : Option Version) → (incoming : Version) → Type 0
+Steps active incoming =
+    (next : Version) × (after active incoming ≡ Some next) × (incoming.promotion_seq ≤ next.promotion_seq)
+    × ((version : Version) → active ≡ Some version → version.promotion_seq ≤ next.promotion_seq)
+    × ((next ≡ incoming) ⊎ (active ≡ Some next))
+
+step_from : (active incoming : Version) (is_newer : Bool)
+    → ltb active.promotion_seq incoming.promotion_seq ≡ is_newer → Steps (Some active) incoming
+step_from active incoming true is =
+    (incoming, grind (is), refl_or_less, (λ version same. grind (is, same)), inl refl)
+  where
+    refl_or_less : incoming.promotion_seq ≤ incoming.promotion_seq
+    refl_or_less = grind
+step_from active incoming false is =
+    (active, grind (is), grind (is), (λ version same. grind (same)), inr refl)
+
+step : (active : Option Version) (incoming : Version) → Steps active incoming
+step None incoming = (incoming, refl, grind, (λ version same. grind (same)), inl refl)
+step (Some active) incoming = step_from active incoming _ refl
+
+-- If anything came, a version is active that is at least as high.
+pub some_is_active : (active : Option Version) (arrivals : List Version) (version : Version)
+    → Came version active arrivals
+    → (last : Version) × (after_all active arrivals ≡ Some last) × (version.promotion_seq ≤ last.promotion_seq)
+some_is_active active [] version (inl same) = (version, same, grind)
+some_is_active active [] version (inr nowhere) = absurd nowhere
+some_is_active active (first ∷ rest) version (inl same) =
+    let next = step active first in
+    let found = some_is_active (after active first) rest next.0 (inl next.1) in
+    (found.0, found.1, grind (found.2, next.3 version same))
+some_is_active active (first ∷ rest) version (inr (inl same)) =
+    let next = step active first in
+    let found = some_is_active (after active first) rest next.0 (inl next.1) in
+    (found.0, found.1, grind (found.2, next.2, same))
+some_is_active active (first ∷ rest) version (inr (inr later)) =
+    some_is_active (after active first) rest version (inr later)
+
+-- The active version has the highest number of all that came.
+pub is_highest : (active : Option Version) (arrivals : List Version) (last version : Version)
+    → after_all active arrivals ≡ Some last → Came version active arrivals
+    → version.promotion_seq ≤ last.promotion_seq
+is_highest active arrivals last version is came =
+    let found = some_is_active active arrivals version came in
+    grind (found.1, found.2, is)
+
+came_before : (active : Option Version) (first : Version) (rest : List Version) (last : Version)
+    → Steps active first → Came last (after active first) rest → Came last active (first ∷ rest)
+came_before active first rest last _ (inr later) = inr (inr later)
+came_before active first rest last (next, is, _, _, inl same) (inl now) = inr (inl (grind (is, now, same)))
+came_before active first rest last (next, is, _, _, inr kept) (inl now) = inl (grind (is, now, kept))
+
+-- The active version is no invention.
+pub is_one_that_came : (active : Option Version) (arrivals : List Version) (last : Version)
+    → after_all active arrivals ≡ Some last → Came last active arrivals
+is_one_that_came active [] last is = inl is
+is_one_that_came active (first ∷ rest) last is =
+    came_before active first rest last (step active first) (is_one_that_came (after active first) rest last is)
+
+-- No two parsers have the same number.
+abbrev pub OneParserPerNumber : (active : Option Version) → (arrivals : List Version) → Type 0
+OneParserPerNumber active arrivals =
+    (a b : Version) → Came a active arrivals → Came b active arrivals → a.promotion_seq ≡ b.promotion_seq → a ≡ b
+
+abbrev pub HaveSameMembers : (a b : List Version) → Type 0
+HaveSameMembers a b = (version : Version) → (IsIn version a → IsIn version b) × (IsIn version b → IsIn version a)
+
+came_too : (active : Option Version) (a b : List Version) (version : Version)
+    → (IsIn version a → IsIn version b) → Came version active a → Came version active b
+came_too active a b version _ (inl same) = inl same
+came_too active a b version moves (inr there) = inr (moves there)
+
+by_results : (active : Option Version) (a b : List Version) → OneParserPerNumber active a → HaveSameMembers a b
+    → (last_a last_b : Option Version) → after_all active a ≡ last_a → after_all active b ≡ last_b → last_a ≡ last_b
+by_results active a b one same None None _ _ = refl
+by_results active a b one same None (Some last) is_a is_b =
+    let came = came_too active b a last (same last).1 (is_one_that_came active b last is_b) in
+    let found = some_is_active active a last came in
+    grind (found.1, is_a)
+by_results active a b one same (Some last) None is_a is_b =
+    let came = came_too active a b last (same last).0 (is_one_that_came active a last is_a) in
+    let found = some_is_active active b last came in
+    grind (found.1, is_b)
+by_results active a b one same (Some last_a) (Some last_b) is_a is_b =
+    let a_came = is_one_that_came active a last_a is_a in
+    let b_came = came_too active b a last_b (same last_b).1 (is_one_that_came active b last_b is_b) in
+    let up = is_highest active a last_a last_b is_a b_came in
+    let down = is_highest active b last_b last_a is_b (came_too active a b last_a (same last_a).0 a_came) in
+    ap Some (one last_a last_b a_came b_came (omega (up, down)))
+
+-- Neither the order of the arrivals nor their repetition matters.
+pub order_does_not_matter : (active : Option Version) (a b : List Version)
+    → OneParserPerNumber active a → HaveSameMembers a b → after_all active a ≡ after_all active b
+order_does_not_matter active a b one same = by_results active a b one same _ _ refl refl
+
+-- Once a version came, it is never appended again and never replaces anything.
+pub repetition_changes_nothing : (active : Option Version) (arrivals : List Version) (version : Version)
+    → Came version active arrivals → 2 ≤ plan (after_all active arrivals) version
+repetition_changes_nothing active arrivals version came =
+    let found = some_is_active active arrivals version came in
+    subst (λ now. 2 ≤ plan now version) (sym found.1) (not_newer found.0 version found.2)
+  where
+    not_newer : (last version : Version) → version.promotion_seq ≤ last.promotion_seq → 2 ≤ plan (Some last) version
+    not_newer last version low = grind (low)
+
+-- A message has one meaning, so `IsRight` cannot allow two different plans.
+pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
+    → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)
+same_facts message first second a b (fit_a, valid_a, is_a) (fit_b, valid_b, is_b) =
+    let ids = same_u64 first second (facts_bytes a) (facts_bytes b) fit_a fit_b (grind (is_a, is_b)) in
+    let active = active_shows_end a.active b.active (version_bytes a.incoming) (version_bytes b.incoming)
+      valid_a.0 valid_b.0 ids.1 in
+    let incoming = version_shows_end a.incoming b.incoming [] [] valid_a.1 valid_b.1 (grind (active.1, append-nil)) in
+    (ids.0, grind (active.0, incoming.0))

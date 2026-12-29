@@ -47,3 +47,10 @@ pub enum ProgramFailure {
     #[error("the question is too large")]
     QuestionTooLarge,
 }
+
+#[async_trait]
+impl<D: Decision, P: DecisionProgram<D> + ?Sized> DecisionProgram<D> for std::sync::Arc<P> {
+    async fn ask(&self, question: &D::Question) -> Result<D::Answer, ProgramFailure> {
+        (**self).ask(question).await
+    }
+}

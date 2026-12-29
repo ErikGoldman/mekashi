@@ -16,6 +16,9 @@
     --good: light-dark(#1d7a45, #6fd39b);
     --busy: light-dark(#94600a, #f0be62);
     --bad: light-dark(#b3261e, #ff8f87);
+    --series-1: light-dark(#257de0, #338ced);
+    --series-2: light-dark(#f47230, #e76624);
+    --series-3: light-dark(#00b894, #00a888);
   }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 20px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
@@ -58,6 +61,15 @@
   details { margin: 0 0 8px; }
   summary { cursor: pointer; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; }
   #problem { color: var(--bad); }
+  input { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; min-width: 220px; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
+  #chart { position: relative; margin-top: 10px; }
+  #chart svg { display: block; width: 100%; height: 200px; }
+  #chart text { fill: var(--quiet); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #chart .grid { stroke: var(--line); }
+  #chart .column { outline: none; }
+  #chart .column:hover .hit, #chart .column:focus-visible .hit { fill: color-mix(in srgb, var(--text) 7%, transparent); }
+  #tip { position: absolute; top: 0; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -82,6 +94,35 @@
   </section>
 
   <section id="flow" aria-label="Stages"></section>
+
+  <section class="card" aria-label="Trends">
+    <div class="bar">
+      <h2 style="margin: 0">Trends</h2>
+      <select id="measure" aria-label="Count">
+        <option value="received">Requests received</option>
+        <option value="not_parsed">Requests that could not be parsed</option>
+      </select>
+      <select id="bucket" aria-label="Period">
+        <option value="hour">by hour</option>
+        <option value="day">by day</option>
+        <option value="month">by month</option>
+      </select>
+      <span id="legend" class="bar"></span>
+    </div>
+    <div id="chart"></div>
+    <details><summary>Show as a table</summary><div class="scroll" id="trend-table"></div></details>
+  </section>
+
+  <section class="card" aria-label="Search events">
+    <form class="bar" id="search">
+      <h2 style="margin: 0">Stored events</h2>
+      <input name="text" type="search" placeholder="Text in any field" aria-label="Text in any field">
+      <select name="source_id" aria-label="Source"><option value="">all sources</option></select>
+      <button>Search</button>
+      <span id="found" class="quiet" role="status"></span>
+    </form>
+    <div class="scroll" id="events"></div>
+  </section>
 
   <div class="columns">
     <div class="lists">
@@ -126,7 +167,7 @@ const stateName = (state) => state.replace("_", " ");
 function showStages({ queues, is_paused, totals, event_count }) {
   const sum = (field) => totals.reduce((total, source) => total + source[field], 0);
   const unfinished = (...names) => names.reduce((total, name) => total + queues[name].waiting + queues[name].in_progress, 0);
-  const stuck = queues.accepted.dead_letter + queues.parse.dead_letter;
+  const stuck = Object.values(queues).reduce((total, queue) => total + queue.dead_letter, 0);
   const unparsed = sum("parse_failures");
   const paused = is_paused ? ", paused" : "";
   const stages = [
@@ -134,7 +175,8 @@ function showStages({ queues, is_paused, totals, event_count }) {
     { name: "Raw files", number: sum("files"), note: `${plural(sum("records"), "request")}, ${size(sum("bytes"))}` },
     { name: "To parse", number: unfinished("parse"), note: `raw files${paused}` },
     { name: "Events", number: event_count, note: `${plural(unparsed, "request")} could not be parsed` },
-    { name: "For storage", number: unfinished("parsed", "staged_files", "stats"), note: "messages. Not built yet", missing: true },
+    { name: "To store", number: unfinished("parsed", "staged_files", "stats"), note: `files and counts${paused}` },
+    { name: "For detection", number: unfinished("committed"), note: "stored batches. Not built yet", missing: true },
     { name: "Stuck", number: stuck, note: "messages that need a person", bad: stuck > 0 },
   ];
   const boxes = stages.map(({ name, number, note, missing, bad }) => {
@@ -145,7 +187,7 @@ function showStages({ queues, is_paused, totals, event_count }) {
       element("div", { className: `number ${bad ? "dead_letter" : ""}` }, count(number)),
       element("span", { className: "quiet" }, note));
   });
-  const arrows = ["→", "→", "→", "→", ""];
+  const arrows = ["→", "→", "→", "→", "→", ""];
   byId("flow").replaceChildren(...boxes.flatMap((box, index) =>
     arrows[index] ? [box, element("span", { className: "arrow", ariaHidden: "true" }, arrows[index])] : [box]));
   requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -276,6 +318,7 @@ async function refresh() {
     const overview = await api("/api/overview");
     showStages(overview);
     showLists(overview);
+    await showNewTrends(overview.queues.stats.succeeded);
     byId("pause").textContent = overview.is_paused ? "Resume" : "Pause";
     byId("pause").dataset.action = overview.is_paused ? "resume" : "pause";
   });
@@ -328,9 +371,171 @@ byId("step").onclick = async () => {
   await refresh();
 };
 
+const SVG = "http://www.w3.org/2000/svg";
+const CHART = { height: 200, left: 48, right: 8, top: 10, bottom: 24, columns: 48, maxBar: 24, gap: 2 };
+let trends = { columns: [], rows: [] };
+let trendsShownAt = null;
+
+function shape(tag, attributes, ...children) {
+  const made = document.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+  made.append(...children);
+  return made;
+}
+
+// Reading the tables takes a moment, so it happens only when something was added.
+async function showNewTrends(storedStats) {
+  const version = `${byId("bucket").value} ${storedStats}`;
+  if (version === trendsShownAt) return;
+  const { columns, rows } = await api(`/api/trends?bucket=${byId("bucket").value}`);
+  trends = { columns, rows: rows.toReversed() };
+  trendsShownAt = version;
+  drawTrends();
+}
+
+function periodName(timestamp) {
+  const formats = {
+    hour: { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false },
+    day: { month: "short", day: "numeric" },
+    month: { year: "numeric", month: "short" },
+  };
+  return new Date(timestamp).toLocaleString([], { ...formats[byId("bucket").value], timeZone: "UTC" });
+}
+
+// Every period between the first and the last one, so that a time without logs shows as a gap.
+function periodsUpTo(last) {
+  const period = new Date(last);
+  const first = trends.rows[0][0];
+  const back = {
+    hour: () => period.setUTCHours(period.getUTCHours() - 1),
+    day: () => period.setUTCDate(period.getUTCDate() - 1),
+    month: () => period.setUTCMonth(period.getUTCMonth() - 1),
+  }[byId("bucket").value];
+  const periods = [];
+  while (period.toISOString() >= first && periods.length < CHART.columns) {
+    periods.unshift(period.toISOString());
+    back();
+  }
+  return periods;
+}
+
+function roundedStep(most) {
+  const size = 10 ** Math.floor(Math.log10(Math.max(most, 4) / 4));
+  return [1, 2, 5, 10].map((factor) => factor * size).find((step) => step * 4 >= most);
+}
+
+function drawTrends() {
+  if (trends.rows.length === 0) {
+    byId("chart").replaceChildren(element("p", { className: "quiet" }, "Nothing counted yet. Counts appear once they are stored."));
+    byId("legend").replaceChildren();
+    byId("trend-table").replaceChildren();
+    return;
+  }
+  const measure = trends.columns.indexOf(byId("measure").value);
+  // A source keeps its color whatever is shown.
+  const sources = Object.keys(samples);
+  const color = (source) => `var(--series-${sources.indexOf(source) + 1})`;
+  const counts = new Map(trends.rows.map((row) => [`${row[0]} ${row[1]}`, row[measure]]));
+  const periods = periodsUpTo(trends.rows.at(-1)[0]).map((time) => {
+    const parts = sources.map((source) => ({ source, number: counts.get(`${time} ${source}`) ?? 0 }));
+    return { time, parts, total: parts.reduce((total, part) => total + part.number, 0) };
+  });
+  const step = roundedStep(Math.max(...periods.map((period) => period.total)));
+  const bottom = CHART.height - CHART.bottom;
+  const scale = (bottom - CHART.top) / (4 * step);
+  const width = byId("chart").clientWidth;
+  const slot = (width - CHART.left - CHART.right) / Math.max(periods.length, 12);
+  const bar = Math.min(CHART.maxBar, slot * 0.7);
+  const grid = [0, 1, 2, 3, 4].flatMap((line) => {
+    const y = bottom - line * step * scale;
+    return [
+      shape("line", { class: "grid", x1: CHART.left, x2: width - CHART.right, y1: y, y2: y }),
+      shape("text", { x: CHART.left - 8, y: y + 4, "text-anchor": "end" }, count(line * step)),
+    ];
+  });
+  const labelEvery = Math.ceil(110 / slot);
+  const tip = element("div", { id: "tip", hidden: true });
+  const columns = periods.map((period, index) => {
+    const x = CHART.left + slot * (index + 0.5);
+    let y = bottom;
+    const drawn = period.parts.filter((part) => part.number > 0);
+    const segments = drawn.map((part, position) => {
+      const height = part.number * scale;
+      y -= height;
+      const isTop = position === drawn.length - 1;
+      const shown = Math.max(height - (isTop ? 0 : CHART.gap), 1);
+      const top = y + height - shown;
+      const round = isTop ? Math.min(4, shown) : 0;
+      const [left, right] = [x - bar / 2, x + bar / 2];
+      return shape("path", {
+        fill: color(part.source),
+        d: `M${left} ${top + shown}V${top + round}q0 ${-round} ${round} ${-round}H${right - round}q${round} 0 ${round} ${round}V${top + shown}Z`,
+      });
+    });
+    const label = index % labelEvery === 0 ? [shape("text", { x, y: CHART.height - 6, "text-anchor": "middle" }, periodName(period.time))] : [];
+    const hit = shape("rect", { class: "hit", fill: "transparent", x: x - slot / 2, y: CHART.top, width: slot, height: bottom - CHART.top });
+    const spoken = `${periodName(period.time)}: ${period.parts.map((part) => `${part.source} ${count(part.number)}`).join(", ")}`;
+    const column = shape("g", { class: "column", tabindex: 0, role: "img", "aria-label": spoken }, hit, ...segments, ...label);
+    const show = () => {
+      tip.replaceChildren(
+        element("div", { className: "quiet" }, `${periodName(period.time)} UTC`),
+        ...period.parts.map((part) => element("div", {}, sourceKey(part.source, color), element("b", {}, count(part.number)), ` ${part.source}`)));
+      tip.hidden = false;
+      const onTheRight = x + 16 + tip.offsetWidth < width;
+      tip.style.left = `${onTheRight ? x + 16 : x - 16 - tip.offsetWidth}px`;
+    };
+    const hide = () => { tip.hidden = true; };
+    column.onpointerenter = show;
+    column.onfocus = show;
+    column.onpointerleave = hide;
+    column.onblur = hide;
+    return column;
+  });
+  const chart = shape("svg", { viewBox: `0 0 ${width} ${CHART.height}`, role: "group", "aria-label": byId("measure").selectedOptions[0].text }, ...grid, ...columns);
+  byId("chart").replaceChildren(chart, tip);
+  byId("legend").replaceChildren(...sources.map((source) => element("span", { className: "quiet" }, sourceKey(source, color), source)));
+  showTable("trend-table", ["Period (UTC)", ...sources, "Total"], periods.toReversed().map((period) => ({
+    cells: [periodName(period.time), ...period.parts.map((part) => count(part.number)), count(period.total)],
+  })), "");
+}
+
+function sourceKey(source, color) {
+  const key = element("span", { className: "key", ariaHidden: "true" });
+  key.style.background = color(source);
+  return key;
+}
+
+function eventSummary({ message }, entities) {
+  const parts = [message, ...entities.map(({ type, value }) => `${type} ${value}`)].filter(Boolean);
+  const text = parts.join(", ") || "no message";
+  return text.length > 110 ? `${text.slice(0, 110)}…` : text;
+}
+
+byId("measure").onchange = drawTrends;
+window.onresize = drawTrends;
+byId("bucket").onchange = refresh;
+
+byId("search").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  byId("found").textContent = "Searching…";
+  await guarded(async () => {
+    const { rows } = await api(`/api/events?${new URLSearchParams(new FormData(submitted.target))}`);
+    byId("found").textContent = rows.length === 100 ? "The newest 100 are shown" : `${plural(rows.length, "event")} found`;
+    showTable("events", ["Time (UTC)", "Source", "Parser", "Event"], rows.map(([event_time, source_id, parser_id, entities, ocsf, unmapped]) => ({
+      cells: [
+        event_time.replace("T", " ").replace("Z", ""), source_id, parser_id,
+        element("details", { style: "margin: 0" },
+          element("summary", {}, eventSummary(JSON.parse(ocsf), entities)),
+          element("pre", { tabIndex: 0 }, JSON.stringify({ ocsf: JSON.parse(ocsf), unmapped: JSON.parse(unmapped) }, null, 2))),
+      ],
+    })), "No stored event matches.");
+  });
+};
+
 await guarded(async () => {
   samples = await api("/api/samples");
   byId("source").replaceChildren(...Object.keys(samples).map((source) => element("option", {}, source)));
+  byId("search").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
 });
 async function keepRefreshing() {
   await refresh();

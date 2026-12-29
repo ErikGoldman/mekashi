@@ -106,10 +106,30 @@ The parser worker hands on its output only if the program says "complete".
 The worker says which records gave how many events. The number of events is counted from the list that is
 handed on, so an event that gets lost in between is noticed. An event that is replaced by another is not.
 
+## Which parser's events are in the table (V4): proved
+
+A raw file can be parsed again by a newer parser. Each promotion has a higher number than the one before.
+
+| Promise | Without it |
+| --- | --- |
+| The version in the table has the highest number of all that arrived | An old parser's events could come back |
+| It is a version that arrived, or the one that was there | Events could point to a parser that never ran |
+| Any order and any repetition of the same arrivals ends with the same version | A late or repeated message could change what people see |
+| A version that arrived before is never added and never replaces anything | Every event would be there twice |
+| Two parsers with the same number are reported, and change nothing | Which one wins would depend on chance |
+
+The third promise needs that no two parsers have the same number. `Meaning.antt` proves all of them in
+words that do not follow the program. Names are compared as bytes.
+
+The proof trusts Storage on two points: it asks about the version that is in the table now, and "replace"
+takes away the old rows in the same step. The table refuses a commit that is based on an older state, and
+`local/crates/local-pipeline/tests/chaos.rs` tests both.
+
 ## What no proof here covers
 
 - **The order of steps in a crash or between two processes**, such as a parser that updates an object
-  while the sweeper deletes it. Tests that kill the program cover some of it.
+  while the sweeper deletes it. `make chaos` tests
+  it with random errors, crashes, repeats and other orders at every call between two processes.
 - **Whether the facts are true.** Rust collects them. If it says that a pending record is parsed, a
   proved program allows the deletion.
 - **Foreign code**: the database, compression, SHA-256 and the parser language.

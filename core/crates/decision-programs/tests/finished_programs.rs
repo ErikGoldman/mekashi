@@ -11,8 +11,8 @@ use siem_contracts::decisions::*;
 use siem_contracts::identity::sha256;
 use siem_contracts::raw_object::{MAGIC, RawRecord};
 use siem_contracts::testing::{
-    UnverifiedAccounting, UnverifiedDisposition, UnverifiedFraming, UnverifiedInboxCleanup,
-    UnverifiedRetention, UnverifiedSplit,
+    UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedDisposition, UnverifiedFraming,
+    UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
@@ -165,6 +165,7 @@ async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<InboxCleanup>().await;
     gives_the_known_answers::<BatchSplit>().await;
     gives_the_known_answers::<ParseAccounting>().await;
+    gives_the_known_answers::<CommitPlanner>().await;
 }
 
 #[tokio::test]
@@ -175,6 +176,7 @@ async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<InboxCleanup>().await;
     refuses_damaged_requests_and_goes_on::<BatchSplit>().await;
     refuses_damaged_requests_and_goes_on::<ParseAccounting>().await;
+    refuses_damaged_requests_and_goes_on::<CommitPlanner>().await;
 }
 
 #[tokio::test]
@@ -242,6 +244,20 @@ async fn inbox_cleanup_agrees_with_the_stand_in_on_many_cases() {
     let answers = agrees_with_the_stand_in(UnverifiedInboxCleanup, random_inbox, 400_000).await;
     let deletions = count(&answers, |answer| *answer == InboxDecision::Delete);
     assert!((40_000..360_000).contains(&deletions), "{deletions}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_planner_agrees_with_the_stand_in_on_many_cases() {
+    let answers = agrees_with_the_stand_in(UnverifiedCommitPlanner, random_versions, 400_000).await;
+    for plan in [
+        CommitPlan::Append,
+        CommitPlan::Replace,
+        CommitPlan::Skip,
+        CommitPlan::Inconsistent,
+    ] {
+        let found = count(&answers, |answer| *answer == plan);
+        assert!(found > 40_000, "{found} {plan:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -324,6 +340,21 @@ fn random_inbox(random: &mut fastrand::Rng) -> InboxFacts {
         keep_days,
         path: path(random),
         finished_path: path(random),
+    }
+}
+
+/// Numbers and names are often equal, or begin alike.
+fn random_versions(random: &mut fastrand::Rng) -> CommitFacts {
+    let version = |random: &mut fastrand::Rng| ParserVersion {
+        parser_id: random.choice(["", "a", "b", "ab"]).unwrap().into(),
+        promotion_seq: match random.u8(0..10) {
+            0 => random.u64(..),
+            _ => random.u64(0..=2),
+        },
+    };
+    CommitFacts {
+        active: (random.u8(0..5) > 0).then(|| version(random)),
+        incoming: version(random),
     }
 }
 

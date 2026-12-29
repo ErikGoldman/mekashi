@@ -1,0 +1,26 @@
+name: Chaos
+
+# Every night it tries other crashes and orders than any night before.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chaos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CHAOS_RUNS: 2000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: chaos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: CHAOS_FIRST_SEED=$((GITHUB_RUN_NUMBER * CHAOS_RUNS)) make chaos

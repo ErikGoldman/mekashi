@@ -1,0 +1,70 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.commit_planner.types use facts-Facts as Facts, facts-Version as Version
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor, are_equal, text_bytes
+pub from Rattle.messages.specs use ReadsOne
+
+-- ---- The rule
+
+-- What to do with the incoming rows. 0 appends them, 1 replaces the active ones, 2 skips them, and 3 says
+-- that two parsers have the same number.
+abbrev pub plan : (active : Option Version) → (incoming : Version) → ℕ
+plan None _ = 0
+plan (Some active) incoming =
+    cond (ltb active.promotion_seq incoming.promotion_seq) 1
+      (cond (ltb incoming.promotion_seq active.promotion_seq) 2
+        (cond (are_equal active.parser_id.now incoming.parser_id.now) 2 3))
+
+-- ---- The bytes of a request
+
+-- A parser ID is text. The program compares its bytes and does not check that they are UTF-8.
+abbrev pub version_bytes : Version → List ℕ
+version_bytes version = text_bytes version.parser_id.now ++ little_endian 8 version.promotion_seq
+
+abbrev pub VersionFits : Version → Type 0
+VersionFits version = (length version.parser_id.now < 2 ^ 32) × (version.promotion_seq < 2 ^ 64)
+
+abbrev pub active_bytes : Option Version → List ℕ
+active_bytes None = [ 0 ]
+active_bytes (Some version) = 1 ∷ version_bytes version
+
+abbrev pub ActiveFits : Option Version → Type 0
+ActiveFits None = ⊤
+ActiveFits (Some version) = VersionFits version
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts = active_bytes facts.active ++ version_bytes facts.incoming
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = ActiveFits facts.active × VersionFits facts.incoming
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- What the program answers
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid λ facts. λ answer. answer ≡ [ plan facts.active facts.incoming ]
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

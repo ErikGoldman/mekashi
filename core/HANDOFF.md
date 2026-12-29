@@ -4,11 +4,12 @@
 | --- | --- |
 | V2 `raw_retention` | Proved, tested from outside, and ready for a service |
 | V3 `record_framing` | The same |
+| V4 `commit_planner` | The same |
 | V7 `batch_disposition` | The same |
 | V17 `inbox_cleanup` | The same |
 | V18 `batch_split` | The same |
 | V19 `parse_accounting` | The same |
-| V1, V4 to V6 | Not started. Their stages do not exist |
+| V1, V5, V6 | Not started. Their stages do not exist |
 
 - `messages/` has what every program needs: splitting a request, reading numbers, texts and lists, and
   messages on standard input and output. `lemmas/Lists.antt` proves that a list can be read in only one way.

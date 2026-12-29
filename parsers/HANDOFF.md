@@ -24,5 +24,5 @@
 | --- | --- |
 | Repair of failed parsers by AI, and the sandbox for it | The model gateway (E) |
 | Promotion, rollback and replay | V5 from the core (D), and Storage (H) |
-| Events that can be searched, and records marked as parsed | Storage (H) |
+| Records marked as parsed | A way to find the raw object of a `BatchCommitted`. See the gaps in `contracts/HANDOFF.md` |
 | A program to deploy | The cloud adapters (B) |

@@ -3,6 +3,7 @@
 //! The runner takes any implementation, so the cloud adapters pass the same scenarios.
 
 mod budget;
+mod chaos;
 mod decisions;
 mod faults;
 mod faulty;
@@ -13,9 +14,10 @@ mod queue;
 pub mod suite;
 
 pub use budget::FakeBudget;
+pub use chaos::{Chaos, Coverage, Trouble};
 pub use decisions::{
-    FakeDecisionProgram, UnverifiedAccounting, UnverifiedDisposition, UnverifiedFraming,
-    UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
+    FakeDecisionProgram, UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedDisposition,
+    UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
 };
 pub use faults::{FaultTiming, Faults};
 pub use faulty::Faulty;

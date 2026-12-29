@@ -1,10 +1,11 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, router};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -21,6 +22,8 @@ impl Page {
         let settings = PipelineSettings {
             data: folder.path().to_owned(),
             batch_interval: Duration::ZERO,
+            storage_worker: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../.venv/bin/storage-worker"),
         };
         Self {
             pipeline: Arc::new(LocalPipeline::open(settings).await.unwrap()),
@@ -95,6 +98,34 @@ async fn a_log_can_be_followed_from_the_request_to_its_events() {
     assert_eq!(file["records"][1]["body"]["is_cut"], true);
     assert_eq!(file["records"][1]["event_count"], 0);
     assert!(file["records"][1]["failure"].is_string());
+}
+
+#[tokio::test]
+async fn stored_events_can_be_searched_and_counted() {
+    let page = Page::new().await;
+    for text in ["it's here", "100% other"] {
+        let log = format!("<13>1 2026-01-15T10:00:00Z host app - - - {text}");
+        page.send(log.into()).await;
+    }
+    page.send(b"not syslog".into()).await;
+    let empty = page.get("/api/trends?bucket=day").await;
+    assert_eq!(empty["rows"], json!([]));
+    while page.pipeline.step().await.unwrap() > 0 {}
+
+    for (query, found) in [
+        ("source_id=&text=", 2),
+        ("source_id=syslog&text=IT%27S", 1),
+        ("source_id=cloudtrail&text=", 0),
+        ("source_id=&text=%27%20OR%201=1", 0),
+    ] {
+        let events = page.get(&format!("/api/events?{query}")).await;
+        assert_eq!(events["rows"].as_array().unwrap().len(), found, "{query}");
+    }
+    for bucket in ["hour", "day", "month"] {
+        let trends = page.get(&format!("/api/trends?bucket={bucket}")).await;
+        let counts = &trends["rows"][0].as_array().unwrap()[1..];
+        assert_eq!(counts, [json!("syslog"), json!(3), json!(1)], "{bucket}");
+    }
 }
 
 #[tokio::test]

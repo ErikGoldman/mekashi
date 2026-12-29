@@ -34,6 +34,20 @@ impl MemoryQueue {
         self.state.lock().unwrap().reverse_next = true;
     }
 
+    /// Puts the waiting messages in another order.
+    pub fn shuffle(&self, random: &mut fastrand::Rng) {
+        let mut state = self.state.lock().unwrap();
+        random.shuffle(state.waiting.make_contiguous());
+    }
+
+    /// Makes one of the waiting messages arrive again.
+    pub fn duplicate_one(&self, random: &mut fastrand::Rng) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(message) = random.choice(state.waiting.iter()).cloned() {
+            state.waiting.push_back(message);
+        }
+    }
+
     pub fn waiting(&self) -> usize {
         self.state.lock().unwrap().waiting.len()
     }
@@ -45,18 +59,42 @@ impl MemoryQueue {
     /// Delivers one batch and applies the handler's disposition.
     ///
     /// Returns `permanent` if the disposition does not list every message exactly once. The whole
-    /// batch is then retried, so a faulty handler loses nothing.
+    /// batch is then retried, so a faulty handler loses nothing. It is also retried if the caller
+    /// drops the delivery before it ends, like a process that stops.
     pub async fn deliver(&self, handler: &dyn Handler, max_batch: usize) -> Result<()> {
         let batch = self.state.lock().unwrap().take_batch(max_batch);
         if batch.is_empty() {
             return Ok(());
         }
-        let disposition = handler.handle(&batch).await;
+        let mut lease = Lease { queue: self, batch };
+        let disposition = handler.handle(&lease.batch).await;
+        let batch = std::mem::take(&mut lease.batch);
         self.state.lock().unwrap().apply(batch, &disposition)
     }
 }
 
+struct Lease<'a> {
+    queue: &'a MemoryQueue,
+    /// Empty once the handler has finished.
+    batch: Vec<Message>,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let batch = std::mem::take(&mut self.batch);
+        self.queue.state.lock().unwrap().retry(batch);
+    }
+}
+
 impl QueueState {
+    fn retry(&mut self, messages: impl IntoIterator<Item = Message>) {
+        self.waiting
+            .extend(messages.into_iter().map(|message| Message {
+                attempt: message.attempt + 1,
+                ..message
+            }));
+    }
+
     fn send(&mut self, body: &str) -> Result<()> {
         if body.len() >= MAX_MESSAGE_BYTES {
             return Err(InterfaceError::new(
@@ -97,11 +135,10 @@ impl QueueState {
 
     fn apply(&mut self, batch: Vec<Message>, disposition: &Disposition) -> Result<()> {
         let complete = disposition.lists_each_once(&batch);
-        for mut message in batch {
+        for message in batch {
             let id = &message.message_id;
             if !complete || disposition.retry.contains(id) {
-                message.attempt += 1;
-                self.waiting.push_back(message);
+                self.retry([message]);
             } else if disposition.dead_letter.contains(id) {
                 self.dead_letters.push(message);
             }

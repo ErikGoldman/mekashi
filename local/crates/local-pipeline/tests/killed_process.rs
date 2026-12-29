@@ -1,22 +1,40 @@
-//! Kills the real program while senders use it. Nothing it accepted may be lost (invariant I1), and
-//! every record must become events or a failure. All records are syslog, so those that go to the
-//! CloudTrail source fail.
+//! Kills the real programs while senders use them: sometimes all of them, and sometimes only the
+//! Python worker. Nothing that was accepted may be lost (invariant I1), and every record must end in
+//! a table, as an event or a failure. All records are syslog, so those that go to the CloudTrail
+//! source fail.
+//!
+//! `chaos.rs` finds more, because it chooses where a process stops. This test shows that the real
+//! queue, tables and processes behave like the ones there.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use local_pipeline::{Inspector, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings};
-use siem_contracts::RawObjectRef;
+use local_pipeline::{Inspector, LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings};
+use serde_json::{Value, json};
+use siem_contracts::interfaces::{Kv, QueryEngine};
+use siem_contracts::{QueryStatus, RawObjectRef, RawObjectStatus, kv_keys};
 
-const KILLS: u64 = 12;
+const KILLS: u64 = 8;
 const SENDERS: usize = 6;
 const LARGE_BODY_BYTES: usize = 200_000;
+/// Between two requests of a sender.
+const PAUSE: Duration = Duration::from_millis(20);
+/// By raw object, because one result cannot have a row for every record.
+const IN_TABLES: &str = "SELECT raw_object_id, list(DISTINCT record_id)
+    FROM (SELECT raw_object_id, record_id FROM events_current
+        UNION ALL SELECT raw_object_id, record_id FROM parse_failures)
+    GROUP BY raw_object_id";
+
+fn storage_worker() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../.venv/bin/storage-worker")
+}
 
 struct Program {
     process: Child,
@@ -26,7 +44,15 @@ struct Program {
 impl Program {
     fn start(data: &Path) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_local-pipeline"))
-            .args(["--port", "0", "--batch-interval-ms", "5", "--data"])
+            .args([
+                "--port",
+                "0",
+                "--batch-interval-ms",
+                "5",
+                "--storage-worker",
+            ])
+            .arg(storage_worker())
+            .arg("--data")
             .arg(data)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -42,6 +68,17 @@ impl Program {
             .expect("the program starts")
             .to_owned();
         Self { process, address }
+    }
+
+    /// The program starts another one when it needs it.
+    fn kill_storage_worker(&self) {
+        let tasks = format!("/proc/{}/task", self.process.id());
+        for task in fs::read_dir(tasks).unwrap() {
+            let children = fs::read_to_string(task.unwrap().path().join("children"));
+            for child in children.unwrap_or_default().split_whitespace() {
+                Command::new("kill").args(["-9", child]).status().unwrap();
+            }
+        }
     }
 
     /// SIGKILL, so the program cannot clean up.
@@ -71,6 +108,7 @@ fn send_until_killed(address: &str, next: &AtomicU64) -> HashMap<String, Vec<u8>
         };
         let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
         acknowledged.insert(answer["record_id"].as_str().unwrap().to_owned(), body);
+        thread::sleep(PAUSE);
     }
 }
 
@@ -86,7 +124,12 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
             let senders: Vec<_> = (0..SENDERS)
                 .map(|_| scope.spawn(|| send_until_killed(&address, &next)))
                 .collect();
-            thread::sleep(Duration::from_millis(60 + 53 * (kill % 7)));
+            // Long enough for some commits. The Python worker needs about a second to start.
+            thread::sleep(Duration::from_millis(900 + 210 * (kill % 7)));
+            if kill % 2 == 0 {
+                program.kill_storage_worker();
+                thread::sleep(Duration::from_millis(1_300));
+            }
             program.kill();
             for sender in senders {
                 acknowledged.extend(sender.join().unwrap());
@@ -98,36 +141,104 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
     let settings = PipelineSettings {
         data: folder.path().to_owned(),
         batch_interval: Duration::ZERO,
+        storage_worker: storage_worker(),
     };
     let pipeline = Arc::new(LocalPipeline::open(settings).await.unwrap());
-    while pipeline.step().await.unwrap() > 0 {}
-    for queue in [&pipeline.accepted, &pipeline.announced] {
-        let counts = queue.counts().await.unwrap();
-        let unfinished = counts.waiting + counts.in_progress + counts.dead_letter;
-        assert_eq!(unfinished, 0, "{}", queue.name);
-    }
+    finish(&pipeline).await;
+    let counts = "SELECT count(*), count(DISTINCT event_id) FROM events_current";
+    let counts = query(&pipeline, counts).await;
+    assert_eq!(counts[0][0], counts[0][1], "an event is there twice");
+    let copies = "SELECT count(*) FROM (SELECT 1 FROM stage_stats
+                  GROUP BY stage, source_id, stat_id HAVING count(*) > 1)";
+    assert_eq!(query(&pipeline, copies).await, [[json!(0)]]);
 
+    let in_tables: HashSet<String> = query(&pipeline, IN_TABLES)
+        .await
+        .into_iter()
+        .flat_map(|mut row| serde_json::from_value::<Vec<String>>(row.remove(1)).unwrap())
+        .collect();
     let inspector = Inspector::new(pipeline.clone());
-    let mut announced = HashSet::new();
-    for message in pipeline.announced.recent(u32::MAX).await.unwrap() {
-        let reference: RawObjectRef = serde_json::from_str(&message.body).unwrap();
-        if !announced.insert(reference.path.clone()) {
-            continue;
-        }
-        let (events, failures) = inspector.parse_results(&reference).await.unwrap();
-        let events = events.iter().map(|event| event.record_id.as_str());
-        let failures = failures.iter().map(|failure| failure.record_id.as_str());
-        let parsed: HashSet<&str> = events.chain(failures).collect();
+    // A record can be in two raw objects, and queries then show only one of its events.
+    for reference in raw_objects(&pipeline).await {
         for record in inspector.read(&reference).await.unwrap().records {
             let record_id = record.envelope_header().unwrap().record_id.to_string();
-            assert!(
-                parsed.contains(record_id.as_str()),
-                "{record_id} is not parsed"
-            );
+            assert!(in_tables.contains(&record_id), "{record_id} is in no table");
             if let Some(body) = acknowledged.remove(&record_id) {
                 assert!(record.body == body, "{record_id} changed");
             }
         }
     }
     assert!(acknowledged.is_empty(), "lost {:?}", acknowledged.keys());
+}
+
+/// Waits also for the messages whose next try is some seconds away.
+async fn finish(pipeline: &LocalPipeline) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        pipeline.step().await.unwrap();
+        let mut unfinished = 0;
+        for stage in LocalStage::ALL {
+            let queue = stage.input(&pipeline.queues);
+            let counts = queue.counts().await.unwrap();
+            assert_eq!(counts.dead_letter, 0, "{}", queue.name);
+            unfinished += counts.waiting + counts.in_progress;
+        }
+        if unfinished == 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{unfinished} are not finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn query(pipeline: &LocalPipeline, sql: &str) -> Vec<Vec<Value>> {
+    let request = json!({
+        "context": {
+            "request_id": "r1",
+            "trace_id": "00000000000000000000000000000001",
+            "stage": "console",
+        },
+        "sql": sql,
+        "max_cost_microusd": 0,
+    });
+    let engine = &pipeline.query_engine;
+    let request = serde_json::from_value(request).unwrap();
+    let query_id = engine.run(&request).await.unwrap();
+    while engine.status(&query_id).await.unwrap() == QueryStatus::Running {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut rows = Vec::new();
+    let mut page = None;
+    loop {
+        let read = engine.results(&query_id, page.as_deref()).await.unwrap();
+        rows.extend(read.rows);
+        page = read.next_page.map(|page| page.to_string());
+        if page.is_none() {
+            return rows;
+        }
+    }
+}
+
+async fn raw_objects(pipeline: &LocalPipeline) -> Vec<RawObjectRef> {
+    let mut found = Vec::new();
+    for source_id in ["syslog", "cloudtrail"] {
+        let partition = kv_keys::raw_object_statuses(&source_id.parse().unwrap());
+        let mut page = None;
+        loop {
+            let read = pipeline
+                .kv
+                .query(&partition, "", page.as_deref(), 500)
+                .await;
+            let read = read.unwrap();
+            found.extend(read.records.iter().map(|record| {
+                let status: RawObjectStatus = serde_json::from_str(&record.value).unwrap();
+                status.raw_object
+            }));
+            page = read.next_page;
+            if page.is_none() {
+                break;
+            }
+        }
+    }
+    found
 }

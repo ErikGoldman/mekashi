@@ -11,6 +11,7 @@ You need rustup, uv and Node 24.
 ```sh
 make setup
 make -j check   # everything but the proofs
+make chaos      # many more random crashes and errors between processes than in the check
 ```
 
 The decision programs in `core/` are written and proved in Rattle, which needs x86-64 Linux with AVX2,
@@ -27,7 +28,8 @@ make check-core
 make local      # then open http://127.0.0.1:4600
 ```
 
-The page sends sample logs and shows how they become raw files and then events. The data is in
+The page sends sample logs and shows how they become raw files, then events, and then rows in tables
+that you can search. A chart shows the counts over time. The data is in
 `.local-data/`. Delete that folder to start over, or to use a starter parser that you changed. You can also send your own logs, which stay on your machine:
 
 ```sh

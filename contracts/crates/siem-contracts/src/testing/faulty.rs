@@ -3,12 +3,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::Faults;
+use crate::decisions::{Decision, DecisionProgram, ProgramFailure};
 use crate::interfaces::{
     BlobPage, BlobStore, Kv, KvKey, KvPage, KvRecord, Queue, Secrets, SendFailure,
 };
 use crate::{BlobPath, Result, Timestamp};
 
-/// Adds planned faults to a real adapter, so that it can run the fault scenarios.
+/// Adds faults to anything behind an interface.
 pub struct Faulty<T> {
     pub faults: Faults,
     inner: Arc<T>,
@@ -20,6 +21,14 @@ impl<T> Faulty<T> {
             faults: Faults::default(),
             inner,
         }
+    }
+
+    pub fn with_faults(inner: Arc<T>, faults: Faults) -> Self {
+        Self { faults, inner }
+    }
+
+    pub fn inner(&self) -> &T {
+        &self.inner
     }
 }
 
@@ -116,5 +125,16 @@ impl<T: Secrets> Secrets for Faulty<T> {
         self.faults
             .around("secrets.get", self.inner.get(name))
             .await
+    }
+}
+
+#[async_trait]
+impl<D: Decision, T: DecisionProgram<D>> DecisionProgram<D> for Faulty<T> {
+    async fn ask(&self, question: &D::Question) -> std::result::Result<D::Answer, ProgramFailure> {
+        let work = async { Ok(self.inner.ask(question).await) };
+        self.faults
+            .around(D::PROGRAM, work)
+            .await
+            .unwrap_or(Err(ProgramFailure::Stopped))
     }
 }

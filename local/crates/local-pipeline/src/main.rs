@@ -15,6 +15,9 @@ struct Arguments {
     /// 0 picks a free port.
     #[arg(long, default_value_t = 4600)]
     port: u16,
+    /// The Python program that reads and writes the tables. `make setup` installs it.
+    #[arg(long, default_value = ".venv/bin/storage-worker")]
+    storage_worker: PathBuf,
     /// How long the batcher waits between batches. A longer wait puts more requests in one file.
     #[arg(long, default_value_t = 2000)]
     batch_interval_ms: u64,
@@ -31,6 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = Arc::new(
         LocalPipeline::open(PipelineSettings {
             data: arguments.data,
+            storage_worker: arguments.storage_worker,
             batch_interval: Duration::from_millis(arguments.batch_interval_ms),
         })
         .await?,

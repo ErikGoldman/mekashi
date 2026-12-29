@@ -754,6 +754,7 @@ async fn the_stand_ins_give_the_known_answers() {
     use siem_contracts::testing::*;
     check_stand_in(&UnverifiedRetention, raw_retention()).await;
     check_stand_in(&UnverifiedFraming, record_framing()).await;
+    check_stand_in(&UnverifiedCommitPlanner, commit_planner()).await;
     check_stand_in(&UnverifiedDisposition, batch_disposition()).await;
     check_stand_in(&UnverifiedInboxCleanup, inbox_cleanup()).await;
     check_stand_in(&UnverifiedSplit, batch_split()).await;

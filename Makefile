@@ -2,9 +2,10 @@
 # rustup installs cargo here, which is not always on the PATH.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: local setup setup-core check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports
+.PHONY: local setup setup-core check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports chaos
 
 local:
+	uv sync --all-packages --locked --quiet
 	cargo run --release -p local-pipeline
 
 setup:
@@ -37,6 +38,10 @@ check-python:
 check-typescript:
 	npx --no-install tsc --project .
 	npm test --workspaces --if-present
+
+# Disturbs every call between processes in many more ways than `make check` does.
+chaos:
+	CHAOS_RUNS=$${CHAOS_RUNS:-2000} cargo test --locked -p local-pipeline --test chaos
 
 check-cloud-imports:
 	uv run check-cloud-imports

@@ -4,7 +4,12 @@
 mod http;
 mod inspect;
 mod pipeline;
+mod seams;
+mod search;
+mod stage;
 
 pub use http::router;
 pub use inspect::{Inspector, RawFile};
-pub use pipeline::{LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings};
+pub use pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, install_local_settings};
+pub use seams::{Programs, Queues, Seams};
+pub use stage::LocalStage;

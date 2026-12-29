@@ -19,7 +19,7 @@ use siem_contracts::{
 use crate::LocalPipeline;
 
 const ROWS_SHOWN: u32 = 50;
-/// Totals cover about this many raw files, because Storage does not add them up yet.
+/// Totals cover about this many raw files, because the queue keeps its messages only for a while.
 const FILES_COUNTED: u32 = 5_000;
 /// For each record.
 const EVENTS_SHOWN: usize = 20;
@@ -51,7 +51,7 @@ impl Inspector {
         let pipeline = &self.pipeline;
         let raw_files = self.recent_raw_files().await?;
         let file_of_record = self.file_of_record(&raw_files).await;
-        let requests = pipeline.accepted.recent(ROWS_SHOWN).await?;
+        let requests = pipeline.queues.accepted.recent(ROWS_SHOWN).await?;
         let requests: Vec<Value> = requests
             .iter()
             .map(|message| request_row(message, &file_of_record))
@@ -67,11 +67,12 @@ impl Inspector {
         Ok(json!({
             "is_paused": pipeline.is_paused(),
             "queues": {
-                "accepted": counts_json(pipeline.accepted.counts().await?),
-                "parse": counts_json(pipeline.announced.counts().await?),
-                "parsed": counts_json(pipeline.parsed.counts().await?),
-                "staged_files": counts_json(pipeline.staged_files.counts().await?),
-                "stats": counts_json(pipeline.stats.counts().await?),
+                "accepted": counts_json(pipeline.queues.accepted.counts().await?),
+                "parse": counts_json(pipeline.queues.announced.counts().await?),
+                "parsed": counts_json(pipeline.queues.parsed.counts().await?),
+                "staged_files": counts_json(pipeline.queues.staged_files.counts().await?),
+                "committed": counts_json(pipeline.queues.committed.counts().await?),
+                "stats": counts_json(pipeline.queues.stats.counts().await?),
             },
             "requests": requests,
             "raw_files": raw_files,
@@ -81,7 +82,7 @@ impl Inspector {
     }
 
     pub async fn request(&self, message_id: &str) -> Result<Value> {
-        let message = self.pipeline.accepted.find(message_id).await?;
+        let message = self.pipeline.queues.accepted.find(message_id).await?;
         let mut details = json!({
             "message_id": message.message_id,
             "state": message.state.as_str(),
@@ -202,7 +203,7 @@ impl Inspector {
     }
 
     async fn parsed_batches(&self) -> Result<HashMap<Id, ParsedBatch>> {
-        let messages = self.pipeline.parsed.recent(FILES_COUNTED).await?;
+        let messages = self.pipeline.queues.parsed.recent(FILES_COUNTED).await?;
         Ok(messages
             .iter()
             .filter_map(|message| serde_json::from_str::<ParsedBatch>(&message.body).ok())
@@ -215,6 +216,7 @@ impl Inspector {
         let mut seen = HashSet::new();
         Ok(self
             .pipeline
+            .queues
             .announced
             .recent(ROWS_SHOWN)
             .await?
@@ -279,7 +281,7 @@ impl Inspector {
     async fn totals(&self) -> Result<Vec<SourceTotals>> {
         let mut counted = HashSet::new();
         let mut totals: BTreeMap<String, SourceTotals> = BTreeMap::new();
-        for message in self.pipeline.stats.recent(2 * FILES_COUNTED).await? {
+        for message in self.pipeline.queues.stats.recent(2 * FILES_COUNTED).await? {
             let Ok(stat) = serde_json::from_str::<StageStat>(&message.body) else {
                 continue;
             };

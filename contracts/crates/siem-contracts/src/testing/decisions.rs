@@ -5,10 +5,11 @@ use async_trait::async_trait;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
-    Accounting, BatchDisposition, BatchFacts, BatchPlan, BatchSplit, Decision, DecisionProgram,
-    Destination, FramingAnswer, FramingQuestion, InboxCleanup, InboxDecision, InboxFacts,
-    ParseAccounting, ParseOutput, ProgramFailure, Progress, RawRetention, RecordFraming,
-    RecordState, RetentionDecision, RetentionFacts, SplitFacts, SplitPlan,
+    Accounting, BatchDisposition, BatchFacts, BatchPlan, BatchSplit, CommitFacts, CommitPlan,
+    CommitPlanner, Decision, DecisionProgram, Destination, FramingAnswer, FramingQuestion,
+    InboxCleanup, InboxDecision, InboxFacts, ParseAccounting, ParseOutput, ProgramFailure,
+    Progress, RawRetention, RecordFraming, RecordState, RetentionDecision, RetentionFacts,
+    SplitFacts, SplitPlan,
 };
 use crate::raw_object::{MAGIC, RawRecord};
 
@@ -201,6 +202,24 @@ impl DecisionProgram<ParseAccounting> for UnverifiedAccounting {
             Accounting::Complete
         } else {
             Accounting::Incomplete
+        })
+    }
+}
+
+/// Really plans commits, so Storage can be tested without V4.
+#[derive(Clone, Copy)]
+pub struct UnverifiedCommitPlanner;
+
+#[async_trait]
+impl DecisionProgram<CommitPlanner> for UnverifiedCommitPlanner {
+    async fn ask(&self, facts: &CommitFacts) -> Result<CommitPlan, ProgramFailure> {
+        let incoming = &facts.incoming;
+        Ok(match &facts.active {
+            None => CommitPlan::Append,
+            Some(active) if incoming.promotion_seq > active.promotion_seq => CommitPlan::Replace,
+            Some(active) if incoming.promotion_seq < active.promotion_seq => CommitPlan::Skip,
+            Some(active) if incoming.parser_id == active.parser_id => CommitPlan::Skip,
+            Some(_) => CommitPlan::Inconsistent,
         })
     }
 }

@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
-use siem_contracts::{BlobPath, ErrorKind, InterfaceError};
+use siem_contracts::{BlobPath, ErrorKind, InterfaceError, QueryPage};
 
+use crate::search::{EventSearch, TrendRequest, find_events, trends};
 use crate::{Inspector, LocalPipeline};
 
 const PAGE: &str = include_str!("../ui/index.html");
@@ -34,6 +35,8 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         .route("/api/overview", get(overview))
         .route("/api/requests/{message_id}", get(request))
         .route("/api/raw-files/{*path}", get(raw_file))
+        .route("/api/events", get(search_events))
+        .route("/api/trends", get(show_trends))
         .route("/api/samples", get(samples))
         .route("/api/pause", post(pause))
         .route("/api/resume", post(resume))
@@ -74,6 +77,22 @@ async fn raw_file(State(app): State<Arc<App>>, Path(path): Path<String>) -> ApiR
     let path = BlobPath::try_from(path)
         .map_err(|error| InterfaceError::new(ErrorKind::NotFound, error.to_string()))?;
     Ok(Json(app.inspector.raw_file(&path).await?))
+}
+
+async fn search_events(
+    State(app): State<Arc<App>>,
+    Query(search): Query<EventSearch>,
+) -> Result<Json<QueryPage>, ApiError> {
+    Ok(Json(
+        find_events(&app.pipeline.query_engine, &search).await?,
+    ))
+}
+
+async fn show_trends(
+    State(app): State<Arc<App>>,
+    Query(request): Query<TrendRequest>,
+) -> Result<Json<QueryPage>, ApiError> {
+    Ok(Json(trends(&app.pipeline.query_engine, &request).await?))
 }
 
 async fn samples() -> Json<Value> {

@@ -16,14 +16,20 @@ ingest = { path = "../../../ingest/crates/ingest" }
 local-adapters = { path = "../../../adapters/crates/local-adapters" }
 serde_json = "1.0.157"
 parsers = { path = "../../../parsers/crates/parsers" }
-# "testing" has the unverified stand-ins for the Rattle programs, which do not exist yet.
+# "testing" has the stand-ins for the Rattle programs, so nobody needs the compiler for this.
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
+storage = { path = "../../../storage/crates/storage" }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
+uuid = { version = "1.26.1", features = ["v4"] }
 serde = "1.0.230"
 
 [dev-dependencies]
+async-trait = "0.1.95"
+futures = "0.3.33"
+fastrand = "2.3.0"
+storage = { path = "../../../storage/crates/storage", features = ["testing"] }
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
 ureq = "3.6.1"

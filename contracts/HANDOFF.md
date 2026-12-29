@@ -33,7 +33,7 @@ on a guess.
 | The history of parsers: tests, promotion state and who approved it. `ActiveParser` has only the one in use | G, H, L |
 | Writing a secret. `Secrets` can only read, but the console stores model credentials | B, L |
 | The messages of V8, V10 to V14 and V16. The others are in `DECISION_MESSAGES.md` | D, E, H to K |
-| The messages between Rust and Storage's Python worker. Only H needs them | H |
+| Which parser version a `StagedFile` belongs to. Without it, a replay cannot take away the parse failures of the older parser | G, H |
 
 ## Assumptions
 
