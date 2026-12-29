@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "ingest_trace",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

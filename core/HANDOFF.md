@@ -10,13 +10,16 @@
 | V18 `batch_split` | The same |
 | V19 `parse_accounting` | The same |
 | V20 `commit_trace` | Proved and tested from outside. Only tests use it |
+| V21 `ingest_trace` | The same |
 | V1, V5, V6 | Not started. Their stages do not exist |
 
 - `messages/` has what every program needs: splitting a request, reading numbers, texts and lists, and
   messages on standard input and output. `lemmas/Lists.antt` proves that a list can be read in only one way.
 - `commits/` has the rule for versions, which V4 and V20 share.
-- `commit_trace/` shows how to prove a protocol between processes: the steps in `specs/`, what they
-  guarantee in `proofs/Meaning.antt`, and a program that checks a record of real steps.
+- `ingest_trace/` and `commit_trace/` show how to prove a protocol between processes: the steps in `specs/`,
+  what they guarantee in `proofs/Meaning.antt`, and a program that checks a record of real steps. Start with
+  `ingest_trace/`, which is simpler. The chaos test writes the record, in
+  `local/crates/local-pipeline/tests/chaos/journal/`.
 - `crates/decision-programs` is the Rust client. It starts a program, gives it a time limit, and starts a
   new one after any failure.
 - `raw_retention/` shows the pattern for the next program: the rule in `specs/`, the code in `src/`.

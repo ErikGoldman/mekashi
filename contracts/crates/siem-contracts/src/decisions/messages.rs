@@ -425,3 +425,51 @@ message! {
     #[derive(Copy)]
     pub enum TraceVerdict { Follows, Breaks }
 }
+
+decision! {
+    /// V21. For tests, not for services. Checks a record of what Ingest did with one log against the
+    /// protocol that is proved to lose nothing.
+    IngestTrace, "ingest_trace", IngestTraceFacts => TraceVerdict
+}
+
+message! {
+    pub struct IngestTraceFacts {
+        /// In the order in which they took effect.
+        pub steps: Vec<IngestStep>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct IngestStep {
+        pub kind: IngestStepKind,
+        /// Which raw file or which waiting body, counted from 0. A kind that is about neither does
+        /// not use it.
+        pub place: u64,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum IngestStepKind {
+        /// The body was too large for a message, and waits in blob storage.
+        BodySaved,
+        /// The queue has a message with the whole log.
+        SentWhole,
+        /// The queue has a message that says where the body waits.
+        SentWithBody,
+        /// The sender was told that the log is safe, and may forget it.
+        Acknowledged,
+        /// A raw file has the log.
+        FileSaved,
+        /// The raw file has a status, without which nothing is ever deleted.
+        StatusCreated,
+        /// The parsers have a message about the raw file.
+        FileAnnounced,
+        /// A message with the log is gone from the queue.
+        Finished,
+        /// The waiting body may be deleted later.
+        BodyMarked,
+        BodyDeleted,
+    }
+}

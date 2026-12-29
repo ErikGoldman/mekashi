@@ -1,0 +1,212 @@
+-- What the protocol guarantees, for any number of workers, crashes, late messages and repeated messages.
+--
+-- Each promise is about every list of steps that follows the protocol. By `so_does_its_beginning` it also
+-- holds at every moment before the end.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.ingest_trace.specs use
+    Step, body_waits, did, did_any, follows, follows_from, is_allowed, was_sent
+
+did_more : (kind place : ℕ) (past : List Step) (step : Step)
+    → did kind place (past ++ [ step ]) ≡ (did kind place past || (eqb step.kind kind && eqb step.place place))
+did_more kind place [] step = grind
+did_more kind place (first ∷ rest) step = grind (did_more kind place rest step)
+
+did_any_more : (kind : ℕ) (past : List Step) (step : Step)
+    → did_any kind (past ++ [ step ]) ≡ (did_any kind past || eqb step.kind kind)
+did_any_more kind [] step = grind
+did_any_more kind (first ∷ rest) step = grind (did_any_more kind rest step)
+
+did_some : (kind place : ℕ) (past : List Step) → did kind place past ≡ true → did_any kind past ≡ true
+did_some kind place [] nothing = grind (nothing)
+did_some kind place (first ∷ rest) there = by_first (eqb first.kind kind) refl (did_some kind place rest)
+  where
+    by_first : (is_first : Bool) → eqb first.kind kind ≡ is_first
+        → (did kind place rest ≡ true → did_any kind rest ≡ true) → did_any kind (first ∷ rest) ≡ true
+    by_first true is _ = grind (is)
+    by_first false is in_rest = grind (is, in_rest (grind (is, there)))
+
+-- What each step needs is still true afterwards, because every step stays done.
+abbrev pub Holds : List Step → Type 0
+Holds past =
+    ((place : ℕ) → did 2 place past ≡ true → did 0 place past ≡ true)
+    × (did_any 3 past ≡ true → was_sent past ≡ true)
+    × (did_any 4 past ≡ true → was_sent past ≡ true)
+    × ((place : ℕ) → did 5 place past ≡ true → did 4 place past ≡ true)
+    × ((place : ℕ) → did 6 place past ≡ true → did 5 place past ≡ true)
+    × (did_any 7 past ≡ true → did_any 6 past ≡ true)
+    × (did_any 8 past ≡ true → did_any 6 past ≡ true)
+    × ((place : ℕ) → did 9 place past ≡ true → did 8 place past ≡ true)
+
+did_stays : (kind place : ℕ) (past : List Step) (step : Step)
+    → did kind place past ≡ true → did kind place (past ++ [ step ]) ≡ true
+did_stays kind place past step there = grind (did_more kind place past step, there)
+
+did_any_stays : (kind : ℕ) (past : List Step) (step : Step)
+    → did_any kind past ≡ true → did_any kind (past ++ [ step ]) ≡ true
+did_any_stays kind past step there = grind (did_any_more kind past step, there)
+
+was_sent_stays : (past : List Step) (step : Step) → was_sent past ≡ true → was_sent (past ++ [ step ]) ≡ true
+was_sent_stays past step sent = grind (did_any_more 1 past step, did_any_more 2 past step, sent)
+
+either : {Goal : Type 0} (old new : Bool) → (old || new) ≡ true → (old ≡ true → Goal) → (new ≡ true → Goal) → Goal
+either true _ _ if_old _ = if_old refl
+either false true _ _ if_new = if_new refl
+either false false neither _ _ = grind (neither)
+
+place_needs : (kind needed : ℕ) (past : List Step) (step : Step)
+    → ((place : ℕ) → did kind place past ≡ true → did needed place past ≡ true)
+    → (eqb step.kind kind ≡ true → did needed step.place past ≡ true)
+    → (place : ℕ) → did kind place (past ++ [ step ]) ≡ true → did needed place (past ++ [ step ]) ≡ true
+place_needs kind needed past step before now place there =
+    either (did kind place past) (eqb step.kind kind && eqb step.place place)
+      (sym (did_more kind place past step) ∙ there)
+      (λ old. did_stays needed place past step (before place old))
+      (λ new. did_stays needed place past step (moved new))
+  where
+    moved : (eqb step.kind kind && eqb step.place place) ≡ true → did needed place past ≡ true
+    moved new =
+        let same : step.place ≡ place = grind (new) in
+        subst (λ at. did needed at past ≡ true) same (now (grind (new)))
+
+any_needs_sent : (kind : ℕ) (past : List Step) (step : Step)
+    → (did_any kind past ≡ true → was_sent past ≡ true) → (eqb step.kind kind ≡ true → was_sent past ≡ true)
+    → did_any kind (past ++ [ step ]) ≡ true → was_sent (past ++ [ step ]) ≡ true
+any_needs_sent kind past step before now there =
+    either (did_any kind past) (eqb step.kind kind) (sym (did_any_more kind past step) ∙ there)
+      (λ old. was_sent_stays past step (before old)) (λ new. was_sent_stays past step (now new))
+
+any_needs_announced : (kind : ℕ) (past : List Step) (step : Step)
+    → (did_any kind past ≡ true → did_any 6 past ≡ true) → (eqb step.kind kind ≡ true → did_any 6 past ≡ true)
+    → did_any kind (past ++ [ step ]) ≡ true → did_any 6 (past ++ [ step ]) ≡ true
+any_needs_announced kind past step before now there =
+    either (did_any kind past) (eqb step.kind kind) (sym (did_any_more kind past step) ∙ there)
+      (λ old. did_any_stays 6 past step (before old)) (λ new. did_any_stays 6 past step (now new))
+
+after_step : (past : List Step) (step : Step) → is_allowed past step ≡ true → Holds past → Holds (past ++ [ step ])
+after_step past step allowed (named, told, saved, status, announced, finished, marked, deleted) =
+    ( place_needs 2 0 past step named (λ is. grind (is, allowed))
+    , any_needs_sent 3 past step told (λ is. grind (is, allowed))
+    , any_needs_sent 4 past step saved (λ is. grind (is, allowed))
+    , place_needs 5 4 past step status (λ is. grind (is, allowed))
+    , place_needs 6 5 past step announced (λ is. grind (is, allowed))
+    , any_needs_announced 7 past step finished (λ is. grind (is, allowed))
+    , any_needs_announced 8 past step marked (λ is. grind (is, allowed))
+    , place_needs 9 8 past step deleted (λ is. grind (is, allowed)) )
+
+holds_from : (past steps : List Step) → follows_from past steps ≡ true → Holds past → Holds (past ++ steps)
+holds_from past [] _ holds = subst Holds (sym (append-nil past)) holds
+holds_from past (step ∷ rest) so holds =
+    let allowed : is_allowed past step ≡ true = grind (so) in
+    let same : (past ++ [ step ]) ++ rest ≡ past ++ (step ∷ rest) = grind (append_assoc) in
+    subst Holds same (holds_from (past ++ [ step ]) rest (grind (so)) (after_step past step allowed holds))
+
+holds_for : (steps : List Step) → follows steps ≡ true → Holds steps
+holds_for steps so = holds_from [] steps so (nowhere, nothing, nothing, nowhere, nowhere, nothing, nothing, nowhere)
+  where
+    nowhere : {Goal : Type 0} → (place : ℕ) → false ≡ true → Goal
+    nowhere place impossible = grind (impossible)
+    nothing : {Goal : Type 0} → false ≡ true → Goal
+    nothing impossible = grind (impossible)
+
+-- ---- The guarantees
+
+so_does_from : (past beginning rest : List Step)
+    → follows_from past (beginning ++ rest) ≡ true → follows_from past beginning ≡ true
+so_does_from past [] rest _ = refl
+so_does_from past (step ∷ beginning) rest so =
+    let later = so_does_from (past ++ [ step ]) beginning rest (grind (so)) in
+    grind (so, later)
+
+-- What holds for every record of steps holds at every moment.
+pub so_does_its_beginning : (beginning rest : List Step) → follows (beginning ++ rest) ≡ true → follows beginning ≡ true
+so_does_its_beginning beginning rest so = so_does_from [] beginning rest so
+
+-- Parsers were told of a raw file that has the log.
+abbrev pub IsInAnnouncedFile : List Step → Type 0
+IsInAnnouncedFile steps =
+    (file : ℕ) × (did 4 file steps ≡ true) × (did 5 file steps ≡ true) × (did 6 file steps ≡ true)
+
+-- Every message of the log is still in the queue, there is at least one, and no body that a message
+-- names was deleted.
+abbrev pub IsWaiting : List Step → Type 0
+IsWaiting steps =
+    (was_sent steps ≡ true) × (did_any 7 steps ≡ false)
+    × ((place : ℕ) → did 2 place steps ≡ true → body_waits place steps ≡ true)
+
+which : (kind : ℕ) (past : List Step) → did_any kind past ≡ true → (place : ℕ) × (did kind place past ≡ true)
+which kind [] nothing = grind (nothing)
+which kind (first ∷ rest) there = by_first (eqb first.kind kind) refl (which kind rest)
+  where
+    later : (place : ℕ) × (did kind place rest ≡ true) → (place : ℕ) × (did kind place (first ∷ rest) ≡ true)
+    later (place, there) = (place, grind (there))
+    by_first : (is_first : Bool) → eqb first.kind kind ≡ is_first
+        → (did_any kind rest ≡ true → (place : ℕ) × (did kind place rest ≡ true))
+        → (place : ℕ) × (did kind place (first ∷ rest) ≡ true)
+    by_first true is _ = (first.place, grind (is))
+    by_first false is in_rest = later (in_rest (grind (is, there)))
+
+-- Parsers hear only of a raw file that has the log and a status.
+pub announced_file_is_complete : (steps : List Step) (file : ℕ) → follows steps ≡ true → did 6 file steps ≡ true
+    → (did 4 file steps ≡ true) × (did 5 file steps ≡ true)
+announced_file_is_complete steps file so there =
+    let holds = holds_for steps so in
+    let status = holds.4 file there in
+    (holds.3 file status, status)
+
+in_announced_file : (steps : List Step) → follows steps ≡ true → did_any 6 steps ≡ true → IsInAnnouncedFile steps
+in_announced_file steps so there =
+    let file = which 6 steps there in
+    let complete = announced_file_is_complete steps file.0 so file.1 in
+    (file.0, complete.0, complete.1, file.1)
+
+-- A message is gone only if the log is in a raw file that parsers were told of.
+pub finished_is_safe : (steps : List Step)
+    → follows steps ≡ true → did_any 7 steps ≡ true → IsInAnnouncedFile steps
+finished_is_safe steps so finished = in_announced_file steps so ((holds_for steps so).5 finished)
+
+-- A waiting body is deleted only if the log is in a raw file that parsers were told of.
+pub deleted_is_safe : (steps : List Step) (place : ℕ)
+    → follows steps ≡ true → did 9 place steps ≡ true → IsInAnnouncedFile steps
+deleted_is_safe steps place so deleted =
+    let holds = holds_for steps so in
+    in_announced_file steps so (holds.6 (did_some 8 place steps (holds.7 place deleted)))
+
+-- Raw files have only logs that were sent.
+pub saved_was_sent : (steps : List Step) → follows steps ≡ true → did_any 4 steps ≡ true → was_sent steps ≡ true
+saved_was_sent steps so saved = (holds_for steps so).2 saved
+
+-- A log that was sent is never lost: it is in a raw file that parsers were told of, or it can still get there.
+pub nothing_is_lost : (steps : List Step)
+    → follows steps ≡ true → was_sent steps ≡ true → IsInAnnouncedFile steps ⊎ IsWaiting steps
+nothing_is_lost steps so sent = by_announced (did_any 6 steps) refl (holds_for steps so)
+  where
+    by_announced : (is_announced : Bool) → did_any 6 steps ≡ is_announced → Holds steps
+        → IsInAnnouncedFile steps ⊎ IsWaiting steps
+    by_announced true is _ = inl (in_announced_file steps so is)
+    by_announced false none holds = inr (sent, not_finished (did_any 7 steps) refl, waits)
+      where
+        not_finished : (is_finished : Bool) → did_any 7 steps ≡ is_finished → did_any 7 steps ≡ false
+        not_finished true is = grind (none, holds.5 is)
+        not_finished false is = is
+        not_deleted : (place : ℕ) (is_deleted : Bool) → did 9 place steps ≡ is_deleted → did 9 place steps ≡ false
+        not_deleted place true is = grind (none, holds.6 (did_some 8 place steps (holds.7 place is)))
+        not_deleted place false is = is
+        waits : (place : ℕ) → did 2 place steps ≡ true → body_waits place steps ≡ true
+        waits place there = grind (holds.0 place there, not_deleted place (did 9 place steps) refl)
+
+-- The same for every log that a sender may forget.
+pub no_acknowledged_log_is_lost : (steps : List Step)
+    → follows steps ≡ true → did_any 3 steps ≡ true → IsInAnnouncedFile steps ⊎ IsWaiting steps
+no_acknowledged_log_is_lost steps so told = nothing_is_lost steps so ((holds_for steps so).1 told)

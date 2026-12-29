@@ -7,9 +7,10 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use crate::decisions::{
     Accounting, BatchDisposition, BatchFacts, BatchPlan, BatchSplit, CommitFacts, CommitPlan,
     CommitPlanner, CommitTrace, Decision, DecisionProgram, Destination, FramingAnswer,
-    FramingQuestion, InboxCleanup, InboxDecision, InboxFacts, ParseAccounting, ParseOutput,
-    ParserVersion, ProgramFailure, Progress, RawRetention, RecordFraming, RecordState,
-    RetentionDecision, RetentionFacts, SplitFacts, SplitPlan, StepKind, TraceFacts, TraceVerdict,
+    FramingQuestion, InboxCleanup, InboxDecision, InboxFacts, IngestStepKind, IngestTrace,
+    IngestTraceFacts, ParseAccounting, ParseOutput, ParserVersion, ProgramFailure, Progress,
+    RawRetention, RecordFraming, RecordState, RetentionDecision, RetentionFacts, SplitFacts,
+    SplitPlan, StepKind, TraceFacts, TraceVerdict,
 };
 use crate::raw_object::{MAGIC, RawRecord};
 
@@ -265,6 +266,39 @@ impl DecisionProgram<CommitTrace> for UnverifiedCommitTrace {
                 }
                 StepKind::CommitTried | StepKind::Finished => {}
             }
+        }
+        Ok(TraceVerdict::Follows)
+    }
+}
+
+/// Really checks records of what Ingest did, so the chaos test can run without V21.
+#[derive(Clone, Copy)]
+pub struct UnverifiedIngestTrace;
+
+#[async_trait]
+impl DecisionProgram<IngestTrace> for UnverifiedIngestTrace {
+    async fn ask(&self, trace: &IngestTraceFacts) -> Result<TraceVerdict, ProgramFailure> {
+        use IngestStepKind::*;
+        let mut done = HashSet::new();
+        let mut kinds_done = HashSet::new();
+        for step in &trace.steps {
+            let did = |kind| done.contains(&(kind as u8, step.place));
+            let did_any = |kind| kinds_done.contains(&(kind as u8));
+            let is_allowed = match step.kind {
+                SentWhole => true,
+                BodySaved => !did(BodyDeleted),
+                SentWithBody => did(BodySaved) && !did(BodyDeleted),
+                Acknowledged | FileSaved => did_any(SentWhole) || did_any(SentWithBody),
+                StatusCreated => did(FileSaved),
+                FileAnnounced => did(StatusCreated),
+                Finished | BodyMarked => did_any(FileAnnounced),
+                BodyDeleted => did(BodyMarked),
+            };
+            if !is_allowed {
+                return Ok(TraceVerdict::Breaks);
+            }
+            done.insert((step.kind as u8, step.place));
+            kinds_done.insert(step.kind as u8);
         }
         Ok(TraceVerdict::Follows)
     }

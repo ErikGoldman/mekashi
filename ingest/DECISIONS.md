@@ -23,6 +23,9 @@
   a trend can be slightly high after an outage. Refused requests are not counted.
 - **There is no ingest cap and no `429`**, because budgets only alert.
 
+- **The order of the steps is proved to lose nothing.** `core/PROPERTIES.md` says which step needs which, and
+  the chaos test checks that Ingest keeps to it.
+
 ## Deleting raw objects
 
 - **Ingest creates the status of a raw object before it announces the object**, with every record

@@ -1,0 +1,101 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.ingest_trace.types use trace-Step as Step, trace-Trace as Trace
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+
+-- ---- The protocol
+--
+-- It is about one log. Its sender may repeat the request, so the log can have several messages, several
+-- waiting bodies and several raw files. `place` says which body or which file. The kinds are:
+--
+--   0 body saved      the body was too large for a message, and waits in blob storage
+--   1 sent whole      a message has the log
+--   2 sent with body  a message says where the body waits
+--   3 acknowledged    the sender was told that the log is safe, and may forget it
+--   4 file saved      a raw file has the log
+--   5 status created  the raw file has a status, without which nothing is ever deleted
+--   6 file announced  the parsers were told of the raw file
+--   7 finished        a message is gone from the queue
+--   8 body marked     the waiting body may be deleted later
+--   9 body deleted
+--
+-- Every step stays done, so the state is the list of the steps so far. A worker may stop anywhere, and a
+-- step may be repeated. So a crash, a late message, a repeated message and two workers at once need no
+-- steps of their own.
+
+abbrev pub did : (kind place : ℕ) → List Step → Bool
+did _ _ [] = false
+did kind place (step ∷ rest) = (eqb step.kind kind && eqb step.place place) || did kind place rest
+
+abbrev pub did_any : (kind : ℕ) → List Step → Bool
+did_any _ [] = false
+did_any kind (step ∷ rest) = eqb step.kind kind || did_any kind rest
+
+abbrev pub was_sent : List Step → Bool
+was_sent past = did_any 1 past || did_any 2 past
+
+abbrev pub body_waits : (place : ℕ) → List Step → Bool
+body_waits place past = did 0 place past && not (did 9 place past)
+
+abbrev pub is_allowed : List Step → Step → Bool
+is_allowed past step =
+    cond (eqb step.kind 0) (not (did 9 step.place past))
+      (cond (eqb step.kind 2) (body_waits step.place past)
+        (cond (eqb step.kind 3 || eqb step.kind 4) (was_sent past)
+          (cond (eqb step.kind 5) (did 4 step.place past)
+            (cond (eqb step.kind 6) (did 5 step.place past)
+              (cond (eqb step.kind 7 || eqb step.kind 8) (did_any 6 past)
+                (cond (eqb step.kind 9) (did 8 step.place past) true))))))
+
+abbrev pub follows_from : (past : List Step) → List Step → Bool
+follows_from _ [] = true
+follows_from past (step ∷ rest) = is_allowed past step && follows_from (past ++ [ step ]) rest
+
+abbrev pub follows : List Step → Bool
+follows steps = follows_from [] steps
+
+-- ---- The bytes of a request
+
+abbrev pub step_bytes : Step → List ℕ
+step_bytes step = step.kind ∷ little_endian 8 step.place
+
+abbrev pub StepFits : Step → Type 0
+StepFits step = (step.kind < 10) × (step.place < 2 ^ 64)
+
+abbrev pub trace_bytes : Trace → List ℕ
+trace_bytes trace = little_endian 4 (length trace.steps) ++ all_bytes step_bytes trace.steps
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Trace → Type 0
+IsValid trace = (length trace.steps < 2 ^ 32) × All StepFits trace.steps
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Trace → Type 0
+IsRequest = IsRequestFor trace_bytes IsValid
+
+-- ---- What the program answers. 0 follows the protocol, and 1 breaks it.
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor trace_bytes IsValid λ trace. λ answer. answer ≡ [ cond (follows trace.steps) 0 1 ]
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsTrace : List ℕ → Option Trace → Type 0
+ReadsTrace bytes (Some trace) = IsValid trace × (bytes ≡ trace_bytes trace)
+ReadsTrace bytes None = (trace : Trace) → IsValid trace → bytes ≢ trace_bytes trace
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Trace) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (trace : Trace) → ¬ (IsRequest message request_id trace)

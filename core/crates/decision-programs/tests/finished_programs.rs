@@ -12,7 +12,8 @@ use siem_contracts::identity::sha256;
 use siem_contracts::raw_object::{MAGIC, RawRecord};
 use siem_contracts::testing::{
     UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition,
-    UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
+    UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedIngestTrace, UnverifiedRetention,
+    UnverifiedSplit,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
@@ -167,6 +168,7 @@ async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<ParseAccounting>().await;
     gives_the_known_answers::<CommitPlanner>().await;
     gives_the_known_answers::<CommitTrace>().await;
+    gives_the_known_answers::<IngestTrace>().await;
 }
 
 #[tokio::test]
@@ -179,6 +181,7 @@ async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<ParseAccounting>().await;
     refuses_damaged_requests_and_goes_on::<CommitPlanner>().await;
     refuses_damaged_requests_and_goes_on::<CommitTrace>().await;
+    refuses_damaged_requests_and_goes_on::<IngestTrace>().await;
 }
 
 #[tokio::test]
@@ -265,6 +268,13 @@ async fn commit_planner_agrees_with_the_stand_in_on_many_cases() {
 #[tokio::test(flavor = "multi_thread")]
 async fn commit_trace_agrees_with_the_stand_in_on_many_cases() {
     let answers = agrees_with_the_stand_in(UnverifiedCommitTrace, random_trace, 400_000).await;
+    let following = count(&answers, |answer| *answer == TraceVerdict::Follows);
+    assert!((40_000..360_000).contains(&following), "{following}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ingest_trace_agrees_with_the_stand_in_on_many_cases() {
+    let answers = agrees_with_the_stand_in(UnverifiedIngestTrace, random_log, 400_000).await;
     let following = count(&answers, |answer| *answer == TraceVerdict::Follows);
     assert!((40_000..360_000).contains(&following), "{following}");
 }
@@ -420,6 +430,35 @@ fn random_trace(random: &mut fastrand::Rng) -> TraceFacts {
         });
     }
     TraceFacts { steps }
+}
+
+/// The usual steps for one or two copies of a log, some of which are missing, repeated or moved.
+fn random_log(random: &mut fastrand::Rng) -> IngestTraceFacts {
+    use IngestStepKind::*;
+    let mut steps = Vec::new();
+    for place in 0..random.u64(1..=2) {
+        let sending: &[IngestStepKind] = match random.bool() {
+            true => &[SentWhole],
+            false => &[BodySaved, SentWithBody],
+        };
+        let storing = [FileSaved, StatusCreated, FileAnnounced];
+        let ending = [Acknowledged, BodyMarked, Finished, BodyDeleted];
+        for kind in [sending, &storing, &ending].concat() {
+            steps.push(IngestStep { kind, place });
+        }
+    }
+    for _ in 0..random.usize(0..=2) {
+        let from = random.usize(0..steps.len());
+        let to = random.usize(0..steps.len());
+        match random.u8(0..4) {
+            0 => drop(steps.remove(from)),
+            1 => steps.insert(to, steps[from]),
+            2 => steps.swap(from, to),
+            _ => steps[from].place = random.u64(0..=2),
+        }
+    }
+    steps.truncate(random.usize(0..=steps.len()));
+    IngestTraceFacts { steps }
 }
 
 fn random_sizes(random: &mut fastrand::Rng) -> SplitFacts {

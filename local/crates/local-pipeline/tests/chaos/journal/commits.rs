@@ -1,21 +1,18 @@
-//! Writes down what really happened between Storage, its queue and the events table, below all
-//! disturbances. V20 then checks it against the protocol that is proved to lose nothing.
+//! What happened between Storage, its queue and the events table. V20 checks it.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use async_trait::async_trait;
 use serde::Deserialize;
 use siem_contracts::decisions::{
     DecisionProgram, ParserVersion, StepKind, TraceFacts, TraceStep, TraceVerdict,
 };
-use siem_contracts::interfaces::{Disposition, Handler, Message, Queue, SendFailure};
 use siem_contracts::testing::UnverifiedCommitTrace;
-use siem_contracts::{BatchCommitted, Id, Result, SnapshotId, TableName};
-use storage::{Commit, PastCommits, Tables};
+use siem_contracts::{BatchCommitted, Id, SnapshotId};
+use storage::Commit;
 
 #[derive(Default)]
-pub struct Journal {
+pub struct CommitJournal {
     entries: Mutex<Vec<Entry>>,
 }
 
@@ -50,7 +47,32 @@ struct ParsedBy {
     parser_id: Id,
 }
 
-impl Journal {
+impl CommitJournal {
+    pub fn asked_for(&self, parsed_batch: &str) {
+        self.write(Entry::Sent(item(parsed_batch)));
+    }
+
+    pub fn finished(&self, parsed_batch: &str) {
+        self.write(Entry::Finished(item(parsed_batch)));
+    }
+
+    pub fn announced(&self, batch_committed: &str) {
+        let committed: BatchCommitted = serde_json::from_str(batch_committed).unwrap();
+        self.write(Entry::Announced {
+            raw_object_id: committed.raw_object_id,
+            snapshot_id: committed.snapshot_id,
+        });
+    }
+
+    pub fn tried(&self, commit: &Commit, landed: Option<SnapshotId>) {
+        let items = commit.items.iter().cloned().map(serde_json::from_value);
+        self.write(Entry::CommitTried {
+            base: commit.base.clone(),
+            items: items.collect::<serde_json::Result<_>>().unwrap(),
+            landed,
+        });
+    }
+
     fn write(&self, entry: Entry) {
         self.entries.lock().unwrap().push(entry);
     }
@@ -186,107 +208,6 @@ fn step(kind: StepKind, snapshot: u64, version: Option<&ParsedBy>) -> TraceStep 
             parser_id: version.map_or(String::new(), |v| v.parser_id.to_string()),
             promotion_seq: version.map_or(0, |v| v.promotion_seq),
         },
-    }
-}
-
-/// The events table and the others, with a note of each commit to the events.
-pub struct RecordedTables<T> {
-    pub inner: Arc<T>,
-    pub journal: Arc<Journal>,
-}
-
-#[async_trait]
-impl<T: Tables> Tables for RecordedTables<T> {
-    async fn commits_after(
-        &self,
-        table: TableName,
-        snapshot_id: Option<&SnapshotId>,
-    ) -> Result<PastCommits> {
-        self.inner.commits_after(table, snapshot_id).await
-    }
-
-    async fn commit(&self, commit: &Commit) -> Result<SnapshotId> {
-        let result = self.inner.commit(commit).await;
-        if commit.table == TableName::Events {
-            let items = commit.items.iter().cloned().map(serde_json::from_value);
-            self.journal.write(Entry::CommitTried {
-                base: commit.base.clone(),
-                items: items.collect::<serde_json::Result<_>>().unwrap(),
-                landed: result.as_ref().ok().cloned(),
-            });
-        }
-        result
-    }
-}
-
-/// What a message in a queue means for the protocol.
-#[derive(Clone, Copy)]
-pub enum Meaning {
-    AsksForCommit,
-    Announces,
-    Other,
-}
-
-pub struct RecordedQueue<Q> {
-    pub inner: Arc<Q>,
-    pub journal: Arc<Journal>,
-    pub meaning: Meaning,
-}
-
-impl<Q> RecordedQueue<Q> {
-    fn write(&self, body: &str) {
-        match self.meaning {
-            Meaning::AsksForCommit => self.journal.write(Entry::Sent(item(body))),
-            Meaning::Announces => {
-                let committed: BatchCommitted = serde_json::from_str(body).unwrap();
-                self.journal.write(Entry::Announced {
-                    raw_object_id: committed.raw_object_id,
-                    snapshot_id: committed.snapshot_id,
-                });
-            }
-            Meaning::Other => {}
-        }
-    }
-}
-
-#[async_trait]
-impl<Q: Queue> Queue for RecordedQueue<Q> {
-    async fn send(&self, body: &str) -> Result<()> {
-        self.inner.send(body).await?;
-        self.write(body);
-        Ok(())
-    }
-
-    async fn send_batch(&self, bodies: &[String]) -> Result<Vec<SendFailure>> {
-        let failures = self.inner.send_batch(bodies).await?;
-        for (index, body) in bodies.iter().enumerate() {
-            if !failures.iter().any(|failure| failure.index == index) {
-                self.write(body);
-            }
-        }
-        Ok(failures)
-    }
-}
-
-/// Notes which messages the queue drops because the event committer is done with them.
-pub struct RecordedCommitter<'a> {
-    pub inner: &'a dyn Handler,
-    pub journal: &'a Journal,
-}
-
-#[async_trait]
-impl Handler for RecordedCommitter<'_> {
-    async fn handle(&self, messages: &[Message]) -> Disposition {
-        let disposition = self.inner.handle(messages).await;
-        // The queue keeps all messages if one is missing.
-        if disposition.lists_each_once(messages) {
-            for message in messages {
-                if disposition.succeeded.contains(&message.message_id) {
-                    self.journal.write(Entry::Finished(item(&message.body)));
-                }
-            }
-        }
-        disposition
     }
 }
 

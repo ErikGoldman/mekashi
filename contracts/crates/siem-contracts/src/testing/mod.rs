@@ -17,8 +17,8 @@ pub use budget::FakeBudget;
 pub use chaos::{Chaos, Coverage, Trouble};
 pub use decisions::{
     FakeDecisionProgram, UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedCommitTrace,
-    UnverifiedDisposition, UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedRetention,
-    UnverifiedSplit,
+    UnverifiedDisposition, UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedIngestTrace,
+    UnverifiedRetention, UnverifiedSplit,
 };
 pub use faults::{FaultTiming, Faults};
 pub use faulty::Faulty;

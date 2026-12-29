@@ -787,6 +787,132 @@ fn commit_trace() -> Vec<KnownAnswer> {
     ]
 }
 
+fn ingest_trace() -> Vec<KnownAnswer> {
+    use IngestStepKind::*;
+    use TraceVerdict::{Breaks, Follows};
+    let case = |name, steps: &[(IngestStepKind, u64)], verdict| {
+        let steps = steps
+            .iter()
+            .map(|&(kind, place)| IngestStep { kind, place });
+        let facts = IngestTraceFacts {
+            steps: steps.collect(),
+        };
+        known::<IngestTrace>(name, facts, verdict)
+    };
+    let in_file = |file| {
+        [
+            (FileSaved, file),
+            (StatusCreated, file),
+            (FileAnnounced, file),
+        ]
+    };
+    let large = [(BodySaved, 0), (SentWithBody, 0), (Acknowledged, 0)];
+    vec![
+        case("nothing happened", &[], Follows),
+        case(
+            "a small log",
+            &[
+                &[(SentWhole, 0), (Acknowledged, 0)][..],
+                &in_file(0),
+                &[(Finished, 0)],
+            ]
+            .concat(),
+            Follows,
+        ),
+        case(
+            "a large log",
+            &[
+                &large[..],
+                &in_file(0),
+                &[(BodyMarked, 0), (Finished, 0), (BodyDeleted, 0)],
+            ]
+            .concat(),
+            Follows,
+        ),
+        case(
+            "a crash after the raw file, and a retry with other logs",
+            &[
+                &[(SentWhole, 0), (Acknowledged, 0), (FileSaved, 0)][..],
+                &in_file(1),
+                &[(Finished, 0)],
+            ]
+            .concat(),
+            Follows,
+        ),
+        case(
+            "a repeated request while the first is stored",
+            &[
+                &[(SentWhole, 0)][..],
+                &in_file(0),
+                &[(SentWhole, 0), (Acknowledged, 0), (Finished, 0)],
+                &[(Finished, 0)],
+            ]
+            .concat(),
+            Follows,
+        ),
+        case(
+            "acknowledged before it was sent",
+            &[(Acknowledged, 0), (SentWhole, 0)],
+            Breaks,
+        ),
+        case(
+            "a message about a body that is not there",
+            &[(BodySaved, 0), (SentWithBody, 1)],
+            Breaks,
+        ),
+        case(
+            "a raw file with a log that nobody sent",
+            &[(FileSaved, 0)],
+            Breaks,
+        ),
+        case(
+            "a status without a raw file",
+            &[(SentWhole, 0), (StatusCreated, 0)],
+            Breaks,
+        ),
+        case(
+            "announced without a status",
+            &[(SentWhole, 0), (FileSaved, 0), (FileAnnounced, 0)],
+            Breaks,
+        ),
+        case(
+            "finished before the raw file was announced",
+            &[
+                (SentWhole, 0),
+                (FileSaved, 0),
+                (StatusCreated, 0),
+                (Finished, 0),
+            ],
+            Breaks,
+        ),
+        case(
+            "marked before the raw file was announced",
+            &[&large[..], &[(FileSaved, 0), (BodyMarked, 0)]].concat(),
+            Breaks,
+        ),
+        case(
+            "another body is deleted than the marked one",
+            &[
+                &large[..],
+                &in_file(0),
+                &[(BodyMarked, 0), (BodyDeleted, 1)],
+            ]
+            .concat(),
+            Breaks,
+        ),
+        case(
+            "a message about a deleted body",
+            &[
+                &large[..],
+                &in_file(0),
+                &[(BodyMarked, 0), (BodyDeleted, 0), (SentWithBody, 0)],
+            ]
+            .concat(),
+            Breaks,
+        ),
+    ]
+}
+
 #[test]
 fn known_answers_match_the_shared_file() {
     let answers: Vec<KnownAnswer> = [
@@ -801,6 +927,7 @@ fn known_answers_match_the_shared_file() {
         batch_split(),
         parse_accounting(),
         commit_trace(),
+        ingest_trace(),
     ]
     .into_iter()
     .flatten()
@@ -868,6 +995,7 @@ async fn the_stand_ins_give_the_known_answers() {
     check_stand_in(&UnverifiedSplit, batch_split()).await;
     check_stand_in(&UnverifiedAccounting, parse_accounting()).await;
     check_stand_in(&UnverifiedCommitTrace, commit_trace()).await;
+    check_stand_in(&UnverifiedIngestTrace, ingest_trace()).await;
 }
 
 async fn check_stand_in<D: Decision>(program: &impl DecisionProgram<D>, known: Vec<KnownAnswer>) {

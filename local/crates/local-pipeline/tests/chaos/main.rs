@@ -26,6 +26,7 @@ use siem_contracts::decisions::{
     BatchDisposition, BatchSplit, CommitPlanner, Decision, DecisionProgram, FramingAnswer,
     FramingQuestion, InboxCleanup, ParseAccounting, RawRetention, RecordFraming,
 };
+use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{
@@ -39,7 +40,7 @@ use siem_contracts::{
 use storage::Tables;
 use storage::testing::MemoryTables;
 
-use journal::{Journal, Meaning, RecordedCommitter, RecordedQueue, RecordedTables};
+use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue};
 
 const RUNS: u64 = 100;
 const STEPS: u32 = 120;
@@ -113,10 +114,10 @@ impl World {
 
     fn start(&self, role: Role, chaos: Arc<Chaos>) -> Process {
         let seams = Seams {
-            kv: disturbed(&self.kv, &chaos, role, "kv"),
-            blobs: disturbed(&self.blobs, &chaos, role, "blobs"),
+            kv: disturbed(&self.recorded(&self.kv), &chaos, role, "kv"),
+            blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "blobs"),
             clock: self.clock.clone(),
-            tables: disturbed(&self.recorded_tables(), &chaos, role, "tables"),
+            tables: disturbed(&self.recorded(&self.tables), &chaos, role, "tables"),
             queues: self
                 .recorded_queues()
                 .map(|name, queue| disturbed(queue, &chaos, role, name) as Arc<dyn Queue>),
@@ -134,25 +135,29 @@ impl World {
         }
     }
 
-    fn recorded_tables(&self) -> Arc<RecordedTables<MemoryTables>> {
-        Arc::new(RecordedTables {
-            inner: self.tables.clone(),
+    fn recorded<T>(&self, inner: &Arc<T>) -> Arc<Recorded<T>> {
+        Arc::new(Recorded {
+            inner: inner.clone(),
             journal: self.journal.clone(),
         })
     }
 
     fn recorded_queues(&self) -> Queues<Arc<RecordedQueue<MemoryQueue>>> {
-        let recorded = |queue: &Arc<MemoryQueue>, meaning| {
+        let recorded = |queue: &Arc<MemoryQueue>, sent: Note| {
             Arc::new(RecordedQueue {
                 inner: queue.clone(),
                 journal: self.journal.clone(),
-                meaning,
+                sent,
             })
         };
         Queues {
-            parsed: recorded(&self.queues.parsed, Meaning::AsksForCommit),
-            committed: recorded(&self.queues.committed, Meaning::Announces),
-            ..self.queues.map(|_, queue| recorded(queue, Meaning::Other))
+            accepted: recorded(&self.queues.accepted, |j, body| j.logs.sent(body)),
+            announced: recorded(&self.queues.announced, |j, body| {
+                j.logs.file_announced(body)
+            }),
+            parsed: recorded(&self.queues.parsed, |j, body| j.commits.asked_for(body)),
+            committed: recorded(&self.queues.committed, |j, body| j.commits.announced(body)),
+            ..self.queues.map(|_, queue| recorded(queue, |_, _| {}))
         }
     }
 
@@ -170,18 +175,7 @@ impl World {
     }
 
     async fn record_ids(&self, raw_object: &RawObjectRef) -> Vec<String> {
-        let file = self.blobs.get(&raw_object.path).await.unwrap();
-        let framed = decompress(&file, &raw_object.sha256).unwrap();
-        let decoded = UnverifiedFraming
-            .ask(&FramingQuestion::Decode(framed))
-            .await;
-        let FramingAnswer::Decoded(records) = decoded.unwrap() else {
-            panic!("{} is damaged", raw_object.path.as_str());
-        };
-        records
-            .iter()
-            .map(|record| record.envelope_header().unwrap().record_id.to_string())
-            .collect()
+        record_ids_in(&self.blobs.get(&raw_object.path).await.unwrap()).await
     }
 
     async fn visible<T, E: std::fmt::Debug>(
@@ -197,6 +191,20 @@ impl World {
         }
         rows
     }
+}
+
+async fn record_ids_in(raw_file: &[u8]) -> Vec<String> {
+    let framed = decompress(raw_file, &sha256(raw_file)).unwrap();
+    let decoded = UnverifiedFraming
+        .ask(&FramingQuestion::Decode(framed))
+        .await;
+    let FramingAnswer::Decoded(records) = decoded.unwrap() else {
+        panic!("a raw file is damaged");
+    };
+    records
+        .iter()
+        .map(|record| record.envelope_header().unwrap().record_id.to_string())
+        .collect()
 }
 
 fn disturbed<T>(inner: &Arc<T>, chaos: &Arc<Chaos>, role: Role, name: &str) -> Arc<Faulty<T>> {
@@ -266,6 +274,7 @@ impl Process {
             Program::Endpoint(endpoint) => {
                 let log = log?;
                 let record_id = send(endpoint, &log).await?;
+                world.journal.logs.acknowledged(&record_id);
                 return Some(Sent { record_id, log });
             }
             Program::Stage(stage, handler) => {
@@ -274,16 +283,21 @@ impl Process {
                     chaos: &self.chaos,
                     stage: *stage,
                 };
-                let recorded = RecordedCommitter {
+                let finished: Note = match stage {
+                    LocalStage::Batcher => |j, body| j.logs.finished(body),
+                    LocalStage::EventCommitter => |j, body| j.commits.finished(body),
+                    _ => |_, _| {},
+                };
+                let recorded = RecordedHandler {
                     inner: &delivery,
                     journal: &world.journal,
-                };
-                let handler: &dyn Handler = match stage {
-                    LocalStage::EventCommitter => &recorded,
-                    _ => &delivery,
+                    finished,
                 };
                 // It fails if there was no disposition, and the batch is then waiting again.
-                let _ = stage.input(&world.queues).deliver(handler, max_batch).await;
+                let _ = stage
+                    .input(&world.queues)
+                    .deliver(&recorded, max_batch)
+                    .await;
             }
             Program::Sweepers(raw, inbox) => {
                 let _ = raw.sweep().await;

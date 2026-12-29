@@ -1,0 +1,101 @@
+//! V21. Checks that a record of what Ingest did with one log follows the protocol in
+//! `specs/Lib.antt`. `proofs/Meaning.antt` proves what the protocol guarantees.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod trace;
+
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+use trace::{
+    ACKNOWLEDGED, BODY_DELETED, BODY_MARKED, BODY_SAVED, FILE_ANNOUNCED, FILE_SAVED, FINISHED,
+    SENT_WHOLE, SENT_WITH_BODY, STATUS_CREATED, Step, Trace, read_trace,
+};
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, trace)) => {
+            let mut reply = begin_answer(request_id);
+            reply.push(if follows(&trace.steps) { 0 } else { 1 });
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Trace)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_trace(question)?))
+}
+
+fn follows(steps: &[Step]) -> bool
+    ensures { result ≡ specs.follows steps.now }
+{
+    let mut past = Vec::new();
+    for &step in steps {
+        if !is_allowed(&past, step) {
+            return false;
+        }
+        past.push(step);
+    }
+    true
+}
+
+fn is_allowed(past: &[Step], step: Step) -> bool
+    ensures { result ≡ specs.is_allowed past.now step }
+{
+    if step.kind == BODY_SAVED {
+        !did(past, BODY_DELETED, step.place)
+    } else if step.kind == SENT_WITH_BODY {
+        did(past, BODY_SAVED, step.place) && !did(past, BODY_DELETED, step.place)
+    } else if step.kind == ACKNOWLEDGED || step.kind == FILE_SAVED {
+        did_any(past, SENT_WHOLE) || did_any(past, SENT_WITH_BODY)
+    } else if step.kind == STATUS_CREATED {
+        did(past, FILE_SAVED, step.place)
+    } else if step.kind == FILE_ANNOUNCED {
+        did(past, STATUS_CREATED, step.place)
+    } else if step.kind == FINISHED || step.kind == BODY_MARKED {
+        did_any(past, FILE_ANNOUNCED)
+    } else if step.kind == BODY_DELETED {
+        did(past, BODY_MARKED, step.place)
+    } else {
+        true
+    }
+}
+
+fn did(past: &[Step], kind: u8, place: u64) -> bool
+    ensures { result ≡ specs.did kind place past.now }
+{
+    for &step in past {
+        if step.kind == kind && step.place == place {
+            return true;
+        }
+    }
+    false
+}
+
+fn did_any(past: &[Step], kind: u8) -> bool
+    ensures { result ≡ specs.did_any kind past.now }
+{
+    for &step in past {
+        if step.kind == kind {
+            return true;
+        }
+    }
+    false
+}

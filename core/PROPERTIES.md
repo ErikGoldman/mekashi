@@ -125,6 +125,41 @@ The proof trusts Storage on two points: it asks about the version that is in the
 takes away the old rows in the same step. The table refuses a commit that is based on an older state, and
 `local/crates/local-pipeline/tests/chaos/` tests both.
 
+## From the sender to the parsers (V21): proved
+
+This proof is about a protocol, and not about the Rust code. It follows one log, which can have several
+messages and several raw files if the sender repeats the request or a worker retries. Each step needs an
+earlier one:
+
+| Step | Allowed only if |
+| --- | --- |
+| Send a message that names a waiting body | The body is there |
+| Tell the sender that the log is safe | A message has the log |
+| Write a raw file with the log | A message has the log |
+| Give the raw file a status | The file is there |
+| Tell the parsers of the raw file | It has a status |
+| Finish a message, or mark its body for deletion | The parsers were told of a raw file with the log |
+| Delete a waiting body | It is marked |
+
+A worker may stop after any step, and any step may be repeated.
+
+| Promise | Without it |
+| --- | --- |
+| At every moment, an acknowledged log is in a raw file that parsers were told of, or all its messages are still in the queue and every body they name is there | A log that the sender has forgotten is gone |
+| A message is finished only if the log is in a raw file that parsers were told of | A log sits in a file that nobody reads |
+| A body is deleted only if the same is true | A large log is lost |
+| Parsers hear only of a raw file that has the log and a status | A parser would fail on a missing file, or could not note its progress |
+| Raw files have only logs that were sent | Logs could appear from nowhere |
+
+The protocol is in `ingest_trace/specs/Lib.antt`, and the promises are the theorems with `pub` in
+`ingest_trace/proofs/Meaning.antt`.
+
+It assumes that the queue keeps a message until it is finished, and that blob storage and the database keep
+what they confirmed. It does not promise that a message is ever finished. It also leaves out the deletion of
+raw files, because nothing marks a log as parsed yet. The chaos test fails if a raw file is deleted.
+
+**The Rust code is tested against the protocol, not proved**, in the same way as for V20 below.
+
 ## Between the queue, Storage and the events table (V20): proved
 
 This proof is about a protocol, and not about the Rust code. The protocol says what a worker may do with a
@@ -163,8 +198,8 @@ cover the tables for parse failures and counts.
 
 ## What no proof here covers
 
-- **The other hand-overs between processes**: from a request to a raw file, from a raw file to its parsed
-  events, and a sweeper that deletes while others work. `make chaos` tests them with random errors, crashes,
+- **The other hand-overs between processes**: from a raw file to its parsed events, the counts and the parse
+  failures, and the deletion of raw files. `make chaos` tests them with random errors, crashes,
   repeats and other orders at every call between two processes.
 - **Whether the facts are true.** Rust collects them. If it says that a pending record is parsed, a
   proved program allows the deletion.

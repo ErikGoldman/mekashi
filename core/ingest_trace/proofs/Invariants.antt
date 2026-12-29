@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.ingest_trace.crate.given use did-given, did_any-given, follows-given, trace-read_steps-given
+use Rattle.ingest_trace.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+
+abbrev pub did {𝓁} : did-given {𝓁, _}
+did = record {
+  loop-step = λ now. specs.did now.kind now.place now.step-iterator ≡ specs.did now.kind now.place now.past.now;
+}
+
+abbrev pub did_any {𝓁} : did_any-given {𝓁, _}
+did_any = record {
+  loop-step = λ now. specs.did_any now.kind now.step-iterator ≡ specs.did_any now.kind now.past.now;
+}
+
+abbrev pub follows {𝓁} : follows-given {𝓁, _}
+follows = record {
+  loop-step = λ now. specs.follows_from now.past now.step-iterator ≡ specs.follows now.steps.now;
+}
+
+abbrev pub trace-read_steps {𝓁} : trace-read_steps-given {𝓁, _}
+trace-read_steps = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.StepFits now.all
+    × (now.bytes.now ≡ all_bytes specs.step_bytes now.all ++ now.rest.now);
+}
