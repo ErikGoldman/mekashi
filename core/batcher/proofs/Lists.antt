@@ -13,7 +13,7 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.batcher.specs use
+from Rattle.batching.specs use
     Batch, Loaded, Log, Message, all_from, content_of, destinations, is_from, none_waits, record_in, records_of,
     waits
 from Rattle.messages.specs use All, are_equal

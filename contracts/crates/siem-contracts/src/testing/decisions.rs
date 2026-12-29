@@ -4,11 +4,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use crate::decisions::{
-    BatchDisposition, BatchFacts, BatchPlan, CommitFacts, CommitPlan, CommitPlanner, CommitTrace,
-    Decision, DecisionProgram, Destination, InboxCleanup, InboxDecision, InboxFacts,
-    IngestStepKind, IngestTrace, IngestTraceFacts, ParserVersion, ProgramFailure, Progress,
-    RawRetention, RecordState, RetentionDecision, RetentionFacts, StepKind, TraceFacts,
-    TraceVerdict,
+    CommitTrace, Decision, DecisionProgram, InboxCleanup, InboxDecision, InboxFacts,
+    IngestStepKind, IngestTrace, IngestTraceFacts, ParserVersion, ProgramFailure, RawRetention,
+    RecordState, RetentionDecision, RetentionFacts, StepKind, TraceFacts, TraceVerdict,
 };
 
 /// Gives planned answers and remembers the questions. Without a planned answer it fails, so a test
@@ -43,34 +41,6 @@ impl<D: Decision> DecisionProgram<D> for FakeDecisionProgram<D> {
         self.questions.lock().unwrap().push(question.clone());
         let answer = self.answers.lock().unwrap().pop_front();
         answer.ok_or(ProgramFailure::Stopped)
-    }
-}
-
-/// Really disposes of batches, so queue handlers can be tested without V7.
-#[derive(Clone, Copy)]
-pub struct UnverifiedDisposition;
-
-#[async_trait]
-impl DecisionProgram<BatchDisposition> for UnverifiedDisposition {
-    async fn ask(&self, batch: &BatchFacts) -> Result<BatchPlan, ProgramFailure> {
-        let evidence: HashSet<&[u8]> = batch
-            .saved
-            .iter()
-            .filter(|saved| !saved.item.is_empty() && !saved.receipt.is_empty())
-            .map(|saved| &saved.item[..])
-            .collect();
-        let destinations = batch.messages.iter().map(|message| {
-            let is_last_attempt = message.attempt >= batch.max_attempts;
-            match message.progress {
-                _ if evidence.contains(&message.item[..]) => Destination::Succeeded,
-                Progress::Unusable => Destination::DeadLetter,
-                Progress::Tried if is_last_attempt => Destination::DeadLetter,
-                Progress::Tried | Progress::NotTried => Destination::Retry,
-            }
-        });
-        Ok(BatchPlan {
-            destinations: destinations.collect(),
-        })
     }
 }
 
@@ -111,24 +81,6 @@ impl DecisionProgram<InboxCleanup> for UnverifiedInboxCleanup {
             InboxDecision::Delete
         } else {
             InboxDecision::Keep
-        })
-    }
-}
-
-/// Really plans commits, so Storage can be tested without V4.
-#[derive(Clone, Copy)]
-pub struct UnverifiedCommitPlanner;
-
-#[async_trait]
-impl DecisionProgram<CommitPlanner> for UnverifiedCommitPlanner {
-    async fn ask(&self, facts: &CommitFacts) -> Result<CommitPlan, ProgramFailure> {
-        let incoming = &facts.incoming;
-        Ok(match &facts.active {
-            None => CommitPlan::Append,
-            Some(active) if incoming.promotion_seq > active.promotion_seq => CommitPlan::Replace,
-            Some(active) if incoming.promotion_seq < active.promotion_seq => CommitPlan::Skip,
-            Some(active) if incoming.parser_id == active.parser_id => CommitPlan::Skip,
-            Some(_) => CommitPlan::Inconsistent,
         })
     }
 }

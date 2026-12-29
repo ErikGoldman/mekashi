@@ -7,11 +7,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use super::{BatchPlan, ProgramFailure};
+use super::{BatchPlan, ParserVersion, ProgramFailure};
 use crate::raw_object::RawRecord;
 
 #[path = "../../../../../core/batcher/src/calls.rt"]
 mod batching;
+#[path = "../../../../../core/committer/src/calls.rt"]
+mod committing;
 #[path = "../../../../../core/parse_worker/src/calls.rt"]
 mod parsing;
 #[path = "../../../../../core/stages/src/replies.rt"]
@@ -179,4 +181,52 @@ pub struct ParseOutput {
 pub struct ParsedRecord {
     pub record_index: u64,
     pub events: u32,
+}
+
+/// V25. Puts rows into a table, each version once, and tells later stages. If the program fails, every
+/// message is retried.
+#[derive(Clone, Copy, Debug)]
+pub struct Committing;
+
+impl StageLogic for Committing {
+    const PROGRAM: &str = "committer";
+    type Call = CommittingCall;
+    type Reply = CommittingReply;
+}
+
+/// A message is named by its place in the batch.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum CommittingCall {
+    /// Reads which rows a message asks for.
+    Load { message: u32 } = committing::LOAD,
+    /// Asks what the table has now. The next commit is based on it.
+    Look = committing::LOOK,
+    /// Puts the rows of these messages into the table in one step, in place of those that their keys have.
+    /// It must fail if the table has changed since the last look.
+    Commit { messages: Vec<u32> } = committing::COMMIT,
+    /// Tells later stages that the rows of a message are in the table.
+    Announce { message: u32 } = committing::ANNOUNCE,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum CommittingReply {
+    /// It failed, or nobody knows whether it happened.
+    NotDone = replies::NOT_DONE,
+    Done = replies::DONE,
+    /// For `Load`: nobody can ever read the message.
+    Unusable = replies::UNUSABLE,
+    /// For `Load`.
+    Item {
+        /// The table has rows of only one version for each key.
+        key: Vec<u8>,
+        version: ParserVersion,
+    } = committing::ITEM,
+    /// For `Look`: which version the table has for each message of the batch.
+    Table(Vec<Option<ParserVersion>>) = committing::TABLE,
+    /// For `Commit`: it can never work, maybe because of only one of the messages.
+    Refused = committing::REFUSED,
 }

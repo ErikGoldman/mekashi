@@ -27,7 +27,8 @@ The rule: if it decides and does not do, write it in Rattle. The Rust service co
 the Rattle program, and carries out the answer. Rattle's library has no JSON or SHA-256, so Rust also
 parses records and creates IDs.
 
-The spec's V1 to V7 stay as they are. These join them, in order of what a mistake would cost. The
+The spec's V1, V2, V5 and V6 stay as they are. V3, V4 and V7 became part of the programs that run a whole
+stage (V22, V23 and V25), which decide the same things without a second program. These join them, in order of what a mistake would cost. The
 properties are proposals for Workstream D to refine. V9 (nested budget holds) and V15 (investigation
 depth) were dropped.
 
@@ -41,7 +42,7 @@ depth) were dropped.
 | V14 | Query routing | H | A file that is not in the value index is always scanned |
 | V16 | Math score | J | The score stays between 0 and 100, and never overflows |
 
-`core/PROPERTIES.md` has the exact promises for the code that exists, including V17 to V23, which were
+`core/PROPERTIES.md` has the exact promises for the code that exists, including V17 to V25, which were
 found while writing it.
 
 These cannot be in Rattle:
@@ -57,7 +58,7 @@ This raises the stakes of the spec's warning. Rattle is an unmaintained research
 to use it for deployment, and it now makes 14 decisions instead of 7. The project owner accepted that
 risk for all decision logic on 2026-12-28. The spec's safeguards apply to all of them: safe failure,
 tests of the finished program, a pinned toolchain, and an entry in `core/UNPROVED.md` until the proof
-passes. V1 to V7 come first, because gates 2 to 4 depend on them.
+passes. The spec's own come first, because gates 2 to 4 depend on them.
 
 ## Differences from the spec
 

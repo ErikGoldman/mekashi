@@ -1,11 +1,12 @@
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use decision_programs::{ProgramClient, built_programs};
 use serde_json::{Value, json};
+use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
-use siem_contracts::testing::{
-    FakeDecisionProgram, FaultTiming, Faulty, MemoryQueue, UnverifiedCommitPlanner,
-    UnverifiedDisposition,
-};
+use siem_contracts::testing::{FaultTiming, Faulty, MemoryQueue};
 use siem_contracts::{BatchCommitted, ErrorKind, StageStat, StagedFile, TableName};
 use storage::testing::MemoryTables;
 use storage::{AppendCommitter, EventCommitter};
@@ -71,10 +72,13 @@ fn event_committer(
 ) -> EventCommitter {
     EventCommitter::new(
         tables.clone(),
-        Arc::new(UnverifiedCommitPlanner),
-        Arc::new(UnverifiedDisposition),
+        program_in(&built_programs()),
         committed.clone(),
     )
+}
+
+fn program_in(folder: &Path) -> Arc<dyn StageProgram<Committing>> {
+    Arc::new(ProgramClient::of_stage(folder, Duration::from_secs(20)))
 }
 
 fn batch(raw_object: &str, parser: &str, promotion_seq: u64) -> Value {
@@ -156,16 +160,25 @@ async fn the_newest_parser_wins_in_any_order() {
 }
 
 #[tokio::test]
-async fn a_commit_that_landed_despite_an_error_is_not_repeated() {
+async fn a_commit_that_landed_despite_an_error_counts() {
     let storage = Storage::new();
     let faults = &storage.tables.faults;
     faults.fail_next("tables.commit", ErrorKind::Retryable, FaultTiming::After);
+    assert_eq!(storage.commit(&[batch("a", "p", 1)]).await.succeeded, ["0"]);
+    assert_eq!(storage.visible(), [path("a", 1)]);
+    assert_eq!(storage.announced().await, [("a".into(), "1".into())]);
+}
+
+#[tokio::test]
+async fn a_commit_that_did_not_land_is_tried_again() {
+    let storage = Storage::new();
+    let faults = &storage.tables.faults;
+    faults.fail_next("tables.commit", ErrorKind::Retryable, FaultTiming::Before);
     assert_eq!(storage.commit(&[batch("a", "p", 1)]).await.retry, ["0"]);
     assert!(storage.announced().await.is_empty());
 
     assert_eq!(storage.commit(&[batch("a", "p", 1)]).await.succeeded, ["0"]);
     assert_eq!(storage.visible(), [path("a", 1)]);
-    assert_eq!(storage.announced().await, [("a".into(), "1".into())]);
 }
 
 #[tokio::test]
@@ -217,6 +230,24 @@ async fn one_batch_that_cannot_be_committed_does_not_hold_back_the_others() {
 }
 
 #[tokio::test]
+async fn a_newer_version_that_cannot_be_committed_does_not_hold_back_an_older_one() {
+    let storage = Storage::new();
+    let faults = &storage.tables.faults;
+    // First together, then alone.
+    for _ in 0..2 {
+        faults.fail_next("tables.commit", ErrorKind::Permanent, FaultTiming::Before);
+    }
+    let result = storage
+        .commit(&[batch("a", "q", 2), batch("a", "p", 1)])
+        .await;
+    assert_eq!(
+        (result.retry, result.succeeded),
+        (vec!["0".into()], vec!["1".into()])
+    );
+    assert_eq!(storage.visible(), [path("a", 1)]);
+}
+
+#[tokio::test]
 async fn two_parsers_with_one_number_change_nothing() {
     let storage = Storage::new();
     storage.commit(&[batch("a", "p", 1)]).await;
@@ -231,12 +262,10 @@ async fn two_parsers_with_one_number_change_nothing() {
 }
 
 #[tokio::test]
-async fn nothing_is_committed_while_the_planner_is_down() {
+async fn nothing_is_committed_while_the_program_is_down() {
     let storage = Storage::new();
-    let planner = Arc::new(FakeDecisionProgram::default());
-    let disposition = Arc::new(UnverifiedDisposition);
-    let tables = storage.tables.clone();
-    let events = EventCommitter::new(tables, planner, disposition, storage.committed.clone());
+    let program = program_in(Path::new("/nowhere"));
+    let events = EventCommitter::new(storage.tables.clone(), program, storage.committed.clone());
     let result = events.handle(&messages(&[batch("a", "p", 1)])).await;
     assert_eq!(result.retry, ["0"]);
     assert!(storage.visible().is_empty());
@@ -246,11 +275,10 @@ async fn nothing_is_committed_while_the_planner_is_down() {
 async fn a_repeated_stat_is_counted_once() {
     let storage = Storage::new();
     let committer = || {
-        let disposition = Arc::new(UnverifiedDisposition);
         AppendCommitter::<StageStat>::new(
             storage.tables.clone(),
             TableName::StageStats,
-            disposition,
+            program_in(&built_programs()),
         )
     };
     let bodies = [stat("1"), stat("2"), stat("1")];
@@ -268,7 +296,7 @@ async fn a_file_for_another_table_and_an_unreadable_message_are_not_committed() 
     let committer = AppendCommitter::<StagedFile>::new(
         storage.tables.clone(),
         TableName::ParseFailures,
-        Arc::new(UnverifiedDisposition),
+        program_in(&built_programs()),
     );
     let file = |table: &str, batch_id: &str| {
         json!({

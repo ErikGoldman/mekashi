@@ -2,9 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Lists
-pub mod Accounting
 pub mod Answers
-pub mod Meaning
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -18,7 +16,6 @@ from native.List use
     elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
-from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.core.specs.Lemmas.Auto use auto

@@ -1,0 +1,69 @@
+-- One log's whole way into the events table. It shows that the rules in `specs/Lib.antt` can all be met.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use contains
+from Rattle.commit_protocol.specs.Lemmas.Meaning use is_finished, same_as_itself, table_after
+from Rattle.end_to_end.specs use
+    AtIngest, AtStorage, Follows, HandedOver, IsAllowed, Output, ParseFinished, RawFile, Step, Version, at_ingest,
+    at_storage, is_parse_finished, next, start
+from Rattle.ingest_protocol.specs use did_any
+from Rattle.parsing.specs.Lemmas.Accounting use complete_is_accounted
+from Rattle.raw_files.specs use Record, packed
+
+abbrev pub log : Record
+log = record { header = []; body = []; }
+
+abbrev pub contents : ℕ → List ℕ
+contents _ = packed [ log ]
+
+abbrev pub raw : RawFile
+raw = record { record_count = 1; bytes = packed [ log ]; }
+
+-- The parser could not read the log.
+abbrev pub output : Output
+output = record { event_count = 0; parsed = []; failed = [ 0 ]; }
+
+abbrev pub at : (kind : ℕ) → Step
+at kind = AtIngest (record { kind = kind; place = 0; })
+
+abbrev pub stored : (kind snapshot : ℕ) → Version → Step
+stored kind snapshot version = AtStorage 0 (record { kind = kind; snapshot = snapshot; version = version; })
+
+abbrev pub until_handed_over : Version → List Step
+until_handed_over version =
+    [ ParseFinished 0, HandedOver 0 version raw output, at 7, at 6, at 5, at 4, at 3, at 1 ]
+
+abbrev pub whole_way : Version → List Step
+whole_way version =
+    stored 4 1 version ∷ stored 3 1 version ∷ stored 1 0 version ∷ until_handed_over version
+
+is_handed_over : (version : Version) → Follows contents log (until_handed_over version)
+is_handed_over version =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start
+      (refl, λ wrong. absurd (grind (wrong))))
+      (refl, λ wrong. absurd (grind (wrong))))
+      (refl, λ _. ([ log ], (grind, (grind, tt)), refl, inl refl)))
+      (refl, λ wrong. absurd (grind (wrong))))
+      (refl, λ wrong. absurd (grind (wrong))))
+      (refl, λ wrong. absurd (grind (wrong))))
+      (refl, ([ log ], (grind, (grind, tt)), refl, refl, grind), complete_is_accounted 1 output refl))
+      refl
+
+pub a_log_can_get_there : (version : Version)
+    → Follows contents log (whole_way version) × (did_any 3 (at_ingest (whole_way version)) ≡ true)
+      × (is_parse_finished 0 (whole_way version) ≡ true)
+      × (is_finished (at_storage 0 (whole_way version)) version ≡ true)
+      × (table_after (at_storage 0 (whole_way version)) ≡ Some version)
+a_log_can_get_there version =
+    let same = same_as_itself version in
+    ( next _ _ (next _ _ (next _ _ (is_handed_over version)
+        ((λ wrong. absurd (grind (wrong))), grind (same)))
+        ((λ wrong. absurd (grind (wrong))), grind (same)))
+        ((λ wrong. absurd (grind (wrong))), grind (same))
+    , refl, refl, grind (same), grind (same))

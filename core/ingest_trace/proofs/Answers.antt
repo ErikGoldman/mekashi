@@ -16,11 +16,11 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.ingest_trace.crate.needs use
+from Rattle.ingest_protocol.crate.needs use
     trace-read_steps-loop-_i-preserved-goal, trace-read_steps-returns-in_err-step-goal,
     trace-read_trace-returns-in_err-steps-goal, trace-read_trace-returns-then-len-gt0-goal
-from Rattle.ingest_trace.crate.proofs.Bytes use step_shows_end
-from Rattle.ingest_trace.specs use StepFits, ReadsList, ReadsOne, step_bytes
+from Rattle.ingest_protocol.crate.proofs.Bytes use step_shows_end
+from Rattle.ingest_protocol.specs use StepFits, ReadsList, ReadsOne, step_bytes
 from Rattle.messages.specs use Splits
 from Rattle.messages.specs.Lemmas.Numbers use same_u32
 from Rattle.messages.specs.Lemmas.Lists use none_left, one_more, same_list

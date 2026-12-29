@@ -1,0 +1,90 @@
+-- How the run of one program fits into everything that happens to a log.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+use std.List.Perm
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.end_to_end.specs use
+    AtIngest, AtStorage, HandedOver, IngestStep, Output, ParseFinished, RawFile, Step, Version, at_ingest,
+    was_handed_over
+from Rattle.ingest_protocol.specs use did, follows, follows_from, is_allowed
+from Rattle.ingest_protocol.specs.Lemmas.Meaning use did_more
+
+-- `newest_step` says which step the newest effect of a run is. Some effects are none, because they are about another
+-- log. The run has these effects so far, and the world has their steps, with any steps of others between them.
+--
+-- A call that was tried but not confirmed adds no effect to the run. If it did happen, it is in the world as a step of
+-- `others`. The rules allow it all the same, because each lemma asks only for what the call itself requires.
+pub data IsWithin {Effect : Type 0} (newest_step : List Effect → Option Step) : List Effect → List Step → Type 0 where
+  start : IsWithin newest_step [] []
+  others : (run : List Effect) (world : List Step) (step : Step) → IsWithin newest_step run world
+      → IsWithin newest_step run (step ∷ world)
+  own : (run : List Effect) (world : List Step) (effect : Effect) (step : Step) → IsWithin newest_step run world
+      → newest_step (effect ∷ run) ≡ Some step → IsWithin newest_step (effect ∷ run) (step ∷ world)
+  no_step : (run : List Effect) (world : List Step) (effect : Effect) → IsWithin newest_step run world
+      → newest_step (effect ∷ run) ≡ None → IsWithin newest_step (effect ∷ run) world
+
+abbrev pub Contains : List Step → Step → Type 0
+Contains [] _ = ⊥
+Contains (first ∷ rest) step = (first ≡ step) ⊎ Contains rest step
+
+-- The world remembers every effect of the run.
+pub is_in_the_world : {Effect : Type 0} (newest_step : List Effect → Option Step) (run : List Effect) (world : List Step)
+    → IsWithin newest_step run world → (later earlier : List Effect) (effect : Effect) (step : Step)
+    → run ≡ later ++ (effect ∷ earlier) → newest_step (effect ∷ earlier) ≡ Some step → Contains world step
+is_in_the_world newest_step _ _ start [] earlier effect step is _ = absurd (grind (is))
+is_in_the_world newest_step _ _ start (_ ∷ _) earlier effect step is _ = absurd (grind (is))
+is_in_the_world newest_step _ _ (others run world _ within) later earlier effect step is gives =
+    inr (is_in_the_world newest_step run world within later earlier effect step is gives)
+is_in_the_world newest_step _ _ (own run world newest its_step within gave) [] earlier effect step is gives =
+    inl (grind (sym gave ∙ ap newest_step is ∙ gives))
+is_in_the_world newest_step _ _ (own run world newest its_step within gave) (_ ∷ later) earlier effect step is gives =
+    inr (is_in_the_world newest_step run world within later earlier effect step (grind (is)) gives)
+is_in_the_world newest_step _ _ (no_step run world newest within gave) [] earlier effect step is gives =
+    absurd (grind (sym gave ∙ ap newest_step is ∙ gives))
+is_in_the_world newest_step _ _ (no_step run world newest within gave) (_ ∷ later) earlier effect step is gives =
+    is_in_the_world newest_step run world within later earlier effect step (grind (is)) gives
+
+pub ingest_did : (world : List Step) (step : IngestStep) → Contains world (AtIngest step)
+    → did step.kind step.place (at_ingest world) ≡ true
+ingest_did [] step none = absurd none
+ingest_did (first ∷ world) step (inl is) =
+    subst (λ newest. did step.kind step.place (at_ingest (newest ∷ world)) ≡ true) (sym is)
+      (grind (did_more step.kind step.place (at_ingest world) step))
+ingest_did (AtIngest newest ∷ world) step (inr before) =
+    grind (did_more step.kind step.place (at_ingest world) newest, ingest_did world step before)
+ingest_did (HandedOver _ _ _ _ ∷ world) step (inr before) = ingest_did world step before
+ingest_did (ParseFinished _ ∷ world) step (inr before) = ingest_did world step before
+ingest_did (AtStorage _ _ ∷ world) step (inr before) = ingest_did world step before
+
+pub file_was_handed_over : (world : List Step) (file : ℕ) (version : Version) (raw : RawFile) (output : Output)
+    → Contains world (HandedOver file version raw output) → was_handed_over file world ≡ true
+file_was_handed_over [] file version raw output none = absurd none
+file_was_handed_over (first ∷ world) file version raw output (inl is) =
+    subst (λ newest. was_handed_over file (newest ∷ world) ≡ true) (sym is) grind
+file_was_handed_over (AtIngest _ ∷ world) file version raw output (inr before) =
+    file_was_handed_over world file version raw output before
+file_was_handed_over (HandedOver _ _ _ _ ∷ world) file version raw output (inr before) =
+    grind (file_was_handed_over world file version raw output before)
+file_was_handed_over (ParseFinished _ ∷ world) file version raw output (inr before) =
+    file_was_handed_over world file version raw output before
+file_was_handed_over (AtStorage _ _ ∷ world) file version raw output (inr before) =
+    file_was_handed_over world file version raw output before
+
+-- One more step at Ingest follows its protocol if it is allowed now.
+follows_one_more : (past : List IngestStep) (steps : List IngestStep) (step : IngestStep)
+    → follows_from past steps ≡ true → is_allowed (past ++ steps) step ≡ true
+    → follows_from past (steps ++ [ step ]) ≡ true
+follows_one_more past [] step _ allowed = grind (subst (λ all. is_allowed all step ≡ true) (append-nil past) allowed)
+follows_one_more past (first ∷ rest) step so allowed =
+    grind (so, follows_one_more (past ++ [ first ]) rest step (grind (so))
+      (subst (λ all. is_allowed all step ≡ true) (sym (append_assoc past [ first ] rest)) allowed))
+
+pub keeps_to_ingest : (past : List IngestStep) (step : IngestStep) → follows past ≡ true → is_allowed past step ≡ true
+    → follows (past ++ [ step ]) ≡ true
+keeps_to_ingest past step so allowed = follows_one_more [] past step so allowed

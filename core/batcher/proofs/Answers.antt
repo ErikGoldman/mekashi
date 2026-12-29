@@ -16,13 +16,13 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.batcher.crate.needs use
+from Rattle.batching.crate.needs use
     first_waiting-loop-index-preserved-goal, first_waiting-returns-goal, next_group-loop-index-init-goal,
     next_group-loop-index-preserved-3-goal, outside-finish_batch-answer_destinations-requires-goal,
     outside-receive_batch-loop-attempt-preserved-goal, waiting_log-returns-goal
-from Rattle.batcher.crate.proofs.Lists use
+from Rattle.batching.crate.proofs.Lists use
     all_more, all_taken, content_found, group_grows, one_destination_each, still_none_waits
-from Rattle.batcher.specs use FindsWaiting, HoldsRecord, IsWaitingLog, Loaded
+from Rattle.batching.specs use FindsWaiting, HoldsRecord, IsWaitingLog, Loaded
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.messages.specs use All
 from Rattle.messages.specs.Lemmas.Texts use equal_to_itself, only_equal

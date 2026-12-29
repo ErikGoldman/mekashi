@@ -1,0 +1,190 @@
+-- What the rules in `specs/Lib.antt` promise, in words that do not follow the program.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst
+from std.Path use ap, subst
+from Rattle.committing.specs use
+    Batch, Content, Item, Loaded, Message, NotLoaded, OwnVersion, Receives, Unusable, after_announcing,
+    after_looking, can_add, contains, destination, have_same_key, is_addable, is_in_table, is_settled, item_of,
+    shares_key, stored_at
+from Rattle.messages.specs.Lemmas.Texts use only_equal
+
+-- ---- What can happen to a batch
+
+-- What the service confirmed. A commit is not here, because only a look tells whether it happened.
+pub data Effect : Type 0 where
+  -- This is what the table had for each message.
+  Looked : (table : List (Option OwnVersion)) → Effect
+  -- Later stages heard of the rows of this message.
+  Announced : (index : ℕ) → Effect
+
+-- The batch after some calls, each of which met its `requires`. The newest effect is first. A call without a
+-- confirmation adds no effect.
+pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
+  nothing : Happened start [] start
+  looked : (past : List Effect) (batch after : Batch) (table : List (Option OwnVersion)) → Happened start past batch
+      → after ≡ after_looking table batch → Happened start (Looked table ∷ past) after
+  announced : (past : List Effect) (batch after : Batch) (index : ℕ) → Happened start past batch
+      → is_in_table batch index ≡ true → after ≡ after_announcing true index batch
+      → Happened start (Announced index ∷ past) after
+
+-- What the newest look saw. Before the first one, it is as if the table was empty.
+abbrev pub last_table : List Effect → List (Option OwnVersion)
+last_table [] = []
+last_table (Looked table ∷ _) = table
+last_table (Announced _ ∷ past) = last_table past
+
+abbrev pub WasAnnounced : (index : ℕ) → List Effect → Type 0
+WasAnnounced index past =
+    (later earlier : List Effect) × (past ≡ later ++ (Announced index ∷ earlier))
+
+abbrev pub IsSound : (start : Batch) → List Effect → Batch → Type 0
+IsSound start past batch =
+    (batch.messages ≡ start.messages) × (batch.table ≡ last_table past)
+    × ((index : ℕ) → contains index batch.announced ≡ true → WasAnnounced index past)
+
+announced_earlier : (index : ℕ) (effect : Effect) (past : List Effect)
+    → WasAnnounced index past → WasAnnounced index (effect ∷ past)
+announced_earlier index effect past (later, earlier, is) =
+    (effect ∷ later, earlier, ap (λ list. effect ∷ list) is)
+
+last_or_before : (announced : List ℕ) (last index : ℕ) → contains index (announced ++ [ last ]) ≡ true
+    → (contains index announced ≡ true) ⊎ (last ≡ index)
+last_or_before [] last index there = inr (grind (there))
+last_or_before (first ∷ rest) last index there = by_first (eqb first index) refl (last_or_before rest last index)
+  where
+    by_first : (is_first : Bool) → eqb first index ≡ is_first
+        → (contains index (rest ++ [ last ]) ≡ true → (contains index rest ≡ true) ⊎ (last ≡ index))
+        → (contains index (first ∷ rest) ≡ true) ⊎ (last ≡ index)
+    by_first true is _ = inl (grind (is))
+    by_first false is by_rest =
+        elim (by_rest (grind (is, there))) [ inl before ↦ inl (grind (before)) | inr same ↦ inr same ]
+
+pub is_sound : (start : Batch) → Receives (Some start) → (past : List Effect) (batch : Batch)
+    → Happened start past batch → IsSound start past batch
+is_sound start fresh _ _ nothing = (refl, fresh.0, λ index has. absurd (grind (has, fresh.1)))
+is_sound start fresh _ _ (looked past batch after table before is) =
+    let (same, _, heard) = is_sound start fresh past batch before in
+    ( grind (is, same), grind (is)
+    , λ index has. announced_earlier index _ past (heard index (grind (is, has))))
+is_sound start fresh _ _ (announced past batch after index before stored is) =
+    let (same, table, heard) = is_sound start fresh past batch before in
+    ( grind (is, same), grind (is, table)
+    , λ other has. elim (last_or_before batch.announced index other (grind (is, has)))
+        [ inl was ↦ announced_earlier other _ past (heard other was)
+        | inr same_one ↦ ([], past, ap (λ it. Announced it ∷ past) same_one) ])
+
+-- ---- Finished messages
+
+-- The table has newer rows for the key of the message, or its very rows, and later stages heard of them.
+abbrev pub IsSettled : (start : Batch) → (index : ℕ) → List Effect → Type 0
+IsSettled start index past =
+    (item : Item) × (stored : OwnVersion) × (item_of start.messages index ≡ Some item)
+    × (stored_at (last_table past) index ≡ Some stored)
+    × ((item.version.promotion_seq < stored.promotion_seq)
+      ⊎ ((stored ≡ item.version) × WasAnnounced index past))
+
+same_version : (a b : OwnVersion) → a.promotion_seq ≡ b.promotion_seq
+    → Rattle.messages.specs.are_equal a.parser_id b.parser_id ≡ true → a ≡ b
+same_version a b number parser = grind (number, only_equal a.parser_id b.parser_id parser)
+
+-- The queue drops a message as succeeded only if it is settled.
+pub succeeded_is_settled : (start batch : Batch) (past : List Effect) (index : ℕ) (message : Message)
+    → Receives (Some start) → Happened start past batch → destination batch index message ≡ 0
+    → IsSettled start index past
+succeeded_is_settled start batch past index message fresh happened succeeded =
+    let (same, table, heard) = is_sound start fresh past batch happened in
+    by_parts same table heard (item_of batch.messages index) (stored_at batch.table index) refl refl
+  where
+    by_age : (item : Item) (stored : OwnVersion) → item_of batch.messages index ≡ Some item
+        → stored_at batch.table index ≡ Some stored → (is_newer : Bool)
+        → ltb item.version.promotion_seq stored.promotion_seq ≡ is_newer
+        → ((other : ℕ) → contains other batch.announced ≡ true → WasAnnounced other past)
+        → (item.version.promotion_seq < stored.promotion_seq)
+          ⊎ ((stored ≡ item.version) × WasAnnounced index past)
+    by_age item stored is_item is_stored true newer _ = inl (grind (newer))
+    by_age item stored is_item is_stored false older heard =
+        let there : is_in_table batch index && contains index batch.announced ≡ true
+          = grind (succeeded, is_item, is_stored, older) in
+        inr ( same_version stored item.version (grind (there, is_item, is_stored)) (grind (there, is_item, is_stored))
+            , heard index (grind (there)))
+    by_parts : batch.messages ≡ start.messages → batch.table ≡ last_table past
+        → ((other : ℕ) → contains other batch.announced ≡ true → WasAnnounced other past)
+        → (item : Option Item) (stored : Option OwnVersion) → item_of batch.messages index ≡ item
+        → stored_at batch.table index ≡ stored → IsSettled start index past
+    by_parts same table heard None stored no_item _ = absurd (grind (succeeded, no_item))
+    by_parts same table heard (Some item) None is_item nothing_there = absurd (grind (succeeded, is_item, nothing_there))
+    by_parts same table heard (Some item) (Some stored) is_item is_stored =
+        ( item, stored, grind (same, is_item), grind (table, is_stored)
+        , by_age item stored is_item is_stored (ltb item.version.promotion_seq stored.promotion_seq) refl heard)
+
+-- ---- Commits
+
+pub each_is_addable : (batch : Batch) (adds : List ℕ) (index : ℕ) → can_add batch adds ≡ true
+    → contains index adds ≡ true → is_addable batch index ≡ true
+each_is_addable batch [] index _ none = absurd (grind (none))
+each_is_addable batch (first ∷ rest) index can has = by_first (eqb first index) refl (each_is_addable batch rest index)
+  where
+    by_first : (is_first : Bool) → eqb first index ≡ is_first
+        → (can_add batch rest ≡ true → contains index rest ≡ true → is_addable batch index ≡ true)
+        → is_addable batch index ≡ true
+    by_first true is _ =
+        let same : first ≡ index = grind (is) in
+        subst (λ it. is_addable batch it ≡ true) same (grind (can))
+    by_first false is by_rest = by_rest (grind (can)) (grind (is, has))
+
+apart_from : (batch : Batch) (one : ℕ) (others : List ℕ) (other : ℕ) → shares_key batch one others ≡ false
+    → contains other others ≡ true
+    → have_same_key (item_of batch.messages one) (item_of batch.messages other) ≡ false
+apart_from batch one [] other _ none = absurd (grind (none))
+apart_from batch one (first ∷ rest) other apart has = by_first (eqb first other) refl (apart_from batch one rest other)
+  where
+    by_first : (is_first : Bool) → eqb first other ≡ is_first
+        → (shares_key batch one rest ≡ false → contains other rest ≡ true
+          → have_same_key (item_of batch.messages one) (item_of batch.messages other) ≡ false)
+        → have_same_key (item_of batch.messages one) (item_of batch.messages other) ≡ false
+    by_first true is _ =
+        let same : first ≡ other = grind (is) in
+        subst (λ it. have_same_key (item_of batch.messages one) (item_of batch.messages it) ≡ false) same (grind (apart))
+    by_first false is by_rest = by_rest (grind (apart)) (grind (is, has))
+
+-- A commit adds only rows for which the table had nothing, or something older.
+pub adds_only_what_is_newer : (batch : Batch) (adds : List ℕ) (index : ℕ) → can_add batch adds ≡ true
+    → contains index adds ≡ true
+    → (item : Item) × (item_of batch.messages index ≡ Some item)
+      × ((stored : OwnVersion) → stored_at batch.table index ≡ Some stored
+        → stored.promotion_seq < item.version.promotion_seq)
+adds_only_what_is_newer batch adds index can has = by_item (item_of batch.messages index) refl
+  where
+    by_item : (item : Option Item) → item_of batch.messages index ≡ item
+        → (item : Item) × (item_of batch.messages index ≡ Some item)
+          × ((stored : OwnVersion) → stored_at batch.table index ≡ Some stored
+            → stored.promotion_seq < item.version.promotion_seq)
+    by_item None no_item = absurd (grind (each_is_addable batch adds index can has, no_item))
+    by_item (Some item) is_item =
+        (item, is_item, λ stored is. grind (each_is_addable batch adds index can has, is_item, is))
+
+-- It never adds two versions for one key. Then both would be in the table.
+pub adds_one_version_for_each_key : (batch : Batch) (before after : List ℕ) (one other : ℕ)
+    → can_add batch (before ++ (one ∷ after)) ≡ true → contains other after ≡ true
+    → have_same_key (item_of batch.messages one) (item_of batch.messages other) ≡ false
+adds_one_version_for_each_key batch [] after one other can has = apart_from batch one after other (grind (can)) has
+adds_one_version_for_each_key batch (_ ∷ before) after one other can has =
+    adds_one_version_for_each_key batch before after one other (grind (can)) has
+
+-- ---- Messages that are given up
+
+-- A person gets a message only if nobody can read it, or after 20 attempts.
+pub given_up_is_hopeless : (batch : Batch) (index : ℕ) (message : Message) → destination batch index message ≡ 2
+    → (is_settled batch index ≡ false) × ((message.content ≡ Unusable) ⊎ (20 ≤ message.attempt))
+given_up_is_hopeless batch index message given_up = (grind (given_up), by_content message.content refl)
+  where
+    by_content : (content : Content) → message.content ≡ content
+        → (message.content ≡ Unusable) ⊎ (20 ≤ message.attempt)
+    by_content Unusable is = inl is
+    by_content NotLoaded is = inr (grind (given_up, is))
+    by_content (Loaded _) is = inr (grind (given_up, is))

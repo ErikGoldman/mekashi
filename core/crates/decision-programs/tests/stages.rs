@@ -1,13 +1,17 @@
 //! What every program that runs a stage does before the first call.
 
+use std::time::Duration;
+
 use decision_programs::built_programs;
 use siem_contracts::decisions::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn a_damaged_start_is_refused_and_the_program_goes_on() {
     refuses_damaged_starts::<Batching>().await;
     refuses_damaged_starts::<Parsing>().await;
+    refuses_damaged_starts::<Committing>().await;
 }
 
 async fn refuses_damaged_starts<S: StageLogic>() {
@@ -41,7 +45,12 @@ async fn refuses_damaged_starts<S: StageLogic>() {
         input.write_all(&length.to_le_bytes()).await.unwrap();
         input.write_all(message).await.unwrap();
         let mut reply = vec![0; LENGTH_PREFIX_BYTES + expected.len()];
-        output.read_exact(&mut reply).await.unwrap();
+        // A program that makes a call first would wait for its reply forever.
+        let read = output.read_exact(&mut reply);
+        timeout(Duration::from_secs(20), read)
+            .await
+            .unwrap_or_else(|_| panic!("{} does not answer", S::PROGRAM))
+            .unwrap();
         assert_eq!(&reply[LENGTH_PREFIX_BYTES..], expected);
     }
 }

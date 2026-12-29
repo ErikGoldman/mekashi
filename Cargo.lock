@@ -3337,6 +3337,7 @@ name = "storage"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "decision-programs",
  "serde",
  "serde_json",
  "siem-contracts",

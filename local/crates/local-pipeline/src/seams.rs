@@ -6,13 +6,10 @@ use decision_programs::ProgramClient;
 use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper};
 use parsers::{CompiledParsers, ParseWorker};
 use siem_contracts::decisions::{
-    BatchDisposition, Batching, CommitPlanner, DecisionProgram, InboxCleanup, Parsing,
-    RawRetention, StageProgram,
+    Batching, Committing, DecisionProgram, InboxCleanup, Parsing, RawRetention, StageProgram,
 };
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, Queue};
-use siem_contracts::testing::{
-    UnverifiedCommitPlanner, UnverifiedDisposition, UnverifiedInboxCleanup, UnverifiedRetention,
-};
+use siem_contracts::testing::{UnverifiedInboxCleanup, UnverifiedRetention};
 use siem_contracts::{StageStat, StagedFile, TableName};
 use storage::{AppendCommitter, EventCommitter, Tables};
 
@@ -88,10 +85,10 @@ impl<Q> Queues<Q> {
 pub struct Programs {
     pub batcher: Arc<dyn StageProgram<Batching>>,
     pub parse_worker: Arc<dyn StageProgram<Parsing>>,
+    /// The committers take turns with it. They also share one storage worker, so that costs no time.
+    pub committer: Arc<dyn StageProgram<Committing>>,
     pub retention: Arc<dyn DecisionProgram<RawRetention>>,
     pub cleanup: Arc<dyn DecisionProgram<InboxCleanup>>,
-    pub planner: Arc<dyn DecisionProgram<CommitPlanner>>,
-    pub disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
 }
 
 impl Programs {
@@ -101,10 +98,9 @@ impl Programs {
         Self {
             batcher: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             parse_worker: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            committer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             retention: Arc::new(UnverifiedRetention),
             cleanup: Arc::new(UnverifiedInboxCleanup),
-            planner: Arc::new(UnverifiedCommitPlanner),
-            disposition: Arc::new(UnverifiedDisposition),
         }
     }
 }
@@ -144,8 +140,7 @@ impl Seams {
     pub fn event_committer(&self) -> EventCommitter {
         EventCommitter::new(
             self.tables.clone(),
-            self.programs.planner.clone(),
-            self.programs.disposition.clone(),
+            self.programs.committer.clone(),
             self.queues.committed.clone(),
         )
     }
@@ -154,7 +149,7 @@ impl Seams {
         AppendCommitter::new(
             self.tables.clone(),
             TableName::ParseFailures,
-            self.programs.disposition.clone(),
+            self.programs.committer.clone(),
         )
     }
 
@@ -162,7 +157,7 @@ impl Seams {
         AppendCommitter::new(
             self.tables.clone(),
             TableName::StageStats,
-            self.programs.disposition.clone(),
+            self.programs.committer.clone(),
         )
     }
 

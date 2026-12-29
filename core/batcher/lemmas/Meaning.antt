@@ -1,0 +1,221 @@
+-- What the rules of `outside.rt` add up to, in words that do not follow the program.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batching.specs use
+    AwaitsAnnouncement, AwaitsCount, AwaitsMarks, AwaitsStatus, Batch, Content, HoldsRecord, IsFile, Loaded,
+    Message, NotLoaded, Receives, Unusable, after_marking, after_saving, after_step, all_from, contains, content_of,
+    destination, file_bytes, is_from, record_in, records_of
+from Rattle.messages.specs use All, all_bytes
+from Rattle.raw_files.specs use ListFits, Record, RecordFits, packed, record_bytes
+
+-- ---- What can happen to a batch
+
+-- What the service confirmed. All but the first are about the file that was saved last.
+pub data Effect : Type 0 where
+  Saved : (members bytes : List ℕ) → Effect
+  StatusCreated : Effect
+  Announced : Effect
+  Counted : Effect
+  BodiesMarked : Effect
+
+-- The batch after some calls, each of which met its `requires`. The newest effect is first. A call without a
+-- confirmation adds no effect.
+pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
+  nothing : Happened start [] start
+  saved : (past : List Effect) (batch after : Batch) (members bytes : List ℕ) → Happened start past batch
+      → IsFile batch.messages members bytes → after ≡ after_saving true members batch
+      → Happened start (Saved members bytes ∷ past) after
+  not_saved : (past : List Effect) (batch after : Batch) (members : List ℕ) → Happened start past batch
+      → after ≡ after_saving false members batch → Happened start past after
+  status_created : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsStatus batch → after ≡ after_step true batch → Happened start (StatusCreated ∷ past) after
+  announced : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsAnnouncement batch → after ≡ after_step true batch → Happened start (Announced ∷ past) after
+  counted : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsCount batch → after ≡ after_step true batch → Happened start (Counted ∷ past) after
+  marked : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsMarks batch → after ≡ after_marking true batch → Happened start (BodiesMarked ∷ past) after
+
+-- ---- Finished messages
+
+-- What is confirmed of a file at each step. After the fifth it is finished.
+abbrev pub progress : (step : ℕ) → (members bytes : List ℕ) → List Effect
+progress step members bytes =
+    drop (5 - step) [ BodiesMarked, Counted, Announced, StatusCreated, Saved members bytes ]
+
+-- A file with the message was saved, and then got its status, was announced and counted, and its waiting
+-- bodies were marked, in this order.
+abbrev pub IsStored : List Message → (index : ℕ) → List Effect → Type 0
+IsStored messages index past =
+    (later earlier : List Effect) × (members bytes : List ℕ)
+    × (past ≡ later ++ (progress 5 members bytes ++ earlier))
+    × (contains index members ≡ true) × IsFile messages members bytes
+
+abbrev pub IsUnderWay : List Message → Batch → List Effect → Type 0
+IsUnderWay messages batch past =
+    (batch.step ≡ 0) ⊎ ((earlier : List Effect) × (bytes : List ℕ)
+      × (past ≡ progress batch.step batch.members bytes ++ earlier) × IsFile messages batch.members bytes)
+
+abbrev pub IsSound : (start : Batch) → List Effect → Batch → Type 0
+IsSound start past batch =
+    (batch.messages ≡ start.messages) × IsUnderWay start.messages batch past
+    × ((index : ℕ) → contains index batch.finished ≡ true → IsStored start.messages index past)
+
+in_either : (index : ℕ) (first second : List ℕ)
+    → contains index (first ++ second) ≡ (contains index first || contains index second)
+in_either index [] second = grind
+in_either index (_ ∷ first) second = grind (in_either index first second)
+
+stays_stored : (messages : List Message) (index : ℕ) (effect : Effect) (past : List Effect)
+    → IsStored messages index past → IsStored messages index (effect ∷ past)
+stays_stored messages index effect past (later, earlier, members, bytes, is, has, file) =
+    (effect ∷ later, earlier, members, bytes, ap (λ list. effect ∷ list) is, has, file)
+
+-- The next step of the file that is under way.
+goes_on : (start batch after : Batch) (past : List Effect) (effect : Effect) (step : ℕ)
+    → ((members bytes : List ℕ) → effect ∷ progress step members bytes ≡ progress (step + 1) members bytes)
+    → 0 < step → batch.step ≡ step → after ≡ after_step true batch
+    → IsSound start past batch → IsSound start (effect ∷ past) after
+goes_on start batch after past effect step next is_begun is_step is_after (same, inl none, stored) =
+    absurd (omega (none, is_step, is_begun))
+goes_on start batch after past effect step next is_begun is_step is_after (same, inr (earlier, bytes, is, file), stored) =
+    ( grind (is_after, same)
+    , inr (earlier, bytes, grind (is, is_step, is_after, next batch.members bytes), grind (is_after, file))
+    , λ index has. stays_stored start.messages index effect past (stored index (grind (is_after, has))))
+
+pub is_sound : (start : Batch) → Receives (Some start) → (past : List Effect) (batch : Batch)
+    → Happened start past batch → IsSound start past batch
+is_sound start fresh _ _ nothing = (refl, inl fresh.3, λ index has. absurd (grind (has, fresh.4)))
+is_sound start fresh _ _ (saved past batch after members bytes before file is) =
+    let (same, _, stored) = is_sound start fresh past batch before in
+    ( grind (is, same)
+    , inr (past, bytes, grind (is), grind (is, same, file))
+    , λ index has. stays_stored start.messages index _ past (stored index (grind (is, has))))
+is_sound start fresh _ _ (not_saved past batch after members before is) =
+    let (same, _, stored) = is_sound start fresh past batch before in
+    (grind (is, same), inl (grind (is)), λ index has. stored index (grind (is, has)))
+is_sound start fresh _ _ (status_created past batch after before is_step is) =
+    goes_on start batch after past _ 1 (λ _ _. refl) grind is_step is (is_sound start fresh past batch before)
+is_sound start fresh _ _ (announced past batch after before is_step is) =
+    goes_on start batch after past _ 2 (λ _ _. refl) grind is_step is (is_sound start fresh past batch before)
+is_sound start fresh _ _ (counted past batch after before is_step is) =
+    goes_on start batch after past _ 3 (λ _ _. refl) grind is_step is (is_sound start fresh past batch before)
+is_sound start fresh _ _ (marked past batch after before is_step is) =
+    ends (is_sound start fresh past batch before)
+  where
+    ends : IsSound start past batch → IsSound start (BodiesMarked ∷ past) after
+    ends (same, inl none, stored) = absurd (omega (none, is_step))
+    ends (same, inr (earlier, bytes, is_past, file), stored) =
+        (grind (is, same), inl (grind (is)), λ index has. by_file index _ refl has)
+      where
+        by_file : (index : ℕ) (was_finished : Bool) → contains index batch.finished ≡ was_finished
+            → contains index after.finished ≡ true → IsStored start.messages index (BodiesMarked ∷ past)
+        by_file index true was _ = stays_stored start.messages index _ past (stored index was)
+        by_file index false was has =
+            ( [], earlier, batch.members, bytes, grind (is_past, is_step)
+            , grind (is, has, was, in_either index batch.finished batch.members), file)
+
+-- The queue drops a message as succeeded only if its log is stored.
+pub succeeded_is_stored : (start batch : Batch) (past : List Effect) (index : ℕ) (message : Message)
+    → Receives (Some start) → Happened start past batch → destination batch index message ≡ 0
+    → IsStored start.messages index past
+succeeded_is_stored start batch past index message fresh happened succeeded =
+    (is_sound start fresh past batch happened).2 index (grind (succeeded))
+
+-- ---- What is in the file
+
+abbrev pub Has : Record → List Record → Type 0
+Has _ [] = ⊥
+Has item (other ∷ rest) = (item ≡ other) ⊎ Has item rest
+
+abbrev pub IsLogOf : List Message → (index : ℕ) → Record → Type 0
+IsLogOf messages index item = record_in (content_of messages index) ≡ record_bytes item
+
+log_of : (source : List ℕ) (messages : List Message) (index : ℕ) → All (λ message. HoldsRecord message.content) messages
+    → is_from source (content_of messages index) ≡ true
+    → (item : Record) × RecordFits item × IsLogOf messages index item
+log_of source [] index _ from = absurd (grind (from))
+log_of source (message ∷ _) zero (holds, _) from = in_content message.content holds from
+  where
+    in_content : (content : Content) → HoldsRecord content → is_from source content ≡ true
+        → (item : Record) × RecordFits item × (record_in content ≡ record_bytes item)
+    in_content (Loaded _) holds _ = holds
+    in_content NotLoaded _ from = absurd (grind (from))
+    in_content Unusable _ from = absurd (grind (from))
+log_of source (_ ∷ rest) (suc index) (_, holds) from = log_of source rest index holds from
+
+-- Each of the members has its log among the records.
+abbrev HaveLogs : List Message → (members : List ℕ) → List Record → Type 0
+HaveLogs messages members records =
+    (index : ℕ) → contains index members ≡ true → (item : Record) × Has item records × IsLogOf messages index item
+
+one_more_log : (messages : List Message) (member : ℕ) (members : List ℕ) (first : Record) (records : List Record)
+    → IsLogOf messages member first → HaveLogs messages members records
+    → HaveLogs messages (member ∷ members) (first ∷ records)
+one_more_log messages member members first records is each index = by_place _ refl
+  where
+    by_place : (is_first : Bool) → eqb member index ≡ is_first → contains index (member ∷ members) ≡ true
+        → (item : Record) × Has item (first ∷ records) × IsLogOf messages index item
+    by_place true same _ = (first, inl refl, grind (same, is))
+    by_place false other has =
+        let (item, among, is_item) = each index (grind (other, has)) in
+        (item, inr among, is_item)
+
+logs_of : (source : List ℕ) (messages : List Message) (members : List ℕ) → All (λ message. HoldsRecord message.content) messages
+    → all_from source messages members ≡ true
+    → (records : List Record) × All RecordFits records × (length records ≡ length members)
+      × (records_of messages members ≡ all_bytes record_bytes records) × HaveLogs messages members records
+logs_of source messages [] holds _ = ([], tt, refl, refl, λ _ has. absurd (grind (has)))
+logs_of source messages (member ∷ members) holds from =
+    let (first, fits, is) = log_of source messages member holds (grind (from)) in
+    let (records, all_fit, count, are, each) = logs_of source messages members holds (grind (from)) in
+    ( first ∷ records, (fits, all_fit), grind (count), grind (is, are)
+    , one_more_log messages member members first records is each)
+
+-- The file is the packed form of some records, and the message's log is one of them. V23 proves that unpacking
+-- gives those records back.
+pub file_has_the_log : (start : Batch) (index : ℕ) (members bytes : List ℕ)
+    → Receives (Some start) → IsFile start.messages members bytes → contains index members ≡ true
+    → (records : List Record) × ListFits records × (bytes ≡ packed records)
+      × ((item : Record) × Has item records × IsLogOf start.messages index item)
+file_has_the_log start index members bytes fresh ((source, from), are_bytes, allowed) has =
+    let (records, fit, count, are, each) = logs_of source start.messages members fresh.0 from in
+    (records, (grind (count, allowed.1), fit), grind (are_bytes, are, count), each index has)
+
+pub stored_file_has_the_log : (start : Batch) (index : ℕ) (past : List Effect)
+    → Receives (Some start) → IsStored start.messages index past
+    → (records : List Record) × ListFits records × (item : Record) × Has item records
+      × IsLogOf start.messages index item × (later earlier : List Effect) × (members : List ℕ)
+      × (past ≡ later ++ (progress 5 members (packed records) ++ earlier))
+stored_file_has_the_log start index past fresh (later, earlier, members, bytes, is, has, file) =
+    let (records, fit, is_packed, (item, among, is_log)) = file_has_the_log start index members bytes fresh file has in
+    ( records, fit, item, among, is_log, later, earlier, members
+    , is ∙ ap (λ file. later ++ (progress 5 members file ++ earlier)) is_packed)
+
+-- ---- Messages that are given up
+
+-- A person gets a message only if nobody can read it, or after 20 attempts, of which this one was made.
+pub given_up_is_hopeless : (batch : Batch) (index : ℕ) (message : Message) → destination batch index message ≡ 2
+    → (contains index batch.finished ≡ false)
+      × ((message.content ≡ Unusable) ⊎ ((20 ≤ message.attempt)
+        × ((message.content ≡ NotLoaded) ⊎ (contains index batch.tried ≡ true))))
+given_up_is_hopeless batch index message given_up = (grind (given_up), by_content message.content refl)
+  where
+    by_content : (content : Content) → message.content ≡ content
+        → (message.content ≡ Unusable) ⊎ ((20 ≤ message.attempt)
+          × ((message.content ≡ NotLoaded) ⊎ (contains index batch.tried ≡ true)))
+    by_content Unusable is = inl is
+    by_content NotLoaded is = inr (grind (given_up, is), inl is)
+    by_content (Loaded _) is = inr (grind (given_up, is), inr (grind (given_up, is)))

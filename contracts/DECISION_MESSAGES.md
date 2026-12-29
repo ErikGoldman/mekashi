@@ -48,17 +48,16 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | --- | --- | --- |
 | V1 | `spend_counter` | Lets the work go on and raises an alarm |
 | V2 | `raw_retention` | Keeps the raw object |
-| V4 | `commit_planner` | Retries the batch and commits nothing |
 | V5 | `parser_promotion` | Does not promote |
 | V6 | `escalation` | Leaves the group unreviewed, and retries |
-| V7 | `batch_disposition` | Retries every message |
 | V17 | `inbox_cleanup` | Keeps the copy |
 | V20 | `commit_trace` | Fails the test. No service asks it |
 | V21 | `ingest_trace` | The same |
 | V22 | `batcher` | Retries every message. It runs a whole stage, as below |
 | V23 | `parse_worker` | The same |
+| V25 | `committer` | The same |
 
-V8, V10 to V14 and V16 have no messages yet. There is no V3, V9, V15, V18 or V19. Their workstream proposes them with Workstream D.
+V8, V10 to V14 and V16 have no messages yet. There is no V3, V4, V7, V9, V15, V18 or V19, and V24 is a proof without a program. Their workstream proposes them with Workstream D.
 
 ## Programs that run a stage
 
@@ -92,6 +91,3 @@ runs them on the real host. They are examples and do not replace the proofs.
   one that was never parsed.
 - **V6 investigates a group without a review only at or above `investigate_at`.** Below it the group
   stays visible as unreviewed.
-- **V7 never gives up a message that was not tried,** however often it was delivered.
-- **V7 matches messages with writes by itself.** A stage names what each message carries and what each
-  write saved. If the stage said "message 3 is saved", a mix-up in it could lose a log.

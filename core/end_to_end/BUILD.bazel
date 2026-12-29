@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins what the programs and protocols below it promise.
+rattle_library(
+    name = "end_to_end",
+    deps = [
+        "//batcher:batching",
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//committer:committing",
+        "//ingest_trace:ingest_protocol",
+        "//messages",
+        "//parse_worker:parsing",
+        "//raw_files",
+        "@rattle//library/std",
+    ],
+)

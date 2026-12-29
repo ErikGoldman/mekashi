@@ -6,7 +6,7 @@
 //!
 //! `CHAOS_SEED=7 cargo test -p local-pipeline --test chaos` repeats one run. `make chaos` makes many
 //! more of them, and starts at `CHAOS_FIRST_SEED`. A seed repeats almost everything: the parser runs on
-//! a thread of its own and the batcher is a real process, so their timing can differ.
+//! a thread of its own and the stages are real processes, so their timing can differ.
 
 mod journal;
 
@@ -24,8 +24,8 @@ use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
 use local_pipeline::{LocalStage, Programs, Queues, Seams, install_local_settings};
 use parsers::{read_events, read_failures};
 use siem_contracts::decisions::{
-    BatchDisposition, Batching, CommitPlanner, Decision, DecisionProgram, InboxCleanup, Parsing,
-    RawRetention, StageLogic, StageProgram,
+    Batching, Committing, Decision, DecisionProgram, InboxCleanup, Parsing, RawRetention,
+    StageLogic, StageProgram,
 };
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
@@ -226,10 +226,9 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
     Programs {
         batcher: disturb_stage(real.batcher, chaos, role),
         parse_worker: disturb_stage(real.parse_worker, chaos, role),
+        committer: disturb_stage(real.committer, chaos, role),
         retention: disturb(real.retention, chaos, role),
         cleanup: disturb(real.cleanup, chaos, role),
-        planner: disturb(real.planner, chaos, role),
-        disposition: disturb(real.disposition, chaos, role),
     }
 }
 
@@ -671,8 +670,7 @@ fn assert_each_is_used(seams: &[String]) {
         InboxCleanup::PROGRAM,
         Batching::PROGRAM,
         Parsing::PROGRAM,
-        CommitPlanner::PROGRAM,
-        BatchDisposition::PROGRAM,
+        Committing::PROGRAM,
     ];
     let programs = programs.map(|name| format!("to program: {name}"));
     let deletion = ["to blobs: blob.delete".to_owned()];

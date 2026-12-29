@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use siem_contracts::decisions::ParserVersion;
 use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -12,6 +13,8 @@ use crate::{Commit, Tables};
 pub(crate) trait Item: Clone + Serialize + DeserializeOwned + Send + Sync {
     /// A later item with the same key takes the place of an earlier one.
     fn key(&self) -> &str;
+    /// V25 puts an item into the table only if it has a higher version than the one with the same key.
+    fn version(&self) -> ParserVersion;
 }
 
 /// Knows what is in one table. It reads that from the table's snapshots and keeps it in memory, so
@@ -99,9 +102,8 @@ impl<I: Item> NewestState<'_, I> {
         self.known.items.get(key)
     }
 
-    /// If it fails, nothing is remembered, and the next [`CommitLog::newest`] finds out what
-    /// happened.
-    pub async fn commit(&mut self, changes: Changes<I>) -> Result<()> {
+    /// Whatever comes of it, the next [`CommitLog::newest`] finds out what happened.
+    pub async fn commit(self, changes: Changes<I>) -> Result<()> {
         let to_json = |item| serde_json::to_value(item).expect("an item is valid JSON");
         let commit = Commit {
             table: self.table,
@@ -111,9 +113,7 @@ impl<I: Item> NewestState<'_, I> {
             replaced_raw_objects: changes.replaced_raw_objects,
             items: changes.items.iter().map(to_json).collect(),
         };
-        let snapshot_id = self.tables.commit(&commit).await?;
-        self.known.remember(changes.items, &snapshot_id);
-        self.known.head = Some(snapshot_id);
+        self.tables.commit(&commit).await?;
         Ok(())
     }
 }

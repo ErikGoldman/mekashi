@@ -1,0 +1,204 @@
+-- The steps of the batcher follow the rules in `specs/Lib.antt`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.List use append-nil, append_assoc
+use std.List.Perm
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batching.specs use Batch, IsFile, Message, Receives, contains, content_of, destination
+from Rattle.batching.specs.Lemmas.Meaning use
+    Announced, BodiesMarked, Counted, Effect, Happened, Has, IsLogOf, IsSound, IsStored, Saved, StatusCreated,
+    announced, counted, file_has_the_log, is_sound, marked, not_saved, nothing, progress, saved, status_created,
+    succeeded_is_stored
+from Rattle.end_to_end.specs use AtIngest, FileHas, Follows, IngestStep, IsAllowed, Step, at_ingest
+from Rattle.end_to_end.specs.Lemmas.Meaning use ingest_part
+from Rattle.end_to_end.specs.Lemmas.Runs use Contains, IsWithin, ingest_did, is_in_the_world, keeps_to_ingest
+from Rattle.ingest_protocol.specs use did, did_any, is_allowed, was_sent
+from Rattle.ingest_protocol.specs.Lemmas.Meaning use did_some
+from Rattle.messages.specs use All
+from Rattle.raw_files.specs use Record, RecordFits, record_bytes
+from Rattle.raw_files.specs.Lemmas.Files use record_shows_end
+
+-- ---- Which steps a run takes for one of its messages
+
+abbrev pub saved_files : List Effect → ℕ
+saved_files [] = 0
+saved_files (Saved _ _ ∷ run) = saved_files run + 1
+saved_files (_ ∷ run) = saved_files run
+
+abbrev pub last_members : List Effect → List ℕ
+last_members [] = []
+last_members (Saved members _ ∷ _) = members
+last_members (_ ∷ run) = last_members run
+
+abbrev at : (kind place : ℕ) → Option Step
+at kind place = Some (AtIngest (record { kind = kind; place = place; }))
+
+abbrev step_for : (file body : ℕ) → Effect → Option Step
+step_for file _ (Saved _ _) = at 4 file
+step_for file _ StatusCreated = at 5 file
+step_for file _ Announced = at 6 file
+step_for _ _ Counted = None
+step_for _ body BodiesMarked = at 8 body
+
+-- The step of the newest effect for the log of message `index`, if its log is in the last file. `name` gives each
+-- file of the run its number in the world, and `body` is where the log waited if it was too large for a message.
+abbrev pub batcher_step : (index : ℕ) → (name : ℕ → ℕ) → (body : ℕ) → List Effect → Option Step
+batcher_step _ _ _ [] = None
+batcher_step index name body (effect ∷ run) =
+    cond (contains index (last_members (effect ∷ run))) (step_for (name (saved_files (effect ∷ run))) body effect) None
+
+-- What we assume of blob storage: the world has the bytes that a confirmed call saved.
+abbrev pub KeepsFiles : (contents : ℕ → List ℕ) → (name : ℕ → ℕ) → List Effect → Type 0
+KeepsFiles _ _ [] = ⊤
+KeepsFiles contents name (Saved members bytes ∷ run) =
+    (contents (name (saved_files run + 1)) ≡ bytes) × KeepsFiles contents name run
+KeepsFiles contents name (_ ∷ run) = KeepsFiles contents name run
+
+-- ---- The log is in the file
+
+fits_too : (item : Record) (records : List Record) → Has item records → All RecordFits records → RecordFits item
+fits_too item [] none _ = absurd none
+fits_too item (first ∷ _) (inl is) (fits, _) = subst RecordFits (sym is) fits
+fits_too item (_ ∷ rest) (inr among) (_, fit) = fits_too item rest among fit
+
+same_log : (start : Batch) (index : ℕ) (item log : Record) → RecordFits item → RecordFits log
+    → IsLogOf start.messages index item → IsLogOf start.messages index log → item ≡ log
+same_log start index item log item_fits log_fits is_item is_log =
+    (record_shows_end item log [] [] item_fits log_fits (ap (λ bytes. bytes ++ []) (sym is_item ∙ is_log))).0
+
+saved_file_has : (start : Batch) (index : ℕ) (log : Record) (members bytes : List ℕ) → Receives (Some start)
+    → RecordFits log → IsLogOf start.messages index log → IsFile start.messages members bytes
+    → contains index members ≡ true → FileHas log bytes
+saved_file_has start index log members bytes fresh log_fits is_log file has =
+    let (records, fit, is_packed, (item, among, is_item)) = file_has_the_log start index members bytes fresh file has in
+    let same = same_log start index item log (fits_too item records among fit.1) log_fits is_item is_log in
+    (records, fit, is_packed, subst (λ it. Has it records) same among)
+
+-- ---- Each step is allowed
+
+allowed_now : (contents : ℕ → List ℕ) (log : Record) (world : List Step) (mine : IngestStep) (step : Step)
+    → Follows contents log world → is_allowed (at_ingest world) mine ≡ true
+    → (mine.kind ≡ 4 → FileHas log (contents mine.place)) → Some (AtIngest mine) ≡ Some step
+    → IsAllowed contents log world step
+allowed_now contents log world mine step so allowed has is =
+    let same : AtIngest mine ≡ step = grind (is) in
+    subst (IsAllowed contents log world) same
+      (keeps_to_ingest (at_ingest world) mine (ingest_part contents log world so) allowed, has)
+
+-- What must hold before the newest effect, in whatever way the run is mixed with the steps of others.
+abbrev NewestIsAllowed : (contents : ℕ → List ℕ) → (log : Record) → (index : ℕ) → (name : ℕ → ℕ) → (body : ℕ)
+    → List Effect → Type 0
+NewestIsAllowed _ _ _ _ _ [] = ⊤
+NewestIsAllowed contents log index name body (effect ∷ run) =
+    (world : List Step) (step : Step) → IsWithin (batcher_step index name body) run world
+    → Follows contents log world → was_sent (at_ingest world) ≡ true → KeepsFiles contents name (effect ∷ run)
+    → batcher_step index name body (effect ∷ run) ≡ Some step → IsAllowed contents log world step
+
+if_in_file : (has : Bool) (mine : Option Step) (step : Step) → cond has mine None ≡ Some step
+    → (has ≡ true) × (mine ≡ Some step)
+if_in_file true mine step is = (refl, is)
+if_in_file false mine step is = absurd (grind (is))
+
+newest_is_allowed : (contents : ℕ → List ℕ) (log : Record) (start : Batch) (index : ℕ) (name : ℕ → ℕ) (body : ℕ)
+    → Receives (Some start) → RecordFits log → IsLogOf start.messages index log
+    → (effects : List Effect) (batch : Batch) → Happened start effects batch
+    → NewestIsAllowed contents log index name body effects
+newest_is_allowed contents log start index name body fresh fits is_log _ _ nothing = tt
+newest_is_allowed contents log start index name body fresh fits is_log _ _
+  (not_saved past batch after members before is) =
+    newest_is_allowed contents log start index name body fresh fits is_log past batch before
+newest_is_allowed contents log start index name body fresh fits is_log _ _ (counted past batch after before is_step is) =
+    λ world step within so was_sent keeps gives.
+      absurd (grind ((if_in_file (contains index (last_members past)) None step gives).1))
+newest_is_allowed contents log start index name body fresh fits is_log _ _
+  (saved past batch after members bytes before file is) =
+    λ world step within so sent keeps gives.
+      let (has, is_step) = if_in_file (contains index members) _ step gives in
+      let same = (is_sound start fresh past batch before).0 in
+      let is_file = subst (λ messages. IsFile messages members bytes) same file in
+      let has_log = saved_file_has start index log members bytes fresh fits is_log is_file has in
+      allowed_now contents log world (record { kind = 4; place = name (saved_files past + 1); }) step so (grind (sent))
+        (λ _. subst (FileHas log) (sym keeps.0) has_log) is_step
+newest_is_allowed contents log start index name body fresh fits is_log _ _
+  (status_created past batch after before is_step is) =
+    λ world step within so sent keeps gives. by_sound (is_sound start fresh past batch before) world step within so gives
+  where
+    by_sound : IsSound start past batch → (world : List Step) (step : Step)
+        → IsWithin (batcher_step index name body) past world → Follows contents log world
+        → batcher_step index name body (StatusCreated ∷ past) ≡ Some step → IsAllowed contents log world step
+    by_sound (_, inl none, _) world step within so gives = absurd (omega (none, is_step))
+    by_sound (_, inr (earlier, bytes, was, _), _) world step within so gives =
+        let past_is : past ≡ Saved batch.members bytes ∷ earlier = grind (was, is_step) in
+        let (has, step_is) = if_in_file (contains index (last_members past)) _ step gives in
+        let before = is_in_the_world (batcher_step index name body) past world within [] earlier
+          (Saved batch.members bytes) (AtIngest (record { kind = 4; place = name (saved_files past); })) past_is
+          (grind (past_is, has)) in
+        allowed_now contents log world (record { kind = 5; place = name (saved_files past); }) step so
+          (grind (ingest_did world _ before)) (λ wrong. absurd (grind (wrong))) step_is
+newest_is_allowed contents log start index name body fresh fits is_log _ _
+  (announced past batch after before is_step is) =
+    λ world step within so sent keeps gives. by_sound (is_sound start fresh past batch before) world step within so gives
+  where
+    by_sound : IsSound start past batch → (world : List Step) (step : Step)
+        → IsWithin (batcher_step index name body) past world → Follows contents log world
+        → batcher_step index name body (Announced ∷ past) ≡ Some step → IsAllowed contents log world step
+    by_sound (_, inl none, _) world step within so gives = absurd (omega (none, is_step))
+    by_sound (_, inr (earlier, bytes, was, _), _) world step within so gives =
+        let past_is : past ≡ StatusCreated ∷ Saved batch.members bytes ∷ earlier = grind (was, is_step) in
+        let (has, step_is) = if_in_file (contains index (last_members past)) _ step gives in
+        let before = is_in_the_world (batcher_step index name body) past world within []
+          (Saved batch.members bytes ∷ earlier) StatusCreated
+          (AtIngest (record { kind = 5; place = name (saved_files past); })) past_is
+          (grind (past_is, has)) in
+        allowed_now contents log world (record { kind = 6; place = name (saved_files past); }) step so
+          (grind (ingest_did world _ before)) (λ wrong. absurd (grind (wrong))) step_is
+newest_is_allowed contents log start index name body fresh fits is_log _ _ (marked past batch after before is_step is) =
+    λ world step within so sent keeps gives. by_sound (is_sound start fresh past batch before) world step within so gives
+  where
+    by_sound : IsSound start past batch → (world : List Step) (step : Step)
+        → IsWithin (batcher_step index name body) past world → Follows contents log world
+        → batcher_step index name body (BodiesMarked ∷ past) ≡ Some step → IsAllowed contents log world step
+    by_sound (_, inl none, _) world step within so gives = absurd (omega (none, is_step))
+    by_sound (_, inr (earlier, bytes, was, _), _) world step within so gives =
+        let past_is : past ≡ Counted ∷ Announced ∷ StatusCreated ∷ Saved batch.members bytes ∷ earlier
+          = grind (was, is_step) in
+        let (has, step_is) = if_in_file (contains index (last_members past)) _ step gives in
+        let before = is_in_the_world (batcher_step index name body) past world within [ Counted ]
+          (StatusCreated ∷ Saved batch.members bytes ∷ earlier) Announced
+          (AtIngest (record { kind = 6; place = name (saved_files past); })) past_is (grind (past_is, has)) in
+        let told = did_some 6 (name (saved_files past)) (at_ingest world) (ingest_did world _ before) in
+        allowed_now contents log world (record { kind = 8; place = body; }) step so (grind (told))
+          (λ wrong. absurd (grind (wrong))) step_is
+
+-- Every step that the batcher takes for a log that was sent is allowed, whatever others did in between.
+pub batcher_keeps_to_the_rules : (contents : ℕ → List ℕ) (log : Record) (start : Batch) (index : ℕ) (name : ℕ → ℕ)
+    (body : ℕ) (effect : Effect) (run : List Effect) (batch : Batch) (world : List Step) (step : Step)
+    → Receives (Some start) → RecordFits log → IsLogOf start.messages index log
+    → Happened start (effect ∷ run) batch → IsWithin (batcher_step index name body) run world
+    → Follows contents log world → was_sent (at_ingest world) ≡ true → KeepsFiles contents name (effect ∷ run)
+    → batcher_step index name body (effect ∷ run) ≡ Some step → IsAllowed contents log world step
+batcher_keeps_to_the_rules contents log start index name body effect run batch world step fresh fits is_log happened =
+    newest_is_allowed contents log start index name body fresh fits is_log (effect ∷ run) batch happened world step
+
+-- So is the last one, which tells the queue that the message succeeded.
+pub batcher_may_finish : (contents : ℕ → List ℕ) (log : Record) (start batch : Batch) (index : ℕ) (name : ℕ → ℕ)
+    (body place : ℕ) (message : Message) (run : List Effect) (world : List Step)
+    → Receives (Some start) → Happened start run batch → destination batch index message ≡ 0
+    → IsWithin (batcher_step index name body) run world → Follows contents log world
+    → IsAllowed contents log world (AtIngest (record { kind = 7; place = place; }))
+batcher_may_finish contents log start batch index name body place message run world fresh happened succeeded within so =
+    let (later, earlier, members, bytes, is, has, _) =
+      succeeded_is_stored start batch run index message fresh happened succeeded in
+    let before_it = StatusCreated ∷ Saved members bytes ∷ earlier in
+    let file = name (saved_files earlier + 1) in
+    let before = is_in_the_world (batcher_step index name body) run world within (later ++ [ BodiesMarked, Counted ])
+      before_it Announced (AtIngest (record { kind = 6; place = file; }))
+      (is ∙ sym (append_assoc later [ BodiesMarked, Counted ] (Announced ∷ before_it))) (grind (has)) in
+    let told = did_some 6 file (at_ingest world) (ingest_did world _ before) in
+    allowed_now contents log world (record { kind = 7; place = place; }) _ so (grind (told))
+      (λ wrong. absurd (grind (wrong))) refl

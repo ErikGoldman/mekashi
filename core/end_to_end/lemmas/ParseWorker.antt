@@ -1,0 +1,135 @@
+-- The steps of the parse worker follow the rules in `specs/Lib.antt`.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.List use append_assoc
+use std.List.Perm
+from std.List use append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.end_to_end.specs use Follows, HandedOver, IsAllowed, ParseFinished, Step, Version, at_ingest
+from Rattle.end_to_end.specs.Lemmas.Runs use Contains, IsWithin, file_was_handed_over, is_in_the_world
+from Rattle.ingest_protocol.specs use did
+from Rattle.raw_files.specs use Record
+from Rattle.parsing.specs use Batch, IsWhole, Output, RawFile, Receives, destination
+from Rattle.parsing.specs.Lemmas.Accounting use IsAccounted, complete_is_accounted
+from Rattle.parsing.specs.Lemmas.Meaning use
+    Counted, Effect, EventsAnnounced, EventsSaved, FailuresAnnounced, FailuresSaved, Happened, IsSound, Loaded, Parsed,
+    counted, end_of, ended_early, events_announced, events_saved, failures_announced, failures_saved, is_sound, loaded,
+    nothing, parsed, progress, succeeded_is_handed_on
+
+-- ---- Which steps a run takes for one of its messages
+
+abbrev pub is_about : (index : ℕ) → List Effect → Bool
+is_about _ [] = false
+is_about index (Loaded which _ ∷ _) = eqb which index
+is_about index (_ ∷ run) = is_about index run
+
+abbrev pub last_file : List Effect → RawFile
+last_file [] = record { record_count = 0; bytes = []; }
+last_file (Loaded _ raw ∷ _) = raw
+last_file (_ ∷ run) = last_file run
+
+abbrev pub last_output : List Effect → Output
+last_output [] = record { event_count = 0; parsed = []; failed = []; }
+last_output (Parsed output ∷ _) = output
+last_output (_ ∷ run) = last_output run
+
+-- The step of the newest effect for message `index`, which is about raw file `file`. Storage hears of a file only
+-- from the call that announces the events.
+abbrev pub parse_step : (index file : ℕ) → Version → List Effect → Option Step
+parse_step index file version (EventsAnnounced ∷ run) =
+    cond (is_about index run) (Some (HandedOver file version (last_file run) (last_output run))) None
+parse_step _ _ _ _ = None
+
+-- What we assume of blob storage: loading the message's file gives the bytes that the world has.
+abbrev pub LoadsFile : (contents : ℕ → List ℕ) → (index file : ℕ) → List Effect → Type 0
+LoadsFile _ _ _ [] = ⊤
+LoadsFile contents index file (Loaded which raw ∷ run) =
+    (which ≡ index → raw.bytes ≡ contents file) × LoadsFile contents index file run
+LoadsFile contents index file (_ ∷ run) = LoadsFile contents index file run
+
+-- ---- Each step is allowed
+
+abbrev Announcing : (contents : ℕ → List ℕ) → (log : Record) → (index file : ℕ) → Version → List Effect → Type 0
+Announcing contents log index file version run =
+    (world : List Step) (step : Step) → LoadsFile contents index file run
+    → parse_step index file version (EventsAnnounced ∷ run) ≡ Some step → IsAllowed contents log world step
+
+announcing : (contents : ℕ → List ℕ) (log : Record) (index file : ℕ) (version : Version)
+    (run : List Effect) (batch : Batch)
+    → batch.step ≡ 5 → IsSound run batch → Announcing contents log index file version run
+announcing contents log index file version run batch is_step (inl none, _) = absurd (omega (none, is_step))
+announcing contents log index file version run batch is_step (inr (earlier, was, (whole, complete)), _) =
+    λ world step loads gives.
+      let run_is : run ≡ progress 5 (length batch.ended) batch.file batch.output ++ earlier = grind (was, is_step) in
+      let is_it : eqb (length batch.ended) index ≡ true = about run_is (is_about index run) refl gives in
+      let same_bytes = (subst (LoadsFile contents index file) run_is loads).0 (grind (is_it)) in
+      let is : HandedOver file version batch.file batch.output ≡ step = grind (run_is, is_it, gives) in
+      subst (IsAllowed contents log world) is
+        ( same_bytes, whole (omega is_step)
+        , complete_is_accounted batch.file.record_count batch.output (complete (omega is_step)))
+  where
+    about : {step : Step} → run ≡ progress 5 (length batch.ended) batch.file batch.output ++ earlier
+        → (is_it : Bool) → is_about index run ≡ is_it → parse_step index file version (EventsAnnounced ∷ run) ≡ Some step
+        → eqb (length batch.ended) index ≡ true
+    about run_is true is _ = grind (run_is, is)
+    about run_is false is gives = absurd (grind (is, gives))
+
+abbrev NewestIsAllowed : (contents : ℕ → List ℕ) → (log : Record) → (index file : ℕ) → Version → List Effect → Type 0
+NewestIsAllowed contents log index file version (EventsAnnounced ∷ run) = Announcing contents log index file version run
+NewestIsAllowed _ _ _ _ _ _ = ⊤
+
+newest_is_allowed : (contents : ℕ → List ℕ) (log : Record) (start : Batch) (index file : ℕ) (version : Version)
+    → Receives (Some start) → (effects : List Effect) (batch : Batch) → Happened start effects batch
+    → NewestIsAllowed contents log index file version effects
+newest_is_allowed contents log start index file version fresh _ _ nothing = tt
+newest_is_allowed contents log start index file version fresh _ _ (loaded _ _ _ _ _ _) = tt
+newest_is_allowed contents log start index file version fresh _ _ (ended_early past batch after end before other is) =
+    newest_is_allowed contents log start index file version fresh past batch before
+newest_is_allowed contents log start index file version fresh _ _ (parsed _ _ _ _ _ _ _) = tt
+newest_is_allowed contents log start index file version fresh _ _ (failures_saved _ _ _ _ _ _) = tt
+newest_is_allowed contents log start index file version fresh _ _ (failures_announced _ _ _ _ _ _) = tt
+newest_is_allowed contents log start index file version fresh _ _ (events_saved _ _ _ _ _ _) = tt
+newest_is_allowed contents log start index file version fresh _ _ (events_announced past batch after before is_step is) =
+    announcing contents log index file version past batch is_step (is_sound start fresh past batch before)
+newest_is_allowed contents log start index file version fresh _ _ (counted _ _ _ _ _ _) = tt
+
+only_announcements : (index file : ℕ) (version : Version) (effect : Effect) (run : List Effect) (step : Step)
+    → parse_step index file version (effect ∷ run) ≡ Some step → effect ≡ EventsAnnounced
+only_announcements index file version EventsAnnounced run step _ = refl
+only_announcements index file version (Loaded _ _) run step none = absurd (grind (none))
+only_announcements index file version (Parsed _) run step none = absurd (grind (none))
+only_announcements index file version FailuresSaved run step none = absurd (grind (none))
+only_announcements index file version FailuresAnnounced run step none = absurd (grind (none))
+only_announcements index file version EventsSaved run step none = absurd (grind (none))
+only_announcements index file version Counted run step none = absurd (grind (none))
+
+-- Every step that the parse worker takes is allowed, whatever others did in between.
+pub parse_worker_keeps_to_the_rules : (contents : ℕ → List ℕ) (log : Record) (start : Batch) (index file : ℕ)
+    (version : Version) (effect : Effect) (run : List Effect) (batch : Batch) (world : List Step) (step : Step)
+    → Receives (Some start) → Happened start (effect ∷ run) batch
+    → LoadsFile contents index file run → parse_step index file version (effect ∷ run) ≡ Some step
+    → IsAllowed contents log world step
+parse_worker_keeps_to_the_rules contents log start index file version effect run batch world step fresh happened
+  loads gives =
+    let is = only_announcements index file version effect run step gives in
+    newest_is_allowed contents log start index file version fresh (EventsAnnounced ∷ run) batch
+      (subst (λ it. Happened start (it ∷ run) batch) is happened) world step loads
+      (subst (λ it. parse_step index file version (it ∷ run) ≡ Some step) is gives)
+
+-- So is the last one, which tells the queue that the message succeeded.
+pub parse_worker_may_finish : (contents : ℕ → List ℕ) (log : Record) (start batch : Batch) (index attempt file : ℕ)
+    (version : Version) (run : List Effect) (world : List Step)
+    → Receives (Some start) → Happened start run batch → destination attempt (end_of batch.ended index) ≡ 0
+    → IsWithin (parse_step index file version) run world → IsAllowed contents log world (ParseFinished file)
+parse_worker_may_finish contents log start batch index attempt file version run world fresh happened succeeded within =
+    let (later, earlier, raw, output, is, _, _) =
+      succeeded_is_handed_on start batch run index attempt fresh happened succeeded in
+    let before_it = progress 5 index raw output ++ earlier in
+    file_was_handed_over world file version raw output
+      (is_in_the_world (parse_step index file version) run world within (later ++ [ Counted ]) before_it EventsAnnounced
+        (HandedOver file version raw output)
+        (is ∙ sym (append_assoc later [ Counted ] (EventsAnnounced ∷ before_it))) grind)

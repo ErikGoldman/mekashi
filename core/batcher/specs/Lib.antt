@@ -1,3 +1,5 @@
+pub mod Lemmas
+
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -15,15 +17,12 @@ from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.messages.specs use All, all_bytes, are_equal
 from Rattle.raw_files.specs use Record, RecordFits, magic, record_bytes
 from RattleOwnership.References use RefValue
-pub from Rattle.batcher.types use
+pub from Rattle.stages.specs use contains
+pub from Rattle.batching.types use
     Group, outside-Batch as Batch, outside-Content as Content, Loaded, outside-Log as Log,
     outside-Message as Message, NotLoaded, Unusable
 
 -- ---- Messages
-
-abbrev pub contains : (wanted : ℕ) → List ℕ → Bool
-contains _ [] = false
-contains wanted (one ∷ rest) = eqb one wanted || contains wanted rest
 
 abbrev pub content_of : List Message → ℕ → Content
 content_of [] _ = NotLoaded

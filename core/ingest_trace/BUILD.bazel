@@ -1,8 +1,8 @@
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("//:programs.bzl", "program_with_library")
 
-rattle_binary(
+program_with_library(
     name = "ingest_trace",
-    visibility = ["//visibility:public"],
+    library = "ingest_protocol",
     deps = [
         "//messages",
         "@rattle//library/std",

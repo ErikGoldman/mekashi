@@ -12,7 +12,7 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.ingest_trace.specs use Step, StepFits, step_bytes
+from Rattle.ingest_protocol.specs use Step, StepFits, step_bytes
 from Rattle.messages.specs.Lemmas.Lists use ShowsEnd
 from Rattle.messages.specs.Lemmas.Numbers use same_u64
 

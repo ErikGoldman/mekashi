@@ -5,7 +5,11 @@
 - **A commit names the snapshot that it is based on.** If anything else was committed since, it fails and
   the messages are tried again. So two committers, or one that everybody thought was dead, cannot store a
   batch twice. PyIceberg's own retry is off, because it would add the rows on top.
-- **Rust decides, and Python carries it out.** V4 decides between adding, replacing and skipping.
+- **The proved program `core/committer` decides, and Rust and Python carry it out.** Rust answers its calls in
+  `src/committer.rs`. `core/PROPERTIES.md` has what is proved.
+- **After a commit the table is read again.** So the table itself says whether the commit happened, also after an
+  error or a timeout.
+- **Rows that nothing replaces have one version.** So one program serves all three tables.
 - **A batch that is stored already is announced again**, because the process that stored it may have
   stopped before it said so. Later stages must accept repeated announcements.
 - **A message is finished only after its events are stored and announced.** `core/PROPERTIES.md` has the

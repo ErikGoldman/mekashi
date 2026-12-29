@@ -16,13 +16,12 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.messages.specs use Splits
-from Rattle.parse_worker.crate.needs use
+from Rattle.parsing.crate.needs use
     output-read_all_failed-loop-_i-preserved-goal, output-read_all_parsed-loop-_i-preserved-goal,
     outside-finish_batch-answer_destinations-requires-goal
-from Rattle.parse_worker.crate.proofs.Lists use joins_bytes, no_more_destinations
-from Rattle.parse_worker.specs use index_bytes, parsed_bytes
+from Rattle.parsing.crate.proofs.Lists use joins_bytes, no_more_destinations
+from Rattle.parsing.specs use index_bytes, parsed_bytes
 
 pub output-read_all_parsed-loop-_i-preserved {𝓁} : output-read_all_parsed-loop-_i-preserved-goal {𝓁}
 output-read_all_parsed-loop-_i-preserved known =

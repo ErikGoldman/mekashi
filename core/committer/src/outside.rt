@@ -1,0 +1,215 @@
+//! Everything that the committer does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. A step without
+//! a confirmation may have happened or not, so nothing may count on it. The `requires` of each function
+//! says what must be known before.
+
+use crate::calls::{ANNOUNCE, COMMIT, ITEM, LOAD, LOOK, REFUSED, TABLE};
+use commits::{Version, read_version};
+use messages::{split_text, split_u8, split_u32};
+use stages::{UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// Messages of the queue, and what is known so far. A message is named by its place in the batch.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    messages: Vec<Message>,
+    /// For each message, which version of its rows the table had at the last look. The table may have a newer
+    /// one by now, and never an older one.
+    table: Vec<Option<OwnVersion>>,
+    /// Messages whose rows later stages heard of.
+    announced: Vec<u32>,
+    ghost few: { length messages < 2 ^ 32 },
+}
+
+#[derive(Drop)]
+pub struct Message {
+    /// How often the queue has delivered it, this time included.
+    pub attempt: u32,
+    pub content: Content,
+}
+
+#[derive(Drop)]
+pub enum Content {
+    /// The service could not read it this time.
+    NotLoaded,
+    /// Nobody can ever read it.
+    Unusable,
+    Loaded(Item),
+}
+
+/// Rows that a message asks for.
+#[derive(Drop)]
+pub struct Item {
+    /// The table has rows of only one version for each key.
+    pub key: Vec<u8>,
+    pub version: OwnVersion,
+}
+
+#[derive(Drop)]
+pub struct OwnVersion {
+    pub parser_id: Vec<u8>,
+    pub promotion_seq: u64,
+}
+
+impl OwnVersion {
+    pub fn borrow(&self) -> Version
+        ensures { result ≡ specs.version_of self.now }
+    {
+        Version { parser_id: &self.parser_id, promotion_seq: self.promotion_seq }
+    }
+}
+
+impl Batch {
+    pub fn messages(&self) -> &[Message]
+        ensures { result.now ≡ self.now.messages }
+    {
+        &self.messages
+    }
+
+    pub fn table(&self) -> &[Option<OwnVersion>]
+        ensures { result.now ≡ self.now.table }
+    {
+        &self.table
+    }
+
+    pub fn announced(&self) -> &[u32]
+        ensures { result.now ≡ self.now.announced }
+    {
+        &self.announced
+    }
+}
+
+/// Waits for the next batch and loads its messages. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    let mut messages = Vec::new();
+    for &attempt in &attempts {
+        let content = load(request_id, messages.len() as u32);
+        messages.push(Message { attempt, content });
+    }
+    Some(Batch { request_id, messages, table: Vec::new(), announced: Vec::new() })
+}
+
+#[partial]
+#[unconfined]
+fn load(request_id: u64, message: u32) -> Content {
+    let mut call = begin_call(request_id, LOAD);
+    call.extend_from_slice(&message.to_le_bytes());
+    let Some(reply) = exchange(&call) else {
+        return Content::NotLoaded;
+    };
+    match split_u8(&reply) {
+        Some((UNUSABLE, _)) => Content::Unusable,
+        Some((ITEM, bytes)) => match read_item(bytes) {
+            Some(item) => Content::Loaded(item),
+            None => Content::NotLoaded,
+        },
+        _ => Content::NotLoaded,
+    }
+}
+
+fn read_item(bytes: &[u8]) -> Option<Item> {
+    let (key, bytes) = split_text(bytes)?;
+    match read_version(bytes)? {
+        (version, []) => Some(Item { key: key.to_vec(), version: to_own(version) }),
+        _ => None,
+    }
+}
+
+fn to_own(version: Version) -> OwnVersion {
+    OwnVersion { parser_id: version.parser_id.to_vec(), promotion_seq: version.promotion_seq }
+}
+
+/// Asks what the table has now for each message. The next commit is based on this look.
+#[partial]
+#[unconfined]
+pub fn look(batch: &mut Batch) -> bool
+    ensures { specs.Looks batch.old result batch.new }
+{
+    let Some(reply) = exchange(&begin_call(batch.request_id, LOOK)) else {
+        return false;
+    };
+    let Some((TABLE, bytes)) = split_u8(&reply) else {
+        return false;
+    };
+    let Some(table) = read_table(bytes) else {
+        return false;
+    };
+    batch.table = table;
+    true
+}
+
+fn read_table(bytes: &[u8]) -> Option<Vec<Option<OwnVersion>>> {
+    let (count, mut rest) = split_u32(bytes)?;
+    let mut table = Vec::new();
+    for _i in 0..count {
+        let (stored, after) = read_stored(rest)?;
+        table.push(stored);
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(table)
+}
+
+fn read_stored(bytes: &[u8]) -> Option<(Option<OwnVersion>, &[u8])> {
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (version, bytes) = read_version(bytes)?;
+            Some((Some(to_own(version)), bytes))
+        }
+        _ => None,
+    }
+}
+
+/// Puts the rows of these messages into the table in one step, in place of those that their keys have. It
+/// fails if the table has changed since the last look. The next look tells whether it happened, so this
+/// says only whether the service refused it because it can never work, maybe for one of the messages.
+#[partial]
+#[unconfined]
+pub fn commit(batch: &Batch, adds: &[u32]) -> bool
+    requires { (specs.can_add batch.now adds.now ≡ true) × (length adds.now < 2 ^ 32) }
+{
+    let mut call = begin_call(batch.request_id, COMMIT);
+    call.extend_from_slice(&(adds.len() as u32).to_le_bytes());
+    for &message in adds {
+        call.extend_from_slice(&message.to_le_bytes());
+    }
+    match exchange(&call) {
+        Some(reply) => matches!(split_u8(&reply), Some((REFUSED, []))),
+        None => false,
+    }
+}
+
+/// Tells later stages that the rows of a message are in the table.
+#[partial]
+#[unconfined]
+pub fn announce(batch: &mut Batch, message: u32) -> bool
+    requires { specs.is_in_table batch.old message ≡ true }
+    ensures { batch.new ≡ specs.after_announcing result message batch.old }
+{
+    let mut call = begin_call(batch.request_id, ANNOUNCE);
+    call.extend_from_slice(&message.to_le_bytes());
+    let is_done = carry_out(&call);
+    if is_done {
+        batch.announced.push(message);
+    }
+    is_done
+}
+
+/// Tells the queue what to do with each message. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch 0 batch.messages }
+{
+    answer_destinations(batch.request_id, destinations)
+}

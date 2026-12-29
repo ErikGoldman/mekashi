@@ -1,8 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.ingest_trace.crate.given use did-given, did_any-given, follows-given, trace-read_steps-given
-use Rattle.ingest_trace.specs as specs
+from Rattle.ingest_protocol.crate.given use did-given, did_any-given, follows-given, trace-read_steps-given
+use Rattle.ingest_protocol.specs as specs
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,

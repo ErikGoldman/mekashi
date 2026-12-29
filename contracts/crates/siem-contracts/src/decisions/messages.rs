@@ -111,36 +111,10 @@ message! {
     pub enum RetentionDecision { Keep, Delete }
 }
 
-decision! {
-    /// V4. If the program fails, the caller retries the batch and commits nothing.
-    CommitPlanner, "commit_planner", CommitFacts => CommitPlan
-}
-
-message! {
-    /// About one raw object in one table.
-    pub struct CommitFacts {
-        /// The version whose rows are in the table now.
-        pub active: Option<ParserVersion>,
-        pub incoming: ParserVersion,
-    }
-}
-
 message! {
     pub struct ParserVersion {
         pub parser_id: String,
         pub promotion_seq: u64,
-    }
-}
-
-message! {
-    pub enum CommitPlan {
-        Append,
-        /// Replaces the raw object's rows in one atomic commit.
-        Replace,
-        /// The table already has these rows or newer ones.
-        Skip,
-        /// Two parsers have the same `promotion_seq`. Commit nothing and raise an alarm.
-        Inconsistent,
     }
 }
 
@@ -209,51 +183,6 @@ message! {
         LeaveUnreviewed,
         /// Only after a model reviewed the group and dismissed it.
         Dismiss,
-    }
-}
-
-decision! {
-    /// V7. If the program fails, the caller retries every message in the batch.
-    BatchDisposition, "batch_disposition", BatchFacts => BatchPlan
-}
-
-message! {
-    pub struct BatchFacts {
-        /// A message is given up after this many attempts.
-        pub max_attempts: u32,
-        /// What the durable writes of this batch saved.
-        pub saved: Vec<SavedItem>,
-        pub messages: Vec<MessageFacts>,
-    }
-}
-
-message! {
-    pub struct SavedItem {
-        /// Computed from what was written, and not copied from the message.
-        pub item: Vec<u8>,
-        /// What the store returned for the write, such as a version. An empty one is no receipt.
-        pub receipt: Vec<u8>,
-    }
-}
-
-message! {
-    /// A message succeeded only if its item is in [`BatchFacts::saved`] with a receipt.
-    pub struct MessageFacts {
-        /// Starts at 1.
-        pub attempt: u32,
-        /// Identifies what the message carries, such as a digest. Empty if that is not known.
-        pub item: Vec<u8>,
-        pub progress: Progress,
-    }
-}
-
-message! {
-    #[derive(Copy)]
-    pub enum Progress {
-        NotTried,
-        Tried,
-        /// Nobody can ever process this message.
-        Unusable,
     }
 }
 

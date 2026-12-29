@@ -1,0 +1,149 @@
+//! V20. Checks that a record of what Storage did with one raw object follows the protocol in
+//! `specs/Lib.antt`. `lemmas/Meaning.antt` proves what the protocol guarantees.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod trace;
+
+use commits::{SKIP, Version, plan};
+use messages::{are_equal, begin_answer, read_message, refuse, split_request, write_message};
+use trace::{
+    ANNOUNCED, COMMIT_TRIED, Step, FINISHED, OTHERS_COMMITTED, SENT, Trace, read_trace,
+};
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, trace)) => {
+            let mut reply = begin_answer(request_id);
+            reply.push(if follows(&trace.steps) { 0 } else { 1 });
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Trace)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_trace(question)?))
+}
+
+fn follows(steps: &[Step]) -> bool
+    ensures { result ≡ specs.follows steps.now }
+{
+    let mut sent = Vec::new();
+    let mut announced = Vec::new();
+    let mut past = Vec::new();
+    past.push(None);
+    for &step in steps {
+        if !is_allowed(&sent, &announced, &past, step) {
+            return false;
+        }
+        if step.kind == SENT {
+            sent.push(step.version);
+        }
+        if step.kind == ANNOUNCED {
+            announced.push(step.version);
+        }
+        if step.kind == OTHERS_COMMITTED {
+            past.push(newest(&past));
+        }
+        if step.kind == COMMIT_TRIED && is_newest(&past, step.snapshot) {
+            past.push(Some(step.version));
+        }
+    }
+    true
+}
+
+fn is_allowed(sent: &[Version], announced: &[Version], past: &[Option<Version>], step: Step) -> bool
+    ensures { result ≡ specs.is_allowed sent.now announced.now past.now step }
+{
+    let seen = seen_at(past, step.snapshot);
+    if step.kind == COMMIT_TRIED {
+        contains(sent, step.version)
+            && step.snapshot < past.len() as u64
+            && plan(seen, step.version) < SKIP
+    } else if step.kind == ANNOUNCED {
+        is_version(seen, step.version)
+    } else if step.kind == FINISHED {
+        contains(sent, step.version) && is_settled(announced, seen, step.version)
+    } else {
+        true
+    }
+}
+
+fn is_settled(announced: &[Version], seen: Option<Version>, version: Version) -> bool
+    ensures { result ≡ specs.is_settled announced.now seen version }
+{
+    let Some(active) = seen else {
+        return false;
+    };
+    plan(seen, version) == SKIP
+        && (version.promotion_seq < active.promotion_seq || contains(announced, version))
+}
+
+fn is_version(seen: Option<Version>, version: Version) -> bool
+    ensures { result ≡ specs.is_version seen version }
+{
+    match seen {
+        Some(active) => are_same(active, version),
+        None => false,
+    }
+}
+
+fn contains(versions: &[Version], version: Version) -> bool
+    ensures { result ≡ specs.contains versions.now version }
+{
+    for &known in versions {
+        if are_same(known, version) {
+            return true;
+        }
+    }
+    false
+}
+
+fn are_same(a: Version, b: Version) -> bool
+    ensures { result ≡ specs.are_same a b }
+{
+    a.promotion_seq == b.promotion_seq && are_equal(a.parser_id, b.parser_id)
+}
+
+/// What was in the table at a snapshot. The first snapshot, with number 0, is the empty table.
+fn seen_at<'a>(past: &[Option<Version<'a>>], snapshot: u64) -> Option<Version<'a>>
+    ensures { result ≡ specs.seen_at past.now snapshot }
+{
+    match past.get(snapshot as usize) {
+        Some(&seen) => seen,
+        None => None,
+    }
+}
+
+fn newest<'a>(past: &[Option<Version<'a>>]) -> Option<Version<'a>>
+    ensures { result ≡ specs.newest past.now }
+{
+    match past.last() {
+        Some(&seen) => seen,
+        None => None,
+    }
+}
+
+fn is_newest(past: &[Option<Version>], snapshot: u64) -> bool
+    ensures { result ≡ specs.is_newest past.now snapshot }
+{
+    snapshot < past.len() as u64 && past.len() as u64 - snapshot == 1
+}

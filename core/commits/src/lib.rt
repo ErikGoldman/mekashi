@@ -1,4 +1,4 @@
-//! What V4 and V20 share: a parser version, and the rule for its rows. `specs/Lib.antt` has the rule.
+//! What V20 and V25 share: a parser version, and the rule for its rows. `specs/Lib.antt` has the rule.
 
 #![targets("x86_64-linux")]
 #![total]

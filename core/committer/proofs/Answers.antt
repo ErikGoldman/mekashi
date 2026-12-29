@@ -1,0 +1,45 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use lengths
+from Rattle.committing.crate.needs use
+    item-returns-goal, item-returns-then-message-len-goal, newest_of_each_key-loop-message-preserved-goal,
+    outside-finish_batch-answer_destinations-requires-goal, stored-returns-goal,
+    stored-returns-then-message-len-goal
+from Rattle.committing.crate.proofs.Lists use
+    can_add_one_more, item_found, no_item_after_the_last, nothing_after_the_last, one_destination_each,
+    stored_found
+
+pub item-returns-then-message-len {𝓁} : item-returns-then-message-len-goal {𝓁}
+item-returns-then-message-len known =
+    grind (known, no_item_after_the_last known.args.batch.now.messages known.args.message)
+
+pub item-returns {𝓁} : item-returns-goal {𝓁}
+item-returns known =
+    let found = item_found known.messages-2.result.now known.args.message
+          known.element-value.value known.element-value.is in
+    elim known.match-content.branch [ inl way ↦ grind (known, way, found) | inr way ↦ grind (known, way, found) ]
+
+pub stored-returns-then-message-len {𝓁} : stored-returns-then-message-len-goal {𝓁}
+stored-returns-then-message-len known =
+    grind (known, nothing_after_the_last known.args.batch.now.table known.args.message)
+
+pub stored-returns {𝓁} : stored-returns-goal {𝓁}
+stored-returns known = grind (known, stored_found known.args.batch.now.table known.args.message)
+
+pub newest_of_each_key-loop-message-preserved {𝓁} : newest_of_each_key-loop-message-preserved-goal {𝓁}
+newest_of_each_key-loop-message-preserved known =
+    let one_more = can_add_one_more known.args.batch.now known.loop-message.adds known.loop-message.message in
+    elim known.after-if-is_addable.branch
+      [ inl way ↦ grind (known, way, one_more, lengths) | inr way ↦ grind (known, way) ]
+
+pub outside-finish_batch-answer_destinations-requires {𝓁} : outside-finish_batch-answer_destinations-requires-goal {𝓁}
+outside-finish_batch-answer_destinations-requires known =
+    grind (known, one_destination_each known.args.batch 0 known.args.batch.messages)

@@ -87,3 +87,15 @@ pub fn exchange(call: &[u8]) -> Option<Vec<u8>> {
     }
     read_message()
 }
+
+/// Whether a message, named by its place in the batch, is in a list.
+pub fn contains(all: &[u32], wanted: u32) -> bool
+    ensures { result ≡ specs.contains wanted all.now }
+{
+    for &one in all {
+        if one == wanted {
+            return true;
+        }
+    }
+    false
+}

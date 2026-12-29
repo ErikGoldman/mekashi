@@ -1,0 +1,128 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.commits.specs use Version, plan
+from Rattle.messages.specs use are_equal
+from RattleOwnership.References use RefValue
+pub from Rattle.stages.specs use contains
+pub from Rattle.committing.types use
+    outside-Batch as Batch, outside-Content as Content, outside-Item as Item, Loaded, outside-Message as Message,
+    NotLoaded, outside-OwnVersion as OwnVersion, Unusable
+
+-- ---- Messages and the table
+
+abbrev pub version_of : OwnVersion → Version
+version_of version = record { parser_id = record { now = version.parser_id; }; promotion_seq = version.promotion_seq; }
+
+abbrev pub now_of : {A : Type 0} → Option (RefValue A) → Option A
+now_of None = None
+now_of (Some it) = Some it.now
+
+abbrev pub item_in : Content → Option Item
+item_in (Loaded item) = Some item
+item_in _ = None
+
+abbrev pub item_of : List Message → (index : ℕ) → Option Item
+item_of [] _ = None
+item_of (message ∷ _) zero = item_in message.content
+item_of (_ ∷ rest) (suc index) = item_of rest index
+
+-- What the table had for a message at the last look. None if it had nothing, or if there was no look.
+abbrev pub stored_at : List (Option OwnVersion) → (index : ℕ) → Option OwnVersion
+stored_at [] _ = None
+stored_at (stored ∷ _) zero = stored
+stored_at (_ ∷ rest) (suc index) = stored_at rest index
+
+-- ---- What may be committed
+
+-- The rule of `commits/`: 0 and 1 add the rows, and 2 and 3 do not.
+abbrev pub plan_for : (stored : Option OwnVersion) → Item → ℕ
+plan_for None item = plan None (version_of item.version)
+plan_for (Some stored) item = plan (Some (version_of stored)) (version_of item.version)
+
+abbrev pub is_addition : (stored : Option OwnVersion) → Option Item → Bool
+is_addition _ None = false
+is_addition stored (Some item) = ltb (plan_for stored item) 2
+
+abbrev pub is_addable : Batch → (index : ℕ) → Bool
+is_addable batch index = is_addition (stored_at batch.table index) (item_of batch.messages index)
+
+abbrev pub have_same_key : (one other : Option Item) → Bool
+have_same_key (Some one) (Some other) = are_equal one.key other.key
+have_same_key _ _ = false
+
+abbrev pub shares_key : Batch → (index : ℕ) → (others : List ℕ) → Bool
+shares_key _ _ [] = false
+shares_key batch index (other ∷ rest) =
+    have_same_key (item_of batch.messages index) (item_of batch.messages other) || shares_key batch index rest
+
+-- Each is newer than what the table had, and no two have the same key. With two, the table would get two versions
+-- of the same rows.
+abbrev pub can_add : Batch → (adds : List ℕ) → Bool
+can_add _ [] = true
+can_add batch (index ∷ rest) = is_addable batch index && (not (shares_key batch index rest) && can_add batch rest)
+
+-- ---- What may be announced
+
+abbrev pub is_version : (stored : Option OwnVersion) → Option Item → Bool
+is_version (Some stored) (Some item) =
+    eqb stored.promotion_seq item.version.promotion_seq && are_equal stored.parser_id item.version.parser_id
+is_version _ _ = false
+
+abbrev pub is_in_table : Batch → (index : ℕ) → Bool
+is_in_table batch index = is_version (stored_at batch.table index) (item_of batch.messages index)
+
+-- ---- What a step changes
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = (batch.table ≡ []) × (batch.announced ≡ [])
+
+abbrev pub after_looking : List (Option OwnVersion) → Batch → Batch
+after_looking table batch = record {
+  request_id = batch.request_id;
+  messages = batch.messages;
+  table = table;
+  announced = batch.announced;
+}
+
+abbrev pub Looks : Batch → (is_done : Bool) → Batch → Type 0
+Looks batch true after = after ≡ after_looking after.table batch
+Looks batch false after = after ≡ batch
+
+abbrev pub after_announcing : (is_done : Bool) → (index : ℕ) → Batch → Batch
+after_announcing is_done index batch = record {
+  request_id = batch.request_id;
+  messages = batch.messages;
+  table = batch.table;
+  announced = cond is_done (batch.announced ++ [ index ]) batch.announced;
+}
+
+-- ---- What the queue does with a message
+
+abbrev pub is_newer : (stored : Option OwnVersion) → Option Item → Bool
+is_newer (Some stored) (Some item) = ltb item.version.promotion_seq stored.promotion_seq
+is_newer _ _ = false
+
+abbrev pub is_settled : Batch → (index : ℕ) → Bool
+is_settled batch index =
+    is_newer (stored_at batch.table index) (item_of batch.messages index)
+    || (is_in_table batch index && contains index batch.announced)
+
+abbrev pub is_unusable : Content → Bool
+is_unusable Unusable = true
+is_unusable _ = false
+
+-- 0 is succeeded, 1 is retry and 2 is dead letter.
+abbrev pub destination : Batch → (index : ℕ) → Message → ℕ
+destination batch index message =
+    cond (is_settled batch index) 0 (cond (is_unusable message.content || leb 20 message.attempt) 2 1)
+
+abbrev pub destinations : Batch → (index : ℕ) → List Message → List ℕ
+destinations _ _ [] = []
+destinations batch index (message ∷ rest) =
+    destination batch index message ∷ destinations batch (index + 1) rest

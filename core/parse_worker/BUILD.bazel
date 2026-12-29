@@ -1,8 +1,8 @@
-load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("//:programs.bzl", "program_with_library")
 
-rattle_binary(
+program_with_library(
     name = "parse_worker",
-    visibility = ["//visibility:public"],
+    library = "parsing",
     deps = [
         "//messages",
         "//raw_files",

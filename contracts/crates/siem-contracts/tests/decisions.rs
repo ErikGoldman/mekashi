@@ -270,49 +270,6 @@ fn raw_retention() -> Vec<KnownAnswer> {
     ]
 }
 
-fn commit_planner() -> Vec<KnownAnswer> {
-    let version = |parser_id: &str, promotion_seq| ParserVersion {
-        parser_id: parser_id.into(),
-        promotion_seq,
-    };
-    let case = |name, active, incoming, plan| {
-        known::<CommitPlanner>(name, CommitFacts { active, incoming }, plan)
-    };
-    vec![
-        case("first batch", None, version("a", 1), CommitPlan::Append),
-        case(
-            "newer parser",
-            Some(version("a", 1)),
-            version("b", 2),
-            CommitPlan::Replace,
-        ),
-        case(
-            "older parser arrives late",
-            Some(version("b", 2)),
-            version("a", 1),
-            CommitPlan::Skip,
-        ),
-        case(
-            "the same batch again",
-            Some(version("a", 1)),
-            version("a", 1),
-            CommitPlan::Skip,
-        ),
-        case(
-            "a rollback has a higher number",
-            Some(version("b", 2)),
-            version("a", 3),
-            CommitPlan::Replace,
-        ),
-        case(
-            "two parsers with one number",
-            Some(version("a", 1)),
-            version("b", 1),
-            CommitPlan::Inconsistent,
-        ),
-    ]
-}
-
 fn parser_promotion() -> Vec<KnownAnswer> {
     let case = |name, last_promotion_seq, required: &[&str], results: &[(&str, bool)], decision| {
         let facts = PromotionFacts {
@@ -405,86 +362,6 @@ fn escalation() -> Vec<KnownAnswer> {
             69,
             Failed,
             LeaveUnreviewed,
-        ),
-    ]
-}
-
-fn batch_disposition() -> Vec<KnownAnswer> {
-    let save = |item: &str, receipt: &str| SavedItem {
-        item: item.into(),
-        receipt: receipt.into(),
-    };
-    let case = |name,
-                saved: &[SavedItem],
-                messages: &[(u32, &str, Progress)],
-                destinations: &[Destination]| {
-        let facts = BatchFacts {
-            max_attempts: 5,
-            saved: saved.to_vec(),
-            messages: messages
-                .iter()
-                .map(|&(attempt, item, progress)| MessageFacts {
-                    attempt,
-                    item: item.into(),
-                    progress,
-                })
-                .collect(),
-        };
-        let plan = BatchPlan {
-            destinations: destinations.to_vec(),
-        };
-        known::<BatchDisposition>(name, facts, plan)
-    };
-    use Destination::{DeadLetter, Retry, Succeeded};
-    use Progress::{NotTried, Tried, Unusable};
-    vec![
-        case("an empty batch", &[], &[], &[]),
-        case(
-            "one of each",
-            &[save("a", "v1")],
-            &[
-                (1, "a", Tried),
-                (1, "b", Tried),
-                (1, "", Unusable),
-                (1, "", NotTried),
-            ],
-            &[Succeeded, Retry, DeadLetter, Retry],
-        ),
-        case(
-            "a receipt for another record saves nothing",
-            &[save("b", "v1"), save("ab", "v1"), save("", "v1")],
-            &[(1, "a", Tried), (5, "a", Tried), (1, "", Tried)],
-            &[Retry, DeadLetter, Retry],
-        ),
-        case(
-            "a write without a receipt",
-            &[save("a", "")],
-            &[(1, "a", Tried)],
-            &[Retry],
-        ),
-        case(
-            "one write covers a record that was delivered twice",
-            &[save("a", ""), save("a", "v1")],
-            &[(1, "a", Tried), (2, "a", Tried)],
-            &[Succeeded, Succeeded],
-        ),
-        case(
-            "the last attempt",
-            &[],
-            &[(4, "a", Tried), (5, "b", Tried), (6, "", Tried)],
-            &[Retry, DeadLetter, DeadLetter],
-        ),
-        case(
-            "a message that was never tried is not given up",
-            &[],
-            &[(9, "", NotTried)],
-            &[Retry],
-        ),
-        case(
-            "a late success still succeeds",
-            &[save("a", "v1")],
-            &[(9, "a", Tried)],
-            &[Succeeded],
         ),
     ]
 }
@@ -765,10 +642,8 @@ fn known_answers_match_the_shared_file() {
     let answers: Vec<KnownAnswer> = [
         spend_counter(),
         raw_retention(),
-        commit_planner(),
         parser_promotion(),
         escalation(),
-        batch_disposition(),
         inbox_cleanup(),
         commit_trace(),
         ingest_trace(),
@@ -786,21 +661,21 @@ fn the_bytes_of_a_request_are_as_documented() {
     let request = Request {
         protocol_version: 1,
         request_id: 258,
-        question: CommitFacts {
-            active: None,
-            incoming: ParserVersion {
+        question: (
+            None::<ParserVersion>,
+            ParserVersion {
                 parser_id: "p".into(),
                 promotion_seq: 3,
             },
-        },
+        ),
     };
     let expected = [
         &[24, 0, 0, 0][..],        // length of what follows
         &[1, 0],                   // protocol_version
         &[2, 1, 0, 0, 0, 0, 0, 0], // request_id
-        &[0],                      // active is absent
-        &[1, 0, 0, 0, b'p'],       // incoming.parser_id
-        &[3, 0, 0, 0, 0, 0, 0, 0], // incoming.promotion_seq
+        &[0],                      // nothing
+        &[1, 0, 0, 0, b'p'],       // parser_id
+        &[3, 0, 0, 0, 0, 0, 0, 0], // promotion_seq
     ]
     .concat();
     assert_eq!(encode_message(&request).unwrap(), expected);
@@ -810,10 +685,10 @@ fn the_bytes_of_a_request_are_as_documented() {
 fn damaged_messages_are_refused() {
     let reply = Reply {
         request_id: 1,
-        body: ReplyBody::Answer(CommitPlan::Skip),
+        body: ReplyBody::Answer(RetentionDecision::Delete),
     };
     let bytes = encode_message(&reply).unwrap()[LENGTH_PREFIX_BYTES..].to_vec();
-    let decode = |bytes: &[u8]| decode_message::<Reply<CommitPlan>>(bytes);
+    let decode = |bytes: &[u8]| decode_message::<Reply<RetentionDecision>>(bytes);
 
     assert_eq!(decode(&bytes), Ok(reply));
     for length in 0..bytes.len() {
@@ -832,8 +707,6 @@ fn damaged_messages_are_refused() {
 async fn the_stand_ins_give_the_known_answers() {
     use siem_contracts::testing::*;
     check_stand_in(&UnverifiedRetention, raw_retention()).await;
-    check_stand_in(&UnverifiedCommitPlanner, commit_planner()).await;
-    check_stand_in(&UnverifiedDisposition, batch_disposition()).await;
     check_stand_in(&UnverifiedInboxCleanup, inbox_cleanup()).await;
     check_stand_in(&UnverifiedCommitTrace, commit_trace()).await;
     check_stand_in(&UnverifiedIngestTrace, ingest_trace()).await;

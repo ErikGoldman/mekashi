@@ -18,7 +18,7 @@ setup-core:
 
 # The programs that run a stage. Needs `make setup-core` once.
 stages:
-	cd core && bazel build //batcher //parse_worker
+	cd core && bazel build //batcher //parse_worker //committer
 
 check: check-generated check-rust check-python check-typescript check-cloud-imports
 

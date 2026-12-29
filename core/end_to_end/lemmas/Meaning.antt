@@ -1,0 +1,286 @@
+-- What the rules in `specs/Lib.antt` promise for one log, from its sender to the events table.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batching.specs.Lemmas.Meaning use Has
+from Rattle.commit_protocol.specs use
+    announced_after, contains, follows as storage_follows, follows_from as storage_follows_from, past_after, sent_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use
+    all_sent, announced_in, is_finished, no_message_is_lost, old_or_new, sent_in, table_after, table_has_what_was_sent
+from Rattle.end_to_end.specs use
+    AtIngest, AtStorage, FileHas, Follows, HandedOver, IngestStep, IsAllowed, Output, ParseFinished, RawFile, Step,
+    StorageStep, Version, at_ingest, at_storage, is_parse_finished, next, sent, start, was_handed_over
+from Rattle.ingest_protocol.specs use did, did_any, follows as ingest_follows
+from Rattle.ingest_protocol.specs.Lemmas.Meaning use IsWaiting, did_more, no_acknowledged_log_is_lost
+from Rattle.parsing.specs use IsWhole
+from Rattle.parsing.specs.Lemmas.Accounting use HasFailed, IsAccounted, IsParsed
+from Rattle.parsing.specs.Lemmas.Meaning use gives_what_was_packed
+from Rattle.raw_files.specs use ListFits, Record, packed
+
+-- ---- The promise
+
+abbrev pub WasHandedOver : (file : ℕ) → Version → RawFile → Output → (past : List Step) → Type 0
+WasHandedOver _ _ _ _ [] = ⊥
+WasHandedOver file version raw output (step ∷ past) =
+    (step ≡ HandedOver file version raw output) ⊎ WasHandedOver file version raw output past
+
+-- This version of the file's events was made from a file with the log. The log gave at least one of the events, or
+-- a failure that was handed over before them.
+abbrev pub AccountsFor : (log : Record) → (file : ℕ) → Version → (past : List Step) → Type 0
+AccountsFor log file version past =
+    (raw : RawFile) × (output : Output) × WasHandedOver file version raw output past
+    × ((records : List Record) × (index : ℕ) × (raw.bytes ≡ packed records) × (get_elem? records index ≡ Some log)
+      × (IsParsed index output.parsed ⊎ HasFailed index output.failed))
+
+-- The events table has a version of the file that accounts for the log. It is `version`, and later stages heard of
+-- it, or it is newer.
+abbrev pub IsInTable : (log : Record) → (file : ℕ) → Version → (past : List Step) → Type 0
+IsInTable log file version past =
+    (last : Version) × (table_after (at_storage file past) ≡ Some last) × AccountsFor log file last past
+    × ((version.promotion_seq < last.promotion_seq) ⊎ (contains (announced_in (at_storage file past)) version ≡ true))
+
+-- The log is in this file, and the parsers were told. The file waits in the queue of the parse worker, or its events
+-- wait in the queue of Storage, or they are in the table.
+abbrev pub IsOnItsWay : (contents : ℕ → List ℕ) → (log : Record) → (file : ℕ) → (past : List Step) → Type 0
+IsOnItsWay contents log file past =
+    FileHas log (contents file) × (did 6 file (at_ingest past) ≡ true)
+    × ((is_parse_finished file past ≡ false)
+      ⊎ ((version : Version) × (was_handed_over file past ≡ true)
+        × ((is_finished (at_storage file past) version ≡ false) ⊎ IsInTable log file version past)))
+
+-- ---- Each part follows its own protocol
+
+pub ingest_part : (contents : ℕ → List ℕ) (log : Record) (past : List Step) → Follows contents log past
+    → ingest_follows (at_ingest past) ≡ true
+ingest_part contents log _ start = refl
+ingest_part contents log _ (next past (AtIngest step) before allowed) = allowed.0
+ingest_part contents log _ (next past (HandedOver _ _ _ _) before allowed) = ingest_part contents log past before
+ingest_part contents log _ (next past (ParseFinished _) before allowed) = ingest_part contents log past before
+ingest_part contents log _ (next past (AtStorage _ _) before allowed) = ingest_part contents log past before
+
+-- Storage can be asked at any time.
+may_be_sent : (known announced : List Version) (seen : List (Option Version))
+    (steps : List StorageStep) (version : Version)
+    → storage_follows_from known announced seen steps ≡ true
+    → storage_follows_from known announced seen (steps ++ [ sent version ]) ≡ true
+may_be_sent known announced seen [] version _ = grind
+may_be_sent known announced seen (step ∷ rest) version so =
+    grind (so, may_be_sent (sent_after step known) (announced_after step announced) (past_after step seen) rest version
+      (grind (so)))
+
+pub storage_part : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (past : List Step) → Follows contents log past
+    → storage_follows (at_storage file past) ≡ true
+storage_part contents log file _ start = refl
+storage_part contents log file _ (next past (AtIngest _) before allowed) = storage_part contents log file past before
+storage_part contents log file _ (next past (HandedOver other version _ _) before allowed) =
+    by_file (storage_part contents log file past before) (eqb other file) refl
+  where
+    by_file : storage_follows (at_storage file past) ≡ true → (is_it : Bool) → eqb other file ≡ is_it
+        → storage_follows (cond (eqb other file) (at_storage file past ++ [ sent version ]) (at_storage file past)) ≡ true
+    by_file old true is = grind (is, may_be_sent [] [] [ None ] (at_storage file past) version old)
+    by_file old false is = grind (is, old)
+storage_part contents log file _ (next past (ParseFinished _) before allowed) = storage_part contents log file past before
+storage_part contents log file _ (next past (AtStorage other step) before allowed) =
+    by_file (storage_part contents log file past before) (eqb other file) refl
+  where
+    by_file : storage_follows (at_storage file past) ≡ true → (is_it : Bool) → eqb other file ≡ is_it
+        → storage_follows (cond (eqb other file) (at_storage file past ++ [ step ]) (at_storage file past)) ≡ true
+    by_file _ true is =
+        let same : other ≡ file = grind (is) in
+        let so = subst (λ at. storage_follows (at_storage at past ++ [ step ]) ≡ true) same allowed.1 in
+        grind (is, so)
+    by_file old false is = grind (is, old)
+
+-- ---- What is in the files
+
+saved_has_the_log : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (past : List Step) → Follows contents log past
+    → did 4 file (at_ingest past) ≡ true → FileHas log (contents file)
+saved_has_the_log contents log file _ start saved = absurd (grind (saved))
+saved_has_the_log contents log file _ (next past (AtIngest step) before allowed) saved =
+    by_step (saved_has_the_log contents log file past before) (did 4 file (at_ingest past)) refl
+  where
+    by_step : (did 4 file (at_ingest past) ≡ true → FileHas log (contents file))
+        → (is_old : Bool) → did 4 file (at_ingest past) ≡ is_old → FileHas log (contents file)
+    by_step old true is = old is
+    by_step old false is =
+        let new : (step.kind ≡ 4) × (step.place ≡ file) = grind (did_more 4 file (at_ingest past) step, saved, is) in
+        subst (λ at. FileHas log (contents at)) new.1 (allowed.1 new.0)
+saved_has_the_log contents log file _ (next past (HandedOver _ _ _ _) before allowed) saved =
+    saved_has_the_log contents log file past before saved
+saved_has_the_log contents log file _ (next past (ParseFinished _) before allowed) saved =
+    saved_has_the_log contents log file past before saved
+saved_has_the_log contents log file _ (next past (AtStorage _ _) before allowed) saved =
+    saved_has_the_log contents log file past before saved
+
+-- What the parse worker had checked of everything that it handed over.
+abbrev IsSound : (contents : ℕ → List ℕ) → (file : ℕ) → RawFile → Output → Type 0
+IsSound contents file raw output = (raw.bytes ≡ contents file) × IsWhole raw × IsAccounted raw.record_count output
+
+same_step : (contents : ℕ → List ℕ) (log : Record) (past : List Step) (step : Step) (file : ℕ) (version : Version)
+    (raw : RawFile) (output : Output) → step ≡ HandedOver file version raw output → IsAllowed contents log past step
+    → IsSound contents file raw output
+same_step contents log past step file version raw output is allowed =
+    subst (IsAllowed contents log past) is allowed
+
+handed_over_is_sound : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (version : Version) (raw : RawFile)
+    (output : Output) (past : List Step) → Follows contents log past → WasHandedOver file version raw output past
+    → IsSound contents file raw output
+handed_over_is_sound contents log file version raw output _ start none = absurd none
+handed_over_is_sound contents log file version raw output _ (next past step before allowed) (inl is) =
+    same_step contents log past step file version raw output is allowed
+handed_over_is_sound contents log file version raw output _ (next past step before allowed) (inr earlier) =
+    handed_over_is_sound contents log file version raw output past before earlier
+
+place_of : (log : Record) (records : List Record) → Has log records
+    → (index : ℕ) × (get_elem? records index ≡ Some log) × (index < length records)
+place_of log [] none = absurd none
+place_of log (first ∷ _) (inl is) = (0, ap Some (sym is), grind)
+place_of log (_ ∷ rest) (inr later) =
+    let (index, is, inside) = place_of log rest later in
+    (suc index, is, omega inside)
+
+accounts_for : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (version : Version) (raw : RawFile) (output : Output)
+    (past : List Step) → WasHandedOver file version raw output past → IsSound contents file raw output
+    → FileHas log (contents file) → AccountsFor log file version past
+accounts_for contents log file version raw output past was (are, whole, accounted) (records, fit, is, among) =
+    let bytes : raw.bytes ≡ packed records = are ∙ is in
+    let same = gives_what_was_packed raw records fit bytes whole in
+    let (index, is_log, inside) = place_of log records among in
+    ( raw, output, was
+    , ( records, index, bytes, is_log
+      , accounted.none_missing index (omega tt) (subst (λ count. index < count) same.1 inside)))
+
+-- ---- What Storage was asked came from the parse worker
+
+all_sent_more : (known : List Version) (steps : List StorageStep) (step : StorageStep)
+    → all_sent known (steps ++ [ step ]) ≡ sent_after step (all_sent known steps)
+all_sent_more known [] step = refl
+all_sent_more known (first ∷ rest) step = all_sent_more (sent_after first known) rest step
+
+abbrev SomebodyHandedOver : (file : ℕ) → Version → (past : List Step) → Type 0
+SomebodyHandedOver file version past = (raw : RawFile) × (output : Output) × WasHandedOver file version raw output past
+
+one_later : (file : ℕ) (version : Version) (past : List Step) (step : Step) → SomebodyHandedOver file version past
+    → SomebodyHandedOver file version (step ∷ past)
+one_later file version past step (raw, output, was) = (raw, output, inr was)
+
+sent_was_handed_over : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (version : Version) (past : List Step)
+    → Follows contents log past → contains (sent_in (at_storage file past)) version ≡ true
+    → SomebodyHandedOver file version past
+sent_was_handed_over contents log file version _ start none = absurd (grind (none))
+sent_was_handed_over contents log file version _ (next past (AtIngest step) before allowed) there =
+    one_later file version past _ (sent_was_handed_over contents log file version past before there)
+sent_was_handed_over contents log file version _ (next past (ParseFinished other) before allowed) there =
+    one_later file version past _ (sent_was_handed_over contents log file version past before there)
+sent_was_handed_over contents log file version _ (next past (HandedOver other new raw output) before allowed) there =
+    by_file (λ was. one_later file version past _ (sent_was_handed_over contents log file version past before was))
+      (eqb other file) refl
+  where
+    IsOld : Type 0
+    IsOld = contains (sent_in (at_storage file past)) version ≡ true
+        → SomebodyHandedOver file version (HandedOver other new raw output ∷ past)
+    by_age : IsOld → other ≡ file → (contains (sent_in (at_storage file past)) version ≡ true) ⊎ (new ≡ version)
+        → SomebodyHandedOver file version (HandedOver other new raw output ∷ past)
+    by_age old _ (inl was) = old was
+    by_age _ same (inr is) =
+        (raw, output, inl (ap (λ at. HandedOver at new raw output) same ∙ ap (λ now. HandedOver file now raw output) is))
+    by_file : IsOld → (is_it : Bool) → eqb other file ≡ is_it
+        → SomebodyHandedOver file version (HandedOver other new raw output ∷ past)
+    by_file old true is =
+        by_age old (grind (is)) (old_or_new (sent_in (at_storage file past)) new version
+          (grind (is, there, all_sent_more [] (at_storage file past) (sent new))))
+    by_file old false is = old (grind (is, there))
+sent_was_handed_over contents log file version _ (next past (AtStorage other step) before allowed) there =
+    one_later file version past _
+      (sent_was_handed_over contents log file version past before (by_file (eqb other file) refl))
+  where
+    by_file : (is_it : Bool) → eqb other file ≡ is_it → contains (sent_in (at_storage file past)) version ≡ true
+    by_file true is =
+        let nothing_sent : sent_after step (sent_in (at_storage file past)) ≡ sent_in (at_storage file past)
+          = grind (allowed.0) in
+        grind (is, there, all_sent_more [] (at_storage file past) step, nothing_sent)
+    by_file false is = grind (is, there)
+
+which_version : (file : ℕ) (past : List Step) → was_handed_over file past ≡ true
+    → (version : Version) × SomebodyHandedOver file version past
+which_version file [] none = absurd (grind (none))
+which_version file (AtIngest step ∷ past) was =
+    let (version, somebody) = which_version file past was in (version, one_later file version past _ somebody)
+which_version file (ParseFinished other ∷ past) was =
+    let (version, somebody) = which_version file past was in (version, one_later file version past _ somebody)
+which_version file (AtStorage other step ∷ past) was =
+    let (version, somebody) = which_version file past was in (version, one_later file version past _ somebody)
+which_version file (HandedOver other new raw output ∷ past) was = by_file (which_version file past) (eqb other file) refl
+  where
+    by_file : (was_handed_over file past ≡ true → (version : Version) × SomebodyHandedOver file version past)
+        → (is_it : Bool) → eqb other file ≡ is_it
+        → (version : Version) × SomebodyHandedOver file version (HandedOver other new raw output ∷ past)
+    by_file _ true is = (new, (raw, output, inl (ap (λ at. HandedOver at new raw output) (grind (is)))))
+    by_file old false is =
+        let (version, somebody) = old (grind (is, was)) in
+        (version, one_later file version past _ somebody)
+
+finished_was_handed_over : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (past : List Step)
+    → Follows contents log past → is_parse_finished file past ≡ true → was_handed_over file past ≡ true
+finished_was_handed_over contents log file _ start none = absurd (grind (none))
+finished_was_handed_over contents log file _ (next past (AtIngest _) before allowed) finished =
+    finished_was_handed_over contents log file past before finished
+finished_was_handed_over contents log file _ (next past (HandedOver _ _ _ _) before allowed) finished =
+    grind (finished_was_handed_over contents log file past before finished)
+finished_was_handed_over contents log file _ (next past (AtStorage _ _) before allowed) finished =
+    finished_was_handed_over contents log file past before finished
+finished_was_handed_over contents log file _ (next past (ParseFinished other) before allowed) finished =
+    by_file (finished_was_handed_over contents log file past before) (eqb other file) refl
+  where
+    by_file : (is_parse_finished file past ≡ true → was_handed_over file past ≡ true) → (is_it : Bool)
+        → eqb other file ≡ is_it → was_handed_over file past ≡ true
+    by_file _ true is = subst (λ at. was_handed_over at past ≡ true) (grind (is)) allowed
+    by_file old false is = old (grind (is, finished))
+
+-- ---- The proof
+
+in_table : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (version : Version) (past : List Step)
+    → Follows contents log past → FileHas log (contents file) → is_finished (at_storage file past) version ≡ true
+    → IsInTable log file version past
+in_table contents log file version past follows_so has finished =
+    let so = storage_part contents log file past follows_so in
+    let (last, is, _, heard) = no_message_is_lost (at_storage file past) version so finished in
+    let was_sent = table_has_what_was_sent (at_storage file past) last so is in
+    let (raw, output, was) = sent_was_handed_over contents log file last past follows_so was_sent in
+    let sound = handed_over_is_sound contents log file last raw output past follows_so was in
+    (last, is, accounts_for contents log file last raw output past was sound has, heard)
+
+in_file : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (past : List Step) → Follows contents log past
+    → did 4 file (at_ingest past) ≡ true → did 6 file (at_ingest past) ≡ true → IsOnItsWay contents log file past
+in_file contents log file past follows_so saved told = (has, told, by_parser (is_parse_finished file past) refl)
+  where
+    has : FileHas log (contents file)
+    has = saved_has_the_log contents log file past follows_so saved
+    by_storage : (version : Version) → (is_done : Bool) → is_finished (at_storage file past) version ≡ is_done
+        → (is_finished (at_storage file past) version ≡ false) ⊎ IsInTable log file version past
+    by_storage version false waits = inl waits
+    by_storage version true finished = inr (in_table contents log file version past follows_so has finished)
+    by_parser : (is_done : Bool) → is_parse_finished file past ≡ is_done
+        → (is_parse_finished file past ≡ false)
+          ⊎ ((version : Version) × (was_handed_over file past ≡ true)
+            × ((is_finished (at_storage file past) version ≡ false) ⊎ IsInTable log file version past))
+    by_parser false waits = inl waits
+    by_parser true finished =
+        let was = finished_was_handed_over contents log file past follows_so finished in
+        let (version, _) = which_version file past was in
+        inr (version, was, by_storage version (is_finished (at_storage file past) version) refl)
+
+-- At every moment, a log that its sender may forget waits in a queue, or the events table accounts for it.
+pub no_acknowledged_log_is_lost_on_its_way : (contents : ℕ → List ℕ) (log : Record) (past : List Step)
+    → Follows contents log past → did_any 3 (at_ingest past) ≡ true
+    → IsWaiting (at_ingest past) ⊎ ((file : ℕ) × IsOnItsWay contents log file past)
+no_acknowledged_log_is_lost_on_its_way contents log past follows_so told =
+    elim (no_acknowledged_log_is_lost (at_ingest past) (ingest_part contents log past follows_so) told)
+      [ inl (file, saved, _, announced) ↦ inr (file, in_file contents log file past follows_so saved announced)
+      | inr waits ↦ inl waits ]

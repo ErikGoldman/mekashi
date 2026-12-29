@@ -1,0 +1,65 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?
+from Rattle.committing.specs use
+    Batch, Item, Message, OwnVersion, can_add, destinations, have_same_key, is_addable, item_in, item_of,
+    shares_key, stored_at
+from Rattle.messages.specs use are_equal
+
+pub item_found : (messages : List Message) (index : ℕ) (message : Message)
+    → get_elem? messages index ≡ Some message → item_of messages index ≡ item_in message.content
+item_found [] _ _ found = grind (found)
+item_found (_ ∷ _) zero _ found = grind (found)
+item_found (_ ∷ rest) (suc index) message found = item_found rest index message (grind (found))
+
+pub no_item_after_the_last : (messages : List Message) (index : ℕ) → length messages ≤ index
+    → item_of messages index ≡ None
+no_item_after_the_last [] _ _ = refl
+no_item_after_the_last (_ ∷ _) zero far = absurd (omega far)
+no_item_after_the_last (_ ∷ rest) (suc index) far = no_item_after_the_last rest index (omega far)
+
+pub stored_found : (table : List (Option OwnVersion)) (index : ℕ) (stored : Option OwnVersion)
+    → get_elem? table index ≡ Some stored → stored_at table index ≡ stored
+stored_found [] _ _ found = grind (found)
+stored_found (_ ∷ _) zero _ found = grind (found)
+stored_found (_ ∷ rest) (suc index) stored found = stored_found rest index stored (grind (found))
+
+pub nothing_after_the_last : (table : List (Option OwnVersion)) (index : ℕ) → length table ≤ index
+    → stored_at table index ≡ None
+nothing_after_the_last [] _ _ = refl
+nothing_after_the_last (_ ∷ _) zero far = absurd (omega far)
+nothing_after_the_last (_ ∷ rest) (suc index) far = nothing_after_the_last rest index (omega far)
+
+equal_both_ways : (a b : List ℕ) → are_equal a b ≡ are_equal b a
+equal_both_ways [] [] = refl
+equal_both_ways [] (_ ∷ _) = refl
+equal_both_ways (_ ∷ _) [] = refl
+equal_both_ways (first ∷ a) (other ∷ b) = grind (equal_both_ways a b)
+
+same_key_both_ways : (one other : Option Item) → have_same_key one other ≡ have_same_key other one
+same_key_both_ways (Some one) (Some other) = equal_both_ways one.key other.key
+same_key_both_ways (Some _) None = refl
+same_key_both_ways None (Some _) = refl
+same_key_both_ways None None = refl
+
+shares_more : (batch : Batch) (index : ℕ) (others : List ℕ) (last : ℕ)
+    → shares_key batch index (others ++ [ last ])
+      ≡ (shares_key batch index others || have_same_key (item_of batch.messages index) (item_of batch.messages last))
+shares_more batch index [] last = grind
+shares_more batch index (_ ∷ others) last = grind (shares_more batch index others last)
+
+pub can_add_one_more : (batch : Batch) (adds : List ℕ) (last : ℕ) → can_add batch adds ≡ true
+    → is_addable batch last ≡ true → shares_key batch last adds ≡ false → can_add batch (adds ++ [ last ]) ≡ true
+can_add_one_more batch [] last _ addable _ = grind (addable)
+can_add_one_more batch (first ∷ adds) last can addable apart =
+    grind (can, apart, shares_more batch first adds last
+      , same_key_both_ways (item_of batch.messages first) (item_of batch.messages last)
+      , can_add_one_more batch adds last (grind (can)) addable (grind (apart)))
+
+pub one_destination_each : (batch : Batch) (index : ℕ) (messages : List Message)
+    → length (destinations batch index messages) ≡ length messages
+one_destination_each batch index [] = refl
+one_destination_each batch index (_ ∷ rest) = grind (one_destination_each batch (index + 1) rest)

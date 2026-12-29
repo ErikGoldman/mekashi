@@ -17,8 +17,8 @@ pub mod suite;
 pub use budget::FakeBudget;
 pub use chaos::{Chaos, Coverage, Trouble};
 pub use decisions::{
-    FakeDecisionProgram, UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition,
-    UnverifiedInboxCleanup, UnverifiedIngestTrace, UnverifiedRetention,
+    FakeDecisionProgram, UnverifiedCommitTrace, UnverifiedInboxCleanup, UnverifiedIngestTrace,
+    UnverifiedRetention,
 };
 pub use faults::{FaultTiming, Faults};
 pub use faulty::Faulty;

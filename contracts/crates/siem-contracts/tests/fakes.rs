@@ -126,18 +126,18 @@ impl Operations for GatewayTarget {
 #[tokio::test]
 async fn a_fake_decision_program_fails_when_no_answer_is_planned() {
     use siem_contracts::decisions::{
-        BatchDisposition, BatchFacts, BatchPlan, DecisionProgram, ProgramFailure,
+        DecisionProgram, InboxCleanup, InboxDecision, InboxFacts, ProgramFailure,
     };
-    let program = FakeDecisionProgram::<BatchDisposition>::default();
-    let question = BatchFacts {
-        max_attempts: 5,
-        saved: vec![],
-        messages: vec![],
+    let program = FakeDecisionProgram::<InboxCleanup>::default();
+    let question = InboxFacts {
+        now: 0,
+        written_day: 0,
+        keep_days: 1,
+        path: vec![],
+        finished_path: vec![],
     };
-    let answer = BatchPlan {
-        destinations: vec![],
-    };
-    program.answer_next(answer.clone());
+    let answer = InboxDecision::Keep;
+    program.answer_next(answer);
 
     assert_eq!(program.ask(&question).await, Ok(answer));
     assert_eq!(program.ask(&question).await, Err(ProgramFailure::Stopped));

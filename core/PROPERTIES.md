@@ -29,34 +29,6 @@ The rule in the proof language is `MayDelete` in `raw_retention/specs/Lib.antt`.
 
 An object without records may be deleted when its time is over. No stage writes such an object.
 
-## Retry or give up (V7): proved
-
-A stage says two things separately: what each message carries, and what its writes saved. The program
-matches the two. Only Storage asks it, and an item is the ID of a raw object. Ingest and Parsers do
-not need it, because V22 and V23 decide it there.
-
-| Outcome | Exactly if |
-| --- | --- |
-| Succeeded | A write with a receipt saved this very item |
-| Given up | Not succeeded, and nobody can ever process it, or it was tried and has no attempts left |
-| Retry | Everything else |
-
-| Promise | Without it |
-| --- | --- |
-| Every message gets exactly one outcome, in order | A message could disappear, or get another one's outcome |
-| "Succeeded" needs a receipt for this message's item | A log is lost if a stage mixes up its messages |
-| A message whose item is unknown never succeeds | An empty name could match another empty name |
-| A message that was not tried is never given up | A log could be set aside without a try |
-| It refuses a request only if the request is not valid, and a request has only one meaning | It could refuse everything, and every message would be retried forever |
-| It always ends, and never crashes or overflows | The stage would stop |
-
-The rule in the proof language is `destination` in `batch_disposition/specs/Lib.antt`.
-`batch_disposition/proofs/Meaning.antt` proves the second and fourth promise in words that do not follow
-the program.
-
-The proof trusts the stage on one point: an item is reported as saved only after the store confirmed the
-write.
-
 ## Deleting temporary copies of large requests (V17): proved
 
 A copy may be deleted exactly if both are true:
@@ -71,25 +43,6 @@ A copy may be deleted exactly if both are true:
 
 35 is longer than any supported queue keeps a message. The number comes from `KEEP_INBOX_DAYS` in Ingest,
 and the proof holds for any number.
-
-## Which parser's events are in the table (V4): proved
-
-A raw file can be parsed again by a newer parser. Each promotion has a higher number than the one before.
-
-| Promise | Without it |
-| --- | --- |
-| The version in the table has the highest number of all that arrived | An old parser's events could come back |
-| It is a version that arrived, or the one that was there | Events could point to a parser that never ran |
-| Any order and any repetition of the same arrivals ends with the same version | A late or repeated message could change what people see |
-| A version that arrived before is never added and never replaces anything | Every event would be there twice |
-| Two parsers with the same number are reported, and change nothing | Which one wins would depend on chance |
-
-The third promise needs that no two parsers have the same number. `Meaning.antt` proves all of them in
-words that do not follow the program. Names are compared as bytes.
-
-The proof trusts Storage on two points: it asks about the version that is in the table now, and "replace"
-takes away the old rows in the same step. The table refuses a commit that is based on an older state, and
-`local/crates/local-pipeline/tests/chaos/` tests both.
 
 ## Moving logs from the queue into raw files (V22): proved
 
@@ -108,7 +61,7 @@ the parsers, counting, and marking waiting bodies. It notes a step only if the s
 | A log is given up only if nobody can read it, or after 20 attempts of which this one was made | A log could be set aside without a try |
 
 The rule for each step is its `requires` in `batcher/src/outside.rt`. A program that takes the steps in another
-order does not build. `batcher/proofs/Meaning.antt` proves the first, second and last promise from these rules, in
+order does not build. `batcher/lemmas/Meaning.antt` proves the first, second and last promise from these rules, in
 words that do not follow the program.
 
 **The proof trusts the service**: "done" has to mean that it is done, and the log that it loads has to be the
@@ -131,13 +84,40 @@ checks that each one is accounted for. Then it hands on the failures, after them
 | Failures are handed on before the events | Storage would see a file as parsed while its failures are missing |
 | A message is given up only if nobody can read it, or after 20 attempts | A raw file could be set aside too early |
 
-The steps are in `parse_worker/src/outside.rt`, and `parse_worker/proofs/Meaning.antt` has the promises. The third
+The steps are in `parse_worker/src/outside.rt`, and `parse_worker/lemmas/Meaning.antt` has the promises. The third
 one closes a gap: it says that what V22 packs is what V23 unpacks. Both use the format in `raw_files/`.
 
 **The proof trusts the service**, as for V22. It loads the right file, gives the records to the right parser,
 and what it saves is what it reported. An event that gets lost in the parser's output is noticed. An event that is
 replaced by another is not. The proof does not say whether a damaged file is always refused. Tests with the finished
 program do.
+
+## Putting events into the table (V25): proved
+
+This program runs the stage that commits. It serves three tables: events, parse failures and counts. It asks what
+the table has, commits what is newer in one step, asks again, and tells later stages. Only a look tells whether a
+commit happened, so an unclear answer of the table cannot mislead it.
+
+Each row belongs to a key. For events that is the raw file, and a version is the parser that made them. Each
+promotion of a parser has a higher number. Failures and counts have only one version, so they are added once.
+
+| Promise | Without it |
+| --- | --- |
+| "Succeeded" means that a look saw newer rows for this key in the table, or these very rows, and later stages heard of them | Events are lost, or no detection looks at them |
+| A commit adds only rows for which the last look saw nothing, or something older | Every event would be there twice, or an old parser's events could come back |
+| A commit never adds two versions for one key | Both would be in the table |
+| Later stages hear only of rows that a look saw | Detections would look for events that are not there |
+| Two parsers with the same number never replace each other | Chance would decide what people see |
+| A message is given up only if nobody can read it, or after 20 attempts | Good data could be set aside too early |
+
+The steps are in `committer/src/outside.rt`, and `committer/lemmas/Meaning.antt` has the promises.
+
+**The proof trusts the service**, as for V22. A look has to give what the table has, and a commit has to fail if the
+table has changed since the last look. The alarm for two parsers with one number comes from the service. That one
+damaged file does not hold back others is tested with the finished program, not proved.
+
+This replaces V4, which only chose between adding and replacing, and V7, which only chose between finishing and
+retrying. No other stage asked them.
 
 ## From the sender to the parsers (V21): proved
 
@@ -166,7 +146,7 @@ A worker may stop after any step, and any step may be repeated.
 | Raw files have only logs that were sent | Logs could appear from nowhere |
 
 The protocol is in `ingest_trace/specs/Lib.antt`, and the promises are the theorems with `pub` in
-`ingest_trace/proofs/Meaning.antt`.
+`ingest_trace/lemmas/Meaning.antt`.
 
 It assumes that the queue keeps a message until it is finished, and that blob storage and the database keep
 what they confirmed. It does not promise that a message is ever finished. It also leaves out the deletion of
@@ -198,18 +178,53 @@ of workers, any crash, and messages that are late, repeated or out of order.
 | What the table ends with depends only on what was sent, if no two parsers have the same number | Chance would decide what people see |
 
 The protocol is in `commit_trace/specs/Lib.antt`, and the promises are the theorems with `pub` at the end of
-`commit_trace/proofs/Meaning.antt`.
+`commit_trace/lemmas/Meaning.antt`.
 
 It assumes three things of other systems: the queue keeps a message until it is finished, a commit happens
 completely or not at all, and the table refuses a commit that is not based on its newest snapshot.
 
-**The Rust code is tested against the protocol, not proved.** The chaos test writes down every message,
+**The Rust code around it is tested against the protocol, not proved.** The program that decides the steps is
+proved to keep to it (V24, V25). The chaos test writes down every message,
 commit and finish that took effect, and V20 checks that the protocol allows each step. The proof covers V20
 itself: it accepts exactly the records that follow the protocol. The chaos test asks a stand-in for V20, and
 `make check-core` compares that stand-in with the proved program.
 
 The protocol does not promise that a message is ever finished. The chaos test checks that. It also does not
 cover the tables for parse failures and counts.
+
+## From the sender to the events table (V24): proved
+
+This joins V20 to V23 and V25. It follows one log through one history of steps, in which all workers may take
+turns in any way. It has the rules of V21 and V20, and these for the parts between them:
+
+| Step | Allowed only if |
+| --- | --- |
+| Save a raw file with the log | It is the packed form of whole records, and the log is one of them |
+| Ask Storage to commit the events of a raw file | The bytes of the file were loaded, it is whole, and every record is accounted for |
+| Finish the message about a raw file | Storage was asked |
+
+**The promise:** at every moment, an acknowledged log is in one of these places:
+
+1. In the queue of Ingest: no message about it is finished, and every body that a message names is there.
+2. In a raw file that the parsers were told of, and the message about the file is not finished.
+3. In a file that was parsed, and the message that asks Storage to commit its events is not finished.
+4. In the events table. The table has this version of the file's events or a newer one, and the parser of the
+   version in the table gave at least one event for this log, or one recorded failure. If the version is this
+   one, later stages heard of it.
+
+Without it, each part could keep its own promise while a log is lost between two of them.
+
+The rules are in `end_to_end/specs/Lib.antt`, and the promise is the last theorem of `end_to_end/lemmas/Meaning.antt`.
+Two more things are proved about the rules:
+
+- **The three programs keep to them** (`Batcher.antt`, `ParseWorker.antt`, `Storage.antt`). Each step that one of
+  them takes or tries is allowed, and so is finishing the message, whatever other workers did in between.
+- **They can be met** (`Example.antt`). A log can go the whole way.
+
+It assumes what its parts assume. For blob storage that is: a file keeps the bytes that were saved, and loading it
+gives those bytes. For the table: each look gives what one of its snapshots has. The steps of the API and of the
+cleanup are tested against the rules, not proved. A failure is recorded before Storage is asked for the events, but that it reaches its
+table is not part of the promise.
 
 ## What no proof here covers
 
@@ -218,7 +233,5 @@ cover the tables for parse failures and counts.
   repeats and other orders at every call between two processes.
 - **Whether the facts are true.** Rust collects them. If it says that a pending record is parsed, a
   proved program allows the deletion.
-- **One promise from the sender to the events table.** V21, V22, V23 and V20 each cover a part. That the parts fit
-  together is not proved.
 - **Foreign code**: the database, compression, SHA-256 and the parser language.
 - **Whether a parser understands a log.** Examples test that.

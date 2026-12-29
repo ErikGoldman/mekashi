@@ -1,15 +1,14 @@
-use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use siem_contracts::decisions::{BatchDisposition, DecisionProgram, SavedItem};
+use siem_contracts::decisions::{Committing, ParserVersion, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
-use siem_contracts::{ErrorKind, InterfaceError, Result, StageStat, StagedFile, TableName};
+use siem_contracts::{Result, SnapshotId, StageStat, StagedFile, TableName};
 
-use crate::commit_log::{Changes, CommitLog, Item};
+use crate::commit_log::{Changes, CommitLog, Item, NewestState};
 use crate::committer::{Committer, handle};
 use crate::{CommittedFile, Tables};
 
@@ -17,8 +16,8 @@ use crate::{CommittedFile, Tables};
 /// arrives.
 pub struct AppendCommitter<A> {
     log: CommitLog<AppendedKey>,
-    disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
-    announcement: PhantomData<A>,
+    program: Arc<dyn StageProgram<Committing>>,
+    request: PhantomData<A>,
 }
 
 /// A message that asks for rows to be added.
@@ -68,11 +67,19 @@ impl Append for StageStat {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(transparent)]
-struct AppendedKey(String);
+pub(crate) struct AppendedKey(String);
 
 impl Item for AppendedKey {
     fn key(&self) -> &str {
         &self.0
+    }
+
+    /// Nothing replaces the rows, so there is only one version of them.
+    fn version(&self) -> ParserVersion {
+        ParserVersion {
+            parser_id: String::new(),
+            promotion_seq: 0,
+        }
     }
 }
 
@@ -81,75 +88,58 @@ impl<A: Append> AppendCommitter<A> {
     pub fn new(
         tables: Arc<dyn Tables>,
         table: TableName,
-        disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
+        program: Arc<dyn StageProgram<Committing>>,
     ) -> Self {
         Self {
             log: CommitLog::new(tables, table),
-            disposition,
-            announcement: PhantomData,
+            program,
+            request: PhantomData,
         }
-    }
-
-    fn check_table(&self, announcement: &A) -> Result<()> {
-        let (expected, table) = (self.log.table(), announcement.table());
-        if table != expected {
-            let message = format!("rows for {table} came to the committer of {expected}");
-            return Err(InterfaceError::new(ErrorKind::Permanent, message));
-        }
-        Ok(())
     }
 }
 
 #[async_trait]
 impl<A: Append> Committer for AppendCommitter<A> {
-    type Announcement = A;
+    type Request = A;
+    type Item = AppendedKey;
 
-    fn item(announcement: &A) -> String {
-        announcement.key()
+    fn log(&self) -> &CommitLog<AppendedKey> {
+        &self.log
     }
 
-    async fn commit(&self, announcements: &[A]) -> Result<Vec<SavedItem>> {
-        let mut table = self.log.newest().await?;
-        let mut added = BTreeMap::new();
-        for announcement in announcements {
-            self.check_table(announcement)?;
-            let key = announcement.key();
-            if table.find(&key).is_none() {
-                added.insert(key, announcement.rows());
+    fn table_of(request: &A) -> TableName {
+        request.table()
+    }
+
+    fn item(request: &A) -> AppendedKey {
+        AppendedKey(request.key())
+    }
+
+    fn changes(requests: &[&A], _: &NewestState<'_, AppendedKey>) -> Changes<AppendedKey> {
+        let mut changes = Changes {
+            files: Vec::new(),
+            rows: Vec::new(),
+            replaced_raw_objects: Vec::new(),
+            items: requests.iter().map(|request| Self::item(request)).collect(),
+        };
+        for request in requests {
+            match request.rows() {
+                AppendedRows::File(file) => changes.files.push(file),
+                AppendedRows::Row(row) => changes.rows.push(row),
             }
         }
-        if !added.is_empty() {
-            let mut changes = Changes {
-                files: Vec::new(),
-                rows: Vec::new(),
-                replaced_raw_objects: Vec::new(),
-                items: added.keys().cloned().map(AppendedKey).collect(),
-            };
-            for rows in added.into_values() {
-                match rows {
-                    AppendedRows::File(file) => changes.files.push(file),
-                    AppendedRows::Row(row) => changes.rows.push(row),
-                }
-            }
-            table.commit(changes).await?;
-        }
-        Ok(announcements
-            .iter()
-            .filter_map(|announcement| {
-                let key = announcement.key();
-                let landed = table.find(&key)?;
-                Some(SavedItem {
-                    receipt: landed.snapshot_id.as_bytes().to_vec(),
-                    item: key.into(),
-                })
-            })
-            .collect())
+        changes
+    }
+
+    /// No stage waits for these rows.
+    async fn announce(&self, _: &A, _: &SnapshotId) -> Result<()> {
+        Ok(())
     }
 }
 
 #[async_trait]
 impl<A: Append> Handler for AppendCommitter<A> {
     async fn handle(&self, messages: &[Message]) -> Disposition {
-        handle(self, &*self.disposition, messages).await
+        handle(self, &*self.program, messages).await
     }
 }

@@ -1,0 +1,294 @@
+-- What it means that a parser accounts for every record.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All
+from Rattle.parsing.specs use Output, ParsedRecord, accounts, is_complete
+
+-- The record gave events.
+abbrev pub IsParsed : (index : ℕ) → List ParsedRecord → Type 0
+IsParsed _ [] = ⊥
+IsParsed index (first ∷ rest) = (first.record_index ≡ index) ⊎ IsParsed index rest
+
+-- The record has a failure.
+abbrev pub HasFailed : (index : ℕ) → List ℕ → Type 0
+HasFailed _ [] = ⊥
+HasFailed index (first ∷ rest) = (first ≡ index) ⊎ HasFailed index rest
+
+abbrev pub event_total : List ParsedRecord → ℕ
+event_total [] = 0
+event_total (first ∷ rest) = first.events + event_total rest
+
+abbrev pub GaveEvents : ParsedRecord → Type 0
+GaveEvents entry = 0 < entry.events
+
+-- The indexes grow, so none is there twice.
+abbrev pub ParsedAscends : List ParsedRecord → Type 0
+ParsedAscends [] = ⊤
+ParsedAscends (first ∷ rest) = ((index : ℕ) → IsParsed index rest → first.record_index < index) × ParsedAscends rest
+
+abbrev pub FailedAscends : List ℕ → Type 0
+FailedAscends [] = ⊤
+FailedAscends (first ∷ rest) = ((index : ℕ) → HasFailed index rest → first < index) × FailedAscends rest
+
+-- About the records from `from` up to and without `end`.
+pub record Accounted (from end : ℕ) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ) : Type 0 where
+  pub none_missing : (index : ℕ) → from ≤ index → index < end → IsParsed index parsed ⊎ HasFailed index failed
+  pub never_both : (index : ℕ) → IsParsed index parsed → ¬ (HasFailed index failed)
+  pub parsed_exist : (index : ℕ) → IsParsed index parsed → (from ≤ index) × (index < end)
+  pub failed_exist : (index : ℕ) → HasFailed index failed → (from ≤ index) × (index < end)
+  pub gave_events : All GaveEvents parsed
+  pub total : event_total parsed ≡ events
+  pub parsed_ascends : ParsedAscends parsed
+  pub failed_ascends : FailedAscends failed
+
+at_or_after : (from index : ℕ) → from ≤ index → (from ≡ index) ⊎ (suc from ≤ index)
+at_or_after from index reached = decide (leb (suc from) index) refl
+  where
+    decide : (is_after : Bool) → leb (suc from) index ≡ is_after → (from ≡ index) ⊎ (suc from ≤ index)
+    decide true is = inr (grind (is))
+    decide false is = inl (grind (is, reached))
+
+-- ---- Complete means accounted
+
+add_parsed : (from end : ℕ) (first : ParsedRecord) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → first.record_index ≡ from → from < end → 0 < first.events → first.events ≤ events
+    → Accounted (suc from) end parsed failed (events - first.events) → Accounted from end (first ∷ parsed) failed events
+add_parsed from end first parsed failed events is_next exists gave enough rest = record {
+    none_missing = λ index reached before. missing index before (at_or_after from index reached);
+    never_both = both;
+    parsed_exist = in_range;
+    failed_exist = λ index is_failed. (grind (rest.failed_exist index is_failed), (rest.failed_exist index is_failed).1);
+    gave_events = (gave, rest.gave_events);
+    total = grind (rest.total, enough);
+    parsed_ascends = ((λ index is_parsed. grind (is_next, rest.parsed_exist index is_parsed)), rest.parsed_ascends);
+    failed_ascends = rest.failed_ascends;
+  }
+  where
+    missing : (index : ℕ) → index < end → (from ≡ index) ⊎ (suc from ≤ index)
+        → IsParsed index (first ∷ parsed) ⊎ HasFailed index failed
+    missing index before (inl here) = inl (inl (is_next ∙ here))
+    missing index before (inr later) = found (rest.none_missing index later before)
+      where
+        found : IsParsed index parsed ⊎ HasFailed index failed → IsParsed index (first ∷ parsed) ⊎ HasFailed index failed
+        found (inl is_parsed) = inl (inr is_parsed)
+        found (inr is_failed) = inr is_failed
+    both : (index : ℕ) → IsParsed index (first ∷ parsed) → ¬ (HasFailed index failed)
+    both index (inl here) is_failed = omega (here, is_next, rest.failed_exist index is_failed)
+    both index (inr later) is_failed = rest.never_both index later is_failed
+    in_range : (index : ℕ) → IsParsed index (first ∷ parsed) → (from ≤ index) × (index < end)
+    in_range index (inl here) = (omega (here, is_next), omega (here, is_next, exists))
+    in_range index (inr later) = (omega (rest.parsed_exist index later), (rest.parsed_exist index later).1)
+
+add_failed : (from end first : ℕ) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → first ≡ from → from < end → Accounted (suc from) end parsed failed events
+    → Accounted from end parsed (first ∷ failed) events
+add_failed from end first parsed failed events is_next exists rest = record {
+    none_missing = λ index reached before. missing index before (at_or_after from index reached);
+    never_both = both;
+    parsed_exist = λ index is_parsed. (omega (rest.parsed_exist index is_parsed), (rest.parsed_exist index is_parsed).1);
+    failed_exist = in_range;
+    gave_events = rest.gave_events;
+    total = rest.total;
+    parsed_ascends = rest.parsed_ascends;
+    failed_ascends = ((λ index is_failed. omega (is_next, rest.failed_exist index is_failed)), rest.failed_ascends);
+  }
+  where
+    missing : (index : ℕ) → index < end → (from ≡ index) ⊎ (suc from ≤ index)
+        → IsParsed index parsed ⊎ HasFailed index (first ∷ failed)
+    missing index before (inl here) = inr (inl (is_next ∙ here))
+    missing index before (inr later) = found (rest.none_missing index later before)
+      where
+        found : IsParsed index parsed ⊎ HasFailed index failed → IsParsed index parsed ⊎ HasFailed index (first ∷ failed)
+        found (inl is_parsed) = inl is_parsed
+        found (inr is_failed) = inr (inr is_failed)
+    both : (index : ℕ) → IsParsed index parsed → ¬ (HasFailed index (first ∷ failed))
+    both index is_parsed (inl here) = omega (here, is_next, rest.parsed_exist index is_parsed)
+    both index is_parsed (inr later) = rest.never_both index is_parsed later
+    in_range : (index : ℕ) → HasFailed index (first ∷ failed) → (from ≤ index) × (index < end)
+    in_range index (inl here) = (omega (here, is_next), omega (here, is_next, exists))
+    in_range index (inr later) = (omega (rest.failed_exist index later), (rest.failed_exist index later).1)
+
+pub accounts_for_all : (records from end : ℕ) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → from + records ≡ end → accounts records from parsed failed events ≡ true → Accounted from end parsed failed events
+accounts_for_all zero from end [] [] events ends holds = record {
+    none_missing = λ index reached before. absurd (omega (ends, reached, before));
+    never_both = λ _ none _. none;
+    parsed_exist = λ _ none. absurd none;
+    failed_exist = λ _ none. absurd none;
+    gave_events = tt;
+    total = grind (holds);
+    parsed_ascends = tt;
+    failed_ascends = tt;
+  }
+accounts_for_all zero from end [] (_ ∷ _) events ends holds = grind (holds)
+accounts_for_all zero from end (_ ∷ _) _ events ends holds = grind (holds)
+accounts_for_all (suc _) from end [] [] events ends holds = grind (holds)
+accounts_for_all (suc records) from end [] (first ∷ failed) events ends holds =
+    add_failed from end first [] failed events (grind (holds)) (omega ends)
+      (accounts_for_all records (suc from) end [] failed events (omega ends) (grind (holds)))
+accounts_for_all (suc records) from end (first ∷ parsed) [] events ends holds =
+    add_parsed from end first parsed [] events (grind (holds)) (omega ends) (grind (holds)) (grind (holds))
+      (accounts_for_all records (suc from) end parsed [] (events - first.events) (omega ends) (grind (holds)))
+accounts_for_all (suc records) from end (first ∷ parsed) (first_failed ∷ failed) events ends holds =
+    decide (eqb first.record_index from) refl
+      (λ holds. accounts_for_all records (suc from) end parsed (first_failed ∷ failed) (events - first.events) (omega ends) holds)
+      (λ holds. accounts_for_all records (suc from) end (first ∷ parsed) failed events (omega ends) holds)
+  where
+    decide : (is_parsed : Bool) → eqb first.record_index from ≡ is_parsed
+        → (accounts records (suc from) parsed (first_failed ∷ failed) (events - first.events) ≡ true
+            → Accounted (suc from) end parsed (first_failed ∷ failed) (events - first.events))
+        → (accounts records (suc from) (first ∷ parsed) failed events ≡ true
+            → Accounted (suc from) end (first ∷ parsed) failed events)
+        → Accounted from end (first ∷ parsed) (first_failed ∷ failed) events
+    decide true is by_parsed _ =
+        add_parsed from end first parsed (first_failed ∷ failed) events (grind (is)) (omega ends) (grind (is, holds))
+          (grind (is, holds)) (by_parsed (grind (is, holds)))
+    decide false is _ by_failed =
+        add_failed from end first_failed (first ∷ parsed) failed events (grind (is, holds)) (omega ends)
+          (by_failed (grind (is, holds)))
+
+-- ---- Accounted means complete, so a program that refuses good output is wrong too
+
+without_parsed : (from end : ℕ) (first : ParsedRecord) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → first.record_index ≡ from → Accounted from end (first ∷ parsed) failed events
+    → Accounted (suc from) end parsed failed (events - first.events)
+without_parsed from end first parsed failed events is_next all = record {
+    none_missing = λ index reached before. missing index reached (all.none_missing index (omega reached) before);
+    never_both = λ index is_parsed. all.never_both index (inr is_parsed);
+    parsed_exist = λ index is_parsed.
+      (omega (is_next, all.parsed_ascends.0 index is_parsed), (all.parsed_exist index (inr is_parsed)).1);
+    failed_exist = λ index is_failed. (after index is_failed (at_or_after from index (all.failed_exist index is_failed).0),
+      (all.failed_exist index is_failed).1);
+    gave_events = all.gave_events.1;
+    total = grind (all.total);
+    parsed_ascends = all.parsed_ascends.1;
+    failed_ascends = all.failed_ascends;
+  }
+  where
+    missing : (index : ℕ) → suc from ≤ index → IsParsed index (first ∷ parsed) ⊎ HasFailed index failed
+        → IsParsed index parsed ⊎ HasFailed index failed
+    missing index reached (inl (inl here)) = absurd (omega (here, is_next, reached))
+    missing index reached (inl (inr later)) = inl later
+    missing index reached (inr is_failed) = inr is_failed
+    after : (index : ℕ) → HasFailed index failed → (from ≡ index) ⊎ (suc from ≤ index) → suc from ≤ index
+    after index is_failed (inl here) = absurd (all.never_both index (inl (is_next ∙ here)) is_failed)
+    after index is_failed (inr later) = later
+
+without_failed : (from end first : ℕ) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → first ≡ from → Accounted from end parsed (first ∷ failed) events → Accounted (suc from) end parsed failed events
+without_failed from end first parsed failed events is_next all = record {
+    none_missing = λ index reached before. missing index reached (all.none_missing index (omega reached) before);
+    never_both = λ index is_parsed is_failed. all.never_both index is_parsed (inr is_failed);
+    parsed_exist = λ index is_parsed. (after index is_parsed (at_or_after from index (all.parsed_exist index is_parsed).0),
+      (all.parsed_exist index is_parsed).1);
+    failed_exist = λ index is_failed.
+      (omega (is_next, all.failed_ascends.0 index is_failed), (all.failed_exist index (inr is_failed)).1);
+    gave_events = all.gave_events;
+    total = all.total;
+    parsed_ascends = all.parsed_ascends;
+    failed_ascends = all.failed_ascends.1;
+  }
+  where
+    missing : (index : ℕ) → suc from ≤ index → IsParsed index parsed ⊎ HasFailed index (first ∷ failed)
+        → IsParsed index parsed ⊎ HasFailed index failed
+    missing index reached (inl is_parsed) = inl is_parsed
+    missing index reached (inr (inl here)) = absurd (omega (here, is_next, reached))
+    missing index reached (inr (inr later)) = inr later
+    after : (index : ℕ) → IsParsed index parsed → (from ≡ index) ⊎ (suc from ≤ index) → suc from ≤ index
+    after index is_parsed (inl here) = absurd (all.never_both index is_parsed (inl (is_next ∙ here)))
+    after index is_parsed (inr later) = later
+
+-- The first of a list that grows is its smallest, so if `from` is there it is the first.
+parsed_first : (from end : ℕ) (first : ParsedRecord) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → Accounted from end (first ∷ parsed) failed events → IsParsed from (first ∷ parsed) → first.record_index ≡ from
+parsed_first from end first parsed failed events all (inl here) = here
+parsed_first from end first parsed failed events all (inr later) =
+    absurd (omega (all.parsed_ascends.0 from later, all.parsed_exist first.record_index (inl refl)))
+
+failed_first : (from end first : ℕ) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → Accounted from end parsed (first ∷ failed) events → HasFailed from (first ∷ failed) → first ≡ from
+failed_first from end first parsed failed events all (inl here) = here
+failed_first from end first parsed failed events all (inr later) =
+    absurd (omega (all.failed_ascends.0 from later, all.failed_exist first (inl refl)))
+
+pub all_accounted_for : (records from end : ℕ) (parsed : List ParsedRecord) (failed : List ℕ) (events : ℕ)
+    → from + records ≡ end → Accounted from end parsed failed events → accounts records from parsed failed events ≡ true
+all_accounted_for zero from end [] [] events ends all = grind (all.total)
+all_accounted_for zero from end [] (first ∷ _) events ends all =
+    absurd (omega (ends, all.failed_exist first (inl refl)))
+all_accounted_for zero from end (first ∷ _) _ events ends all =
+    absurd (omega (ends, all.parsed_exist first.record_index (inl refl)))
+all_accounted_for (suc records) from end [] [] events ends all = none (all.none_missing from (omega tt) (omega ends))
+  where
+    none : ⊥ ⊎ ⊥ → accounts (suc records) from [] [] events ≡ true
+    none (inl no_record) = absurd no_record
+    none (inr no_record) = absurd no_record
+all_accounted_for (suc records) from end [] (first ∷ failed) events ends all =
+    next (all.none_missing from (omega tt) (omega ends))
+      (λ is_next. all_accounted_for records (suc from) end [] failed events (omega ends)
+        (without_failed from end first [] failed events is_next all))
+  where
+    next : ⊥ ⊎ HasFailed from (first ∷ failed)
+        → (first ≡ from → accounts records (suc from) [] failed events ≡ true)
+        → accounts (suc records) from [] (first ∷ failed) events ≡ true
+    next (inl no_record) _ = absurd no_record
+    next (inr is_failed) rest =
+        let is_next = failed_first from end first [] failed events all is_failed in
+        grind (is_next, rest is_next)
+all_accounted_for (suc records) from end (first ∷ parsed) [] events ends all =
+    next (all.none_missing from (omega tt) (omega ends))
+      (λ is_next. all_accounted_for records (suc from) end parsed [] (events - first.events) (omega ends)
+        (without_parsed from end first parsed [] events is_next all))
+  where
+    next : IsParsed from (first ∷ parsed) ⊎ ⊥
+        → (first.record_index ≡ from → accounts records (suc from) parsed [] (events - first.events) ≡ true)
+        → accounts (suc records) from (first ∷ parsed) [] events ≡ true
+    next (inr no_record) _ = absurd no_record
+    next (inl is_parsed) rest =
+        let is_next = parsed_first from end first parsed [] events all is_parsed in
+        grind (is_next, rest is_next, all.gave_events.0, all.total)
+all_accounted_for (suc records) from end (first ∷ parsed) (first_failed ∷ failed) events ends all =
+    next (all.none_missing from (omega tt) (omega ends))
+      (λ is_next. all_accounted_for records (suc from) end parsed (first_failed ∷ failed) (events - first.events)
+        (omega ends) (without_parsed from end first parsed (first_failed ∷ failed) events is_next all))
+      (λ is_next. all_accounted_for records (suc from) end (first ∷ parsed) failed events (omega ends)
+        (without_failed from end first_failed (first ∷ parsed) failed events is_next all))
+  where
+    next : IsParsed from (first ∷ parsed) ⊎ HasFailed from (first_failed ∷ failed)
+        → (first.record_index ≡ from → accounts records (suc from) parsed (first_failed ∷ failed) (events - first.events) ≡ true)
+        → (first_failed ≡ from → accounts records (suc from) (first ∷ parsed) failed events ≡ true)
+        → accounts (suc records) from (first ∷ parsed) (first_failed ∷ failed) events ≡ true
+    next (inl is_parsed) by_parsed _ =
+        let is_next = parsed_first from end first parsed (first_failed ∷ failed) events all is_parsed in
+        grind (is_next, by_parsed is_next, all.gave_events.0, all.total)
+    next (inr is_failed) _ by_failed =
+        let is_next = failed_first from end first_failed (first ∷ parsed) failed events all is_failed in
+        let not_parsed : first.record_index ≢ from
+          = λ also. all.never_both from (inl also) is_failed in
+        grind (is_next, by_failed is_next, not_parsed)
+
+-- ---- What the program says
+
+-- What `is_complete` means, without the order in which it looks.
+abbrev pub IsAccounted : (record_count : ℕ) → Output → Type 0
+IsAccounted record_count output = Accounted 0 record_count output.parsed output.failed output.event_count
+
+pub complete_is_accounted : (record_count : ℕ) (output : Output) → is_complete record_count output ≡ true
+    → IsAccounted record_count output
+complete_is_accounted record_count output = accounts_for_all record_count 0 _ _ _ _ (omega tt)
+
+pub accounted_is_complete : (record_count : ℕ) (output : Output) → IsAccounted record_count output
+    → is_complete record_count output ≡ true
+accounted_is_complete record_count output = all_accounted_for record_count 0 _ _ _ _ (omega tt)

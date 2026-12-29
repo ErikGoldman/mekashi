@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.committing.crate.given use
+    destinations-given, newest_of_each_key-given, outside-receive_batch-given, shares_key-given
+use Rattle.committing.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub shares_key {𝓁} : shares_key-given {𝓁, _}
+shares_key = record {
+  loop-other = λ now.
+    specs.shares_key now.batch.now now.message now.other-iterator
+      ≡ specs.shares_key now.batch.now now.message now.others.now;
+}
+
+abbrev pub newest_of_each_key {𝓁} : newest_of_each_key-given {𝓁, _}
+newest_of_each_key = record {
+  loop-message = λ now. (specs.can_add now.batch.now now.adds ≡ true) × (length now.adds ≤ now.message);
+}
+
+abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
+destinations = record {
+  loop-message = λ now.
+    (now.destinations ++ specs.destinations now.batch.now (length now.destinations) now.message-iterator
+      ≡ specs.destinations now.batch.now 0 now.batch.now.messages)
+    × (length now.destinations + length now.message-iterator ≡ length now.batch.now.messages);
+}
+
+abbrev pub outside-receive_batch {𝓁} : outside-receive_batch-given {𝓁, _}
+outside-receive_batch = record {
+  loop-attempt = λ now. length now.messages + length now.attempt-iterator ≡ length now.attempts;
+}

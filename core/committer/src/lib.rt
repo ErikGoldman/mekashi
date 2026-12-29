@@ -1,0 +1,222 @@
+//! Puts rows into a table, each version once, and tells later stages. `specs/Lib.antt` has the rules, and
+//! `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod outside;
+
+use commits::plan;
+use messages::are_equal;
+use outside::{
+    Batch, Content, Item, Message, OwnVersion, announce, commit, finish_batch, look, receive_batch,
+};
+use stages::contains;
+
+/// The data is safe in blob storage, so it gets many tries before a person must look at it.
+const MAX_ATTEMPTS: u32 = 20;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        commit_all(&mut batch);
+        announce_all(&mut batch);
+        let destinations = destinations(&batch);
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// All in one commit, because each one takes long. One message that can never be committed, for example
+/// because its file is damaged, must not hold back the others. That can also be an older version with the
+/// same key, which the first commit leaves out.
+#[partial]
+#[unconfined]
+fn commit_all(batch: &mut Batch) {
+    if !asks_for_rows(batch) || !look(batch) {
+        return;
+    }
+    let adds = newest_of_each_key(batch);
+    if adds.len() == 0 {
+        return;
+    }
+    let is_refused = commit(batch, &adds);
+    if is_refused && batch.messages().len() > 1 {
+        commit_one_by_one(batch);
+    }
+    look(batch);
+}
+
+fn asks_for_rows(batch: &Batch) -> bool {
+    for message in batch.messages() {
+        if let Content::Loaded(_) = &message.content {
+            return true;
+        }
+    }
+    false
+}
+
+#[partial]
+#[unconfined]
+fn commit_one_by_one(batch: &mut Batch) {
+    for message in 0..batch.messages().len() as u32 {
+        if look(batch) && is_addable(batch, message) {
+            commit(batch, &[message]);
+        }
+    }
+}
+
+/// Also what was in the table already, because the process that committed it may have stopped before it
+/// said so.
+#[partial]
+#[unconfined]
+fn announce_all(batch: &mut Batch) {
+    for message in 0..batch.messages().len() as u32 {
+        if is_in_table(batch, message) {
+            announce(batch, message);
+        }
+    }
+}
+
+/// The messages to commit. A batch can have a key several times, and only its newest version is worth it.
+fn newest_of_each_key(batch: &Batch) -> Vec<u32>
+    ensures { (specs.can_add batch.now result ≡ true) × (length result < 2 ^ 32) }
+{
+    let mut adds = Vec::new();
+    for message in 0..batch.messages().len() as u32 {
+        if is_addable(batch, message) && !is_outdone(batch, message) && !shares_key(batch, message, &adds) {
+            adds.push(message);
+        }
+    }
+    adds
+}
+
+/// Whether the table has no rows for the key, or older ones.
+fn is_addable(batch: &Batch, message: u32) -> bool
+    ensures { result ≡ specs.is_addable batch.now message }
+{
+    match item(batch, message) {
+        Some(item) => plan_for(stored(batch, message), item) < 2,
+        None => false,
+    }
+}
+
+/// Whether another message has a newer version for the same key.
+fn is_outdone(batch: &Batch, message: u32) -> bool {
+    let Some(item) = item(batch, message) else {
+        return false;
+    };
+    for other in batch.messages() {
+        if let Content::Loaded(other) = &other.content {
+            if other.version.promotion_seq > item.version.promotion_seq && are_equal(&other.key, &item.key) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether one of the others has the key of the message.
+fn shares_key(batch: &Batch, message: u32, others: &[u32]) -> bool
+    ensures { result ≡ specs.shares_key batch.now message others.now }
+{
+    for &other in others {
+        if have_same_key(item(batch, message), item(batch, other)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn have_same_key(one: Option<&Item>, other: Option<&Item>) -> bool
+    ensures { result ≡ specs.have_same_key (specs.now_of one) (specs.now_of other) }
+{
+    match (one, other) {
+        (Some(one), Some(other)) => are_equal(&one.key, &other.key),
+        _ => false,
+    }
+}
+
+fn is_in_table(batch: &Batch, message: u32) -> bool
+    ensures { result ≡ specs.is_in_table batch.now message }
+{
+    match (item(batch, message), stored(batch, message)) {
+        (Some(item), Some(stored)) => {
+            stored.promotion_seq == item.version.promotion_seq
+                && are_equal(&stored.parser_id, &item.version.parser_id)
+        }
+        _ => false,
+    }
+}
+
+fn plan_for(stored: Option<&OwnVersion>, item: &Item) -> u8
+    ensures { result ≡ specs.plan_for (specs.now_of stored) item.now }
+{
+    match stored {
+        Some(stored) => plan(Some(stored.borrow()), item.version.borrow()),
+        None => plan(None, item.version.borrow()),
+    }
+}
+
+fn item(batch: &Batch, message: u32) -> Option<&Item>
+    ensures { specs.now_of result ≡ specs.item_of batch.now.messages message }
+{
+    if message as usize >= batch.messages().len() {
+        return None;
+    }
+    match &batch.messages()[message as usize].content {
+        Content::Loaded(item) => Some(item),
+        _ => None,
+    }
+}
+
+fn stored(batch: &Batch, message: u32) -> Option<&OwnVersion>
+    ensures { specs.now_of result ≡ specs.stored_at batch.now.table message }
+{
+    if message as usize >= batch.table().len() {
+        return None;
+    }
+    batch.table()[message as usize].as_ref()
+}
+
+fn destinations(batch: &Batch) -> Vec<u8>
+    ensures { result ≡ specs.destinations batch.now 0 batch.now.messages }
+{
+    let mut destinations = Vec::new();
+    for message in batch.messages() {
+        destinations.push(destination(batch, destinations.len() as u32, message));
+    }
+    destinations
+}
+
+fn destination(batch: &Batch, index: u32, message: &Message) -> u8
+    ensures { result ≡ specs.destination batch.now index message.now }
+{
+    let is_unusable = match &message.content {
+        Content::Unusable => true,
+        _ => false,
+    };
+    if is_settled(batch, index) {
+        0
+    } else if is_unusable || message.attempt >= MAX_ATTEMPTS {
+        2
+    } else {
+        1
+    }
+}
+
+/// Whether the table has the rows of the message and later stages heard of them, or it has newer rows.
+fn is_settled(batch: &Batch, message: u32) -> bool
+    ensures { result ≡ specs.is_settled batch.now message }
+{
+    match (item(batch, message), stored(batch, message)) {
+        (Some(item), Some(stored)) => {
+            stored.promotion_seq > item.version.promotion_seq
+                || is_in_table(batch, message) && contains(batch.announced(), message)
+        }
+        _ => false,
+    }
+}

@@ -11,9 +11,8 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.messages.specs use all_bytes
-from Rattle.parse_worker.specs use End, Failed, HandedOn, destination, destinations
+from Rattle.parsing.specs use End, Failed, HandedOn, destination, destinations
 
 pub joins_bytes : {A : Type 0} (item_bytes : A → List ℕ) (first : List A) (item : A) (bytes rest after : List ℕ)
     → bytes ≡ all_bytes item_bytes first ++ rest → rest ≡ item_bytes item ++ after
@@ -27,19 +26,3 @@ pub no_more_destinations : (attempts : List ℕ) (ended : List End)
 no_more_destinations [] _ = grind
 no_more_destinations (_ ∷ _) [] = grind
 no_more_destinations (_ ∷ attempts) (_ ∷ ended) = omega (no_more_destinations attempts ended)
-
--- Messages that have not ended count as failed.
-abbrev pub end_of : List End → (index : ℕ) → End
-end_of [] _ = Failed
-end_of (end ∷ _) zero = end
-end_of (_ ∷ rest) (suc index) = end_of rest index
-
--- One more message has ended, so an end is that one or was there before.
-pub last_or_before : (ended : List End) (last : End) (index : ℕ) (wanted : End)
-    → end_of (ended ++ [ last ]) index ≡ wanted
-    → (end_of ended index ≡ wanted) ⊎ ((index ≡ length ended) × (last ≡ wanted))
-last_or_before [] last zero wanted is = inr (refl, is)
-last_or_before [] last (suc _) wanted is = inl is
-last_or_before (_ ∷ _) last zero wanted is = inl is
-last_or_before (_ ∷ rest) last (suc index) wanted is =
-    elim (last_or_before rest last index wanted is) [ inl before ↦ inl before | inr (here, same) ↦ inr (grind (here), same) ]

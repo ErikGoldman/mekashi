@@ -1,3 +1,5 @@
+pub mod Lemmas
+
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -11,12 +13,11 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.messages.specs use all_bytes
 from Rattle.raw_files.specs use ListFits, Record, packed
 from RattleOwnership.References use RefValue
-pub from Rattle.parse_worker.types use
+pub from Rattle.parsing.types use
     outside-Batch as Batch, outside-End as End, Failed, HandedOn, output-Output as Output,
     output-ParsedRecord as ParsedRecord, outside-RawFile as RawFile, Unusable
 

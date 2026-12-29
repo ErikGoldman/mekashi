@@ -1,0 +1,89 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batching.specs.Lemmas.Meaning use Has
+from Rattle.commit_protocol.specs use follows as storage_follows
+pub from Rattle.commit_protocol.specs use Step as StorageStep, Version
+from Rattle.ingest_protocol.specs use did, follows as ingest_follows
+pub from Rattle.ingest_protocol.specs use Step as IngestStep
+from Rattle.parsing.specs use IsWhole
+pub from Rattle.parsing.specs use Output, RawFile
+from Rattle.parsing.specs.Lemmas.Accounting use IsAccounted
+from Rattle.raw_files.specs use ListFits, Record, packed
+
+-- ---- What can happen to one log
+--
+-- The log can have several messages and raw files, and each file can be parsed by several versions of a parser.
+-- A file is named by a number. A worker may stop after any step, and any step may be repeated or come late.
+
+pub data Step : Type 0 where
+  -- A step of the protocol in `ingest_trace`, from the sender until the parsers are told of a raw file.
+  AtIngest : IngestStep → Step
+  -- The parse worker loaded this from the file, a parser made this of it, and Storage was told.
+  HandedOver : (file : ℕ) → Version → RawFile → Output → Step
+  -- A message that told the parsers of the file is gone from the queue.
+  ParseFinished : (file : ℕ) → Step
+  -- A step of the protocol in `commit_trace`, for the events of the file.
+  AtStorage : (file : ℕ) → StorageStep → Step
+
+-- The past has the newest step first. These give the steps of one part, with the oldest first.
+abbrev pub at_ingest : (past : List Step) → List IngestStep
+at_ingest [] = []
+at_ingest (AtIngest step ∷ past) = at_ingest past ++ [ step ]
+at_ingest (HandedOver _ _ _ _ ∷ past) = at_ingest past
+at_ingest (ParseFinished _ ∷ past) = at_ingest past
+at_ingest (AtStorage _ _ ∷ past) = at_ingest past
+
+-- What Storage gets from the parse worker.
+abbrev pub sent : Version → StorageStep
+sent version = record { kind = 0; snapshot = 0; version = version; }
+
+abbrev pub at_storage : (file : ℕ) → (past : List Step) → List StorageStep
+at_storage _ [] = []
+at_storage file (AtIngest _ ∷ past) = at_storage file past
+at_storage file (HandedOver other version _ _ ∷ past) =
+    cond (eqb other file) (at_storage file past ++ [ sent version ]) (at_storage file past)
+at_storage file (ParseFinished _ ∷ past) = at_storage file past
+at_storage file (AtStorage other step ∷ past) =
+    cond (eqb other file) (at_storage file past ++ [ step ]) (at_storage file past)
+
+abbrev pub was_handed_over : (file : ℕ) → (past : List Step) → Bool
+was_handed_over _ [] = false
+was_handed_over file (AtIngest _ ∷ past) = was_handed_over file past
+was_handed_over file (HandedOver other _ _ _ ∷ past) = eqb other file || was_handed_over file past
+was_handed_over file (ParseFinished _ ∷ past) = was_handed_over file past
+was_handed_over file (AtStorage _ _ ∷ past) = was_handed_over file past
+
+abbrev pub is_parse_finished : (file : ℕ) → (past : List Step) → Bool
+is_parse_finished _ [] = false
+is_parse_finished file (AtIngest _ ∷ past) = is_parse_finished file past
+is_parse_finished file (HandedOver _ _ _ _ ∷ past) = is_parse_finished file past
+is_parse_finished file (ParseFinished other ∷ past) = eqb other file || is_parse_finished file past
+is_parse_finished file (AtStorage _ _ ∷ past) = is_parse_finished file past
+
+-- ---- The rules. `contents` has the bytes of every raw file. Nobody changes a file after it was written.
+
+-- The file is the packed form of some records, and the log is one of them.
+abbrev pub FileHas : (log : Record) → (bytes : List ℕ) → Type 0
+FileHas log bytes = (records : List Record) × ListFits records × (bytes ≡ packed records) × Has log records
+
+abbrev pub IsAllowed : (contents : ℕ → List ℕ) → (log : Record) → (past : List Step) → Step → Type 0
+IsAllowed contents log past (AtIngest step) =
+    (ingest_follows (at_ingest past ++ [ step ]) ≡ true) × (step.kind ≡ 4 → FileHas log (contents step.place))
+IsAllowed contents log past (HandedOver file _ raw output) =
+    (raw.bytes ≡ contents file) × IsWhole raw × IsAccounted raw.record_count output
+IsAllowed contents log past (ParseFinished file) = was_handed_over file past ≡ true
+-- Only the parse worker asks Storage to commit events.
+IsAllowed contents log past (AtStorage file step) =
+    (step.kind ≢ 0) × (storage_follows (at_storage file past ++ [ step ]) ≡ true)
+
+pub data Follows (contents : ℕ → List ℕ) (log : Record) : (past : List Step) → Type 0 where
+  start : Follows contents log []
+  next : (past : List Step) (step : Step) → Follows contents log past → IsAllowed contents log past step
+      → Follows contents log (step ∷ past)

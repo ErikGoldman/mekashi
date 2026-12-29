@@ -1,0 +1,150 @@
+//! Moves logs from the queue into raw files. `specs/Lib.antt` has the rules, and `outside.rt` the steps
+//! that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod outside;
+
+use messages::are_equal;
+use outside::{
+    Batch, Content, Log, Message, announce_file, count_records, create_status, finish_batch,
+    mark_bodies, receive_batch, save_file,
+};
+use raw_files::{MAGIC, MAX_FILE_BYTES};
+use stages::contains;
+
+/// The data was acknowledged, so it gets many tries before a person must look at it.
+const MAX_ATTEMPTS: u32 = 20;
+
+/// What a file has besides its records.
+const FILE_OVERHEAD: usize = 12;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        store_all(&mut batch);
+        let destinations = destinations(&batch);
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// One file that fails does not hold back another. Its messages come again.
+#[partial]
+#[unconfined]
+fn store_all(batch: &mut Batch)
+    ensures { specs.none_waits batch.new.tried 0 batch.new.messages ≡ true }
+{
+    while let Some(group) = next_group(batch) {
+        store(batch, group);
+    }
+}
+
+/// Every step can be repeated, so after a failure the whole file is written again.
+#[partial]
+#[unconfined]
+fn store(batch: &mut Batch, group: Group) -> bool
+    requires { specs.IsGroup batch.old group }
+    ensures { batch.new.messages ≡ batch.old.messages }
+{
+    let bytes = file_bytes(&group);
+    save_file(batch, group.members, &bytes)
+        && create_status(batch)
+        && announce_file(batch)
+        && count_records(batch)
+        && mark_bodies(batch)
+}
+
+/// Records of one source that go into one file.
+#[derive(Drop)]
+struct Group {
+    members: Vec<u32>,
+    /// The bytes of their records, one after the other.
+    records: Vec<u8>,
+}
+
+/// Takes the first message that waits, and those after it from the same source until one does not fit.
+/// None if no message waits.
+fn next_group(batch: &Batch) -> Option<Group>
+    ensures { specs.GivesGroup batch.now result }
+{
+    let (first, log) = first_waiting(batch)?;
+    let mut members = Vec::new();
+    members.push(first);
+    let mut records = log.record.to_vec();
+    for index in first + 1..batch.messages().len() as u32 {
+        let Some(next) = waiting_log(batch, index) else {
+            continue;
+        };
+        if !are_equal(&next.source, &log.source) {
+            continue;
+        }
+        if FILE_OVERHEAD as u128 + records.len() as u128 + next.record.len() as u128 > MAX_FILE_BYTES as u128 {
+            break;
+        }
+        members.push(index);
+        records.extend_from_slice(&next.record);
+    }
+    Some(Group { members, records })
+}
+
+fn first_waiting(batch: &Batch) -> Option<(u32, &Log)>
+    ensures { specs.FindsWaiting batch.now result }
+{
+    for index in 0..batch.messages().len() as u32 {
+        if let Some(log) = waiting_log(batch, index) {
+            return Some((index, log));
+        }
+    }
+    None
+}
+
+/// None if the message was not loaded, or was tried already.
+fn waiting_log(batch: &Batch, index: u32) -> Option<&Log>
+    requires { index < length batch.now.messages }
+    ensures { specs.IsWaitingLog batch.now index result }
+{
+    match &batch.messages()[index as usize].content {
+        Content::Loaded(log) if !contains(batch.tried(), index) => Some(log),
+        _ => None,
+    }
+}
+
+fn file_bytes(group: &Group) -> Vec<u8>
+    requires { length group.now.members < 2 ^ 32 }
+    ensures { result ≡ specs.file_bytes group.now.members group.now.records }
+{
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&MAGIC);
+    bytes.extend_from_slice(&(group.members.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&group.records);
+    bytes
+}
+
+fn destinations(batch: &Batch) -> Vec<u8>
+    ensures { result ≡ specs.destinations batch.now 0 batch.now.messages }
+{
+    let mut destinations = Vec::new();
+    for message in batch.messages() {
+        destinations.push(destination(batch, destinations.len() as u32, message));
+    }
+    destinations
+}
+
+fn destination(batch: &Batch, index: u32, message: &Message) -> u8
+    ensures { result ≡ specs.destination batch.now index message.now }
+{
+    if contains(batch.finished(), index) {
+        return 0;
+    }
+    let is_given_up = match &message.content {
+        Content::Unusable => true,
+        Content::NotLoaded => message.attempt >= MAX_ATTEMPTS,
+        Content::Loaded(_) => contains(batch.tried(), index) && message.attempt >= MAX_ATTEMPTS,
+    };
+    if is_given_up { 2 } else { 1 }
+}

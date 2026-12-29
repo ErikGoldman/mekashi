@@ -21,6 +21,7 @@ tracing = "0.1.45"
 uuid = { version = "1.26.1", features = ["v4"] }
 
 [dev-dependencies]
+decision-programs = { path = "../../../core/crates/decision-programs" }
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 storage = { path = ".", features = ["testing"] }
 tempfile = "3.27.0"

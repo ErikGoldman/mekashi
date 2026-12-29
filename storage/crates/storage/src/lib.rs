@@ -1,7 +1,7 @@
 //! Commits staged files to the Iceberg tables, and runs queries on them.
 //!
 //! Python writes and reads the tables, because its Iceberg library can do more than the one for
-//! Rust. This crate starts it, and decides what it commits. `storage/WORKER.md` has the messages.
+//! Rust. This crate starts it. The proved program `core/committer` decides what it commits. `storage/WORKER.md` has the messages.
 
 mod append_committer;
 mod commit_log;

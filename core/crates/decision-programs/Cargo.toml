@@ -31,6 +31,10 @@ name = "parse_worker"
 required-features = ["finished-programs"]
 
 [[test]]
+name = "committer"
+required-features = ["finished-programs"]
+
+[[test]]
 name = "stages"
 required-features = ["finished-programs"]
 

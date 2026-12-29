@@ -8,10 +8,8 @@ use std::time::Duration;
 use decision_programs::ProgramClient;
 use serde::Deserialize;
 use siem_contracts::decisions::*;
-use siem_contracts::identity::sha256;
 use siem_contracts::testing::{
-    UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition, UnverifiedInboxCleanup,
-    UnverifiedIngestTrace, UnverifiedRetention,
+    UnverifiedCommitTrace, UnverifiedInboxCleanup, UnverifiedIngestTrace, UnverifiedRetention,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
@@ -159,9 +157,7 @@ where
 #[tokio::test]
 async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<RawRetention>().await;
-    gives_the_known_answers::<BatchDisposition>().await;
     gives_the_known_answers::<InboxCleanup>().await;
-    gives_the_known_answers::<CommitPlanner>().await;
     gives_the_known_answers::<CommitTrace>().await;
     gives_the_known_answers::<IngestTrace>().await;
 }
@@ -169,9 +165,7 @@ async fn every_program_gives_the_known_answers() {
 #[tokio::test]
 async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<RawRetention>().await;
-    refuses_damaged_requests_and_goes_on::<BatchDisposition>().await;
     refuses_damaged_requests_and_goes_on::<InboxCleanup>().await;
-    refuses_damaged_requests_and_goes_on::<CommitPlanner>().await;
     refuses_damaged_requests_and_goes_on::<CommitTrace>().await;
     refuses_damaged_requests_and_goes_on::<IngestTrace>().await;
 }
@@ -179,7 +173,6 @@ async fn every_program_refuses_damaged_requests_and_goes_on() {
 #[tokio::test]
 async fn unknown_variants_are_refused() {
     refuses_an_unknown_variant::<RawRetention>("expired and complete", 3).await;
-    refuses_an_unknown_variant::<BatchDisposition>("a late success still succeeds", 3).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -192,69 +185,10 @@ async fn raw_retention_agrees_with_the_stand_in_on_a_million_cases() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn batch_disposition_agrees_with_the_stand_in_on_many_cases() {
-    let plans = agrees_with_the_stand_in(UnverifiedDisposition, random_batch, 400_000).await;
-    let destinations: Vec<Destination> = plans
-        .into_iter()
-        .flat_map(|plan| plan.destinations)
-        .collect();
-    for destination in [
-        Destination::Succeeded,
-        Destination::Retry,
-        Destination::DeadLetter,
-    ] {
-        let found = count(&destinations, |found| *found == destination);
-        assert!(found > destinations.len() / 10, "{found} {destination:?}");
-    }
-}
-
-/// The program compares every message with every write.
-#[tokio::test]
-async fn batch_disposition_is_fast_enough_for_the_largest_batch() {
-    const MESSAGES: usize = 10_000;
-    let digest = |number: usize| sha256(&number.to_le_bytes()).as_bytes().to_vec();
-    let facts = BatchFacts {
-        max_attempts: 5,
-        saved: (0..MESSAGES)
-            .map(|number| SavedItem {
-                item: digest(number),
-                receipt: digest(0),
-            })
-            .collect(),
-        messages: (0..MESSAGES)
-            .map(|number| MessageFacts {
-                attempt: 1,
-                item: digest(number),
-                progress: Progress::Tried,
-            })
-            .collect(),
-    };
-    let program = client::<BatchDisposition>();
-    let started = std::time::Instant::now();
-    let plan = program.ask(&facts).await.unwrap();
-    println!("{MESSAGES} messages took {:?}", started.elapsed());
-    assert_eq!(plan.destinations, vec![Destination::Succeeded; MESSAGES]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn inbox_cleanup_agrees_with_the_stand_in_on_many_cases() {
     let answers = agrees_with_the_stand_in(UnverifiedInboxCleanup, random_inbox, 400_000).await;
     let deletions = count(&answers, |answer| *answer == InboxDecision::Delete);
     assert!((40_000..360_000).contains(&deletions), "{deletions}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn commit_planner_agrees_with_the_stand_in_on_many_cases() {
-    let answers = agrees_with_the_stand_in(UnverifiedCommitPlanner, random_versions, 400_000).await;
-    for plan in [
-        CommitPlan::Append,
-        CommitPlan::Replace,
-        CommitPlan::Skip,
-        CommitPlan::Inconsistent,
-    ] {
-        let found = count(&answers, |answer| *answer == plan);
-        assert!(found > 40_000, "{found} {plan:?}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -299,21 +233,6 @@ fn random_inbox(random: &mut fastrand::Rng) -> InboxFacts {
         keep_days,
         path: path(random),
         finished_path: path(random),
-    }
-}
-
-/// Numbers and names are often equal, or begin alike.
-fn random_versions(random: &mut fastrand::Rng) -> CommitFacts {
-    let version = |random: &mut fastrand::Rng| ParserVersion {
-        parser_id: random.choice(["", "a", "b", "ab"]).unwrap().into(),
-        promotion_seq: match random.u8(0..10) {
-            0 => random.u64(..),
-            _ => random.u64(0..=2),
-        },
-    };
-    CommitFacts {
-        active: (random.u8(0..5) > 0).then(|| version(random)),
-        incoming: version(random),
     }
 }
 
@@ -399,36 +318,6 @@ fn random_log(random: &mut fastrand::Rng) -> IngestTraceFacts {
     }
     steps.truncate(random.usize(0..=steps.len()));
     IngestTraceFacts { steps }
-}
-
-/// Items are short and similar, so that many are equal, or begin alike.
-fn random_batch(random: &mut fastrand::Rng) -> BatchFacts {
-    fn text(random: &mut fastrand::Rng) -> Vec<u8> {
-        random.choice(["", "a", "b", "ab"]).unwrap().into()
-    }
-    let max_attempts = random.u32(0..=6);
-    let saved = (0..random.usize(0..=4))
-        .map(|_| SavedItem {
-            item: text(random),
-            receipt: text(random),
-        })
-        .collect();
-    let messages = (0..random.usize(0..=8))
-        .map(|_| MessageFacts {
-            attempt: random.u32(0..=8),
-            item: text(random),
-            progress: match random.u8(0..3) {
-                0 => Progress::NotTried,
-                1 => Progress::Tried,
-                _ => Progress::Unusable,
-            },
-        })
-        .collect();
-    BatchFacts {
-        max_attempts,
-        saved,
-        messages,
-    }
 }
 
 /// Mostly close to the moment when the object expires, and mostly complete.

@@ -1,0 +1,211 @@
+-- What the rules of `outside.rt` add up to, in words that do not follow the program.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.parsing.specs.Lemmas.Accounting use IsAccounted, complete_is_accounted
+from Rattle.parsing.specs use
+    AwaitsCount, AwaitsEventNotice, AwaitsEvents, AwaitsFailureNotice, AwaitsFailures, AwaitsParser, Batch, End,
+    Failed, HandedOn, IsWhole, Output, RawFile, Receives, Unusable, after_counting, after_end, after_loading,
+    after_parsing, after_step, destination, is_complete
+from Rattle.raw_files.specs use ListFits, Record, packed
+from Rattle.raw_files.specs.Lemmas.Files use same_packed
+
+-- ---- How messages end
+
+-- Messages that have not ended count as failed.
+abbrev pub end_of : List End → (index : ℕ) → End
+end_of [] _ = Failed
+end_of (end ∷ _) zero = end
+end_of (_ ∷ rest) (suc index) = end_of rest index
+
+-- One more message has ended, so an end is that one or was there before.
+pub last_or_before : (ended : List End) (last : End) (index : ℕ) (wanted : End)
+    → end_of (ended ++ [ last ]) index ≡ wanted
+    → (end_of ended index ≡ wanted) ⊎ ((index ≡ length ended) × (last ≡ wanted))
+last_or_before [] last zero wanted is = inr (refl, is)
+last_or_before [] last (suc _) wanted is = inl is
+last_or_before (_ ∷ _) last zero wanted is = inl is
+last_or_before (_ ∷ rest) last (suc index) wanted is =
+    elim (last_or_before rest last index wanted is) [ inl before ↦ inl before | inr (here, same) ↦ inr (grind (here), same) ]
+
+-- ---- What can happen to a batch
+
+-- What the service confirmed. All but the first are about the raw file that was loaded last.
+pub data Effect : Type 0 where
+  Loaded : (index : ℕ) → RawFile → Effect
+  -- All records of the file went to the parser, and this came back.
+  Parsed : Output → Effect
+  FailuresSaved : Effect
+  FailuresAnnounced : Effect
+  EventsSaved : Effect
+  EventsAnnounced : Effect
+  Counted : Effect
+
+-- The batch after some calls, each of which met its `requires`. The newest effect is first. A call without a
+-- confirmation adds no effect.
+pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
+  nothing : Happened start [] start
+  loaded : (past : List Effect) (batch after : Batch) (file : RawFile) → Happened start past batch
+      → after ≡ after_loading file batch → Happened start (Loaded (length batch.ended) file ∷ past) after
+  ended_early : (past : List Effect) (batch after : Batch) (end : End) → Happened start past batch
+      → end ≢ HandedOn → after ≡ after_end end batch → Happened start past after
+  parsed : (past : List Effect) (batch after : Batch) (output : Output) → Happened start past batch
+      → AwaitsParser batch → after ≡ after_parsing output batch → Happened start (Parsed output ∷ past) after
+  failures_saved : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsFailures batch → after ≡ after_step true batch → Happened start (FailuresSaved ∷ past) after
+  failures_announced : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsFailureNotice batch → after ≡ after_step true batch → Happened start (FailuresAnnounced ∷ past) after
+  events_saved : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsEvents batch → after ≡ after_step true batch → Happened start (EventsSaved ∷ past) after
+  events_announced : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsEventNotice batch → after ≡ after_step true batch → Happened start (EventsAnnounced ∷ past) after
+  counted : (past : List Effect) (batch after : Batch) → Happened start past batch
+      → AwaitsCount batch → after ≡ after_counting true batch → Happened start (Counted ∷ past) after
+
+-- ---- Finished messages
+
+-- What is confirmed of a message at each step. After the seventh it is finished.
+abbrev pub progress : (step index : ℕ) → RawFile → Output → List Effect
+progress step index file output =
+    drop (7 - step)
+      [ Counted, EventsAnnounced, EventsSaved, FailuresAnnounced, FailuresSaved, Parsed output, Loaded index file ]
+
+-- The raw file of the message was loaded and is whole. A parser accounted for each of its records. Then the
+-- failures were saved and announced, after them the events, and it was counted.
+abbrev pub IsHandedOn : (index : ℕ) → List Effect → Type 0
+IsHandedOn index past =
+    (later earlier : List Effect) × (file : RawFile) × (output : Output)
+    × (past ≡ later ++ (progress 7 index file output ++ earlier))
+    × IsWhole file × IsAccounted file.record_count output
+
+-- What was checked by each step.
+abbrev pub Checked : (step : ℕ) → RawFile → Output → Type 0
+Checked step file output =
+    (2 ≤ step → IsWhole file) × (3 ≤ step → is_complete file.record_count output ≡ true)
+
+abbrev pub IsUnderWay : Batch → List Effect → Type 0
+IsUnderWay batch past =
+    (batch.step ≡ 0) ⊎ ((earlier : List Effect)
+      × (past ≡ progress batch.step (length batch.ended) batch.file batch.output ++ earlier)
+      × Checked batch.step batch.file batch.output)
+
+abbrev pub IsSound : List Effect → Batch → Type 0
+IsSound past batch =
+    IsUnderWay batch past × ((index : ℕ) → end_of batch.ended index ≡ HandedOn → IsHandedOn index past)
+
+stays_handed_on : (index : ℕ) (effect : Effect) (past : List Effect) → IsHandedOn index past
+    → IsHandedOn index (effect ∷ past)
+stays_handed_on index effect past (later, earlier, file, output, is, whole, all) =
+    (effect ∷ later, earlier, file, output, ap (λ list. effect ∷ list) is, whole, all)
+
+-- The next step of the message that is under way.
+goes_on : (batch after : Batch) (past : List Effect) (effect : Effect) (step : ℕ)
+    → ((index : ℕ) (file : RawFile) (output : Output)
+      → effect ∷ progress step index file output ≡ progress (step + 1) index file output)
+    → 0 < step → batch.step ≡ step → after ≡ after_step true batch → Checked (step + 1) batch.file batch.output
+    → IsSound past batch → IsSound (effect ∷ past) after
+goes_on batch after past effect step next is_begun is_step is_after checked (inl none, handed_on) =
+    absurd (omega (none, is_step, is_begun))
+goes_on batch after past effect step next is_begun is_step is_after checked (inr (earlier, is, _), handed_on) =
+    ( inr (earlier, grind (is, is_step, is_after, next (length batch.ended) batch.file batch.output)
+        , subst (λ now. Checked now.step now.file now.output) (sym is_after)
+            (subst (λ now. Checked (now + 1) batch.file batch.output) (sym is_step) checked))
+    , λ index has. stays_handed_on index effect past (handed_on index (grind (is_after, has))))
+
+still_checked : (batch : Batch) (past : List Effect) (step : ℕ) → 3 ≤ step → batch.step ≡ step → IsSound past batch
+    → Checked (step + 1) batch.file batch.output
+still_checked batch past step far is_step (inl none, _) = absurd (omega (none, is_step, far))
+still_checked batch past step far is_step (inr (_, _, (whole, complete)), _) =
+    (λ _. whole (omega (far, is_step)), λ _. complete (omega (far, is_step)))
+
+pub is_sound : (start : Batch) → Receives (Some start) → (past : List Effect) (batch : Batch)
+    → Happened start past batch → IsSound past batch
+is_sound start fresh _ _ nothing = (inl fresh.1, λ index has. absurd (grind (has, fresh.0)))
+is_sound start fresh _ _ (loaded past batch after file before is) =
+    let (_, handed_on) = is_sound start fresh past batch before in
+    ( inr (past, grind (is), (λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is))))
+    , λ index has. stays_handed_on index _ past (handed_on index (grind (is, has))))
+is_sound start fresh _ _ (ended_early past batch after end before other is) =
+    let (_, handed_on) = is_sound start fresh past batch before in
+    ( inl (grind (is))
+    , λ index has. elim (last_or_before batch.ended end index HandedOn (grind (is, has)))
+        [ inl was ↦ handed_on index was | inr (_, same) ↦ absurd (other same) ])
+is_sound start fresh _ _ (parsed past batch after output before (is_step, whole) is) =
+    begins (is_sound start fresh past batch before)
+  where
+    begins : IsSound past batch → IsSound (Parsed output ∷ past) after
+    begins (inl none, _) = absurd (omega (none, is_step))
+    begins (inr (earlier, is_past, _), handed_on) =
+        ( inr (earlier, grind (is, is_past, is_step)
+            , (λ _. subst IsWhole (grind (is)) whole, λ far. absurd (grind (far, is))))
+        , λ index has. stays_handed_on index _ past (handed_on index (grind (is, has))))
+is_sound start fresh _ _ (failures_saved past batch after before (is_step, complete) is) =
+    let sound = is_sound start fresh past batch before in
+    goes_on batch after past _ 2 (λ _ _ _. refl) grind is_step is (λ _. was_whole sound, λ _. complete) sound
+  where
+    was_whole : IsSound past batch → IsWhole batch.file
+    was_whole (inl none, _) = absurd (omega (none, is_step))
+    was_whole (inr (_, _, (whole, _)), _) = whole (omega is_step)
+is_sound start fresh _ _ (failures_announced past batch after before is_step is) =
+    let sound = is_sound start fresh past batch before in
+    goes_on batch after past _ 3 (λ _ _ _. refl) grind is_step is (still_checked batch past 3 grind is_step sound) sound
+is_sound start fresh _ _ (events_saved past batch after before is_step is) =
+    let sound = is_sound start fresh past batch before in
+    goes_on batch after past _ 4 (λ _ _ _. refl) grind is_step is (still_checked batch past 4 grind is_step sound) sound
+is_sound start fresh _ _ (events_announced past batch after before is_step is) =
+    let sound = is_sound start fresh past batch before in
+    goes_on batch after past _ 5 (λ _ _ _. refl) grind is_step is (still_checked batch past 5 grind is_step sound) sound
+is_sound start fresh _ _ (counted past batch after before is_step is) =
+    ends (is_sound start fresh past batch before)
+  where
+    ends : IsSound past batch → IsSound (Counted ∷ past) after
+    ends (inl none, _) = absurd (omega (none, is_step))
+    ends (inr (earlier, is_past, (whole, complete)), handed_on) =
+        ( inl (grind (is))
+        , λ index has. elim (last_or_before batch.ended HandedOn index HandedOn (grind (is, has)))
+            [ inl was ↦ stays_handed_on index _ past (handed_on index was)
+            | inr (here, _) ↦
+                ( [], earlier, batch.file, batch.output, grind (is_past, is_step, here), whole (omega is_step)
+                , complete_is_accounted batch.file.record_count batch.output (complete (omega is_step))) ])
+
+-- The queue drops a message as succeeded only if its raw file is handed on.
+pub succeeded_is_handed_on : (start batch : Batch) (past : List Effect) (index attempt : ℕ)
+    → Receives (Some start) → Happened start past batch → destination attempt (end_of batch.ended index) ≡ 0
+    → IsHandedOn index past
+succeeded_is_handed_on start batch past index attempt fresh happened succeeded =
+    (is_sound start fresh past batch happened).1 index (by_end _ refl)
+  where
+    by_end : (end : End) → end_of batch.ended index ≡ end → end_of batch.ended index ≡ HandedOn
+    by_end HandedOn is = is
+    by_end Unusable is = absurd (grind (is, succeeded))
+    by_end Failed is = absurd (grind (is, succeeded))
+
+-- ---- Between Ingest and the parser
+
+-- A whole file has only one list of records in it. `stored_file_has_the_log` of the batcher says that its files
+-- are the packed form of the logs, so these are the records that the parser gets.
+pub gives_what_was_packed : (file : RawFile) (records : List Record) → ListFits records → file.bytes ≡ packed records
+    → (whole : IsWhole file) → (whole.0 ≡ records) × (length records ≡ file.record_count)
+gives_what_was_packed file records fit are (found, found_fit, is, count, _) =
+    let same = same_packed found records found_fit fit (sym is ∙ are) in
+    (same, grind (same, count))
+
+-- ---- Messages that are given up
+
+-- A person gets a message only if nobody can read it, or after 20 attempts.
+pub given_up_is_hopeless : (attempt : ℕ) (end : End) → destination attempt end ≡ 2
+    → (end ≡ Unusable) ⊎ ((end ≡ Failed) × (20 ≤ attempt))
+given_up_is_hopeless attempt HandedOn given_up = absurd (grind (given_up))
+given_up_is_hopeless attempt Unusable _ = inl refl
+given_up_is_hopeless attempt Failed given_up = inr (refl, grind (given_up))

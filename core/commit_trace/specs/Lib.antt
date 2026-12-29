@@ -1,3 +1,5 @@
+pub mod Lemmas
+
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -11,7 +13,7 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-pub from Rattle.commit_trace.types use trace-Step as Step, trace-Trace as Trace
+pub from Rattle.commit_protocol.types use trace-Step as Step, trace-Trace as Trace
 pub from Rattle.commits.specs use Version, VersionFits, plan, version_bytes
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes, are_equal

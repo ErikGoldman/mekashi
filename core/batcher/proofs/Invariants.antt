@@ -1,9 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.batcher.crate.given use
-    contains-given, destinations-given, first_waiting-given, next_group-given, outside-receive_batch-given
-use Rattle.batcher.specs as specs
+from Rattle.batching.crate.given use
+    destinations-given, first_waiting-given, next_group-given, outside-receive_batch-given
+use Rattle.batching.specs as specs
 from Rattle.messages.specs use All
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -18,11 +18,6 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-
-abbrev pub contains {𝓁} : contains-given {𝓁, _}
-contains = record {
-  loop-one = λ now. specs.contains now.wanted now.one-iterator ≡ specs.contains now.wanted now.all.now;
-}
 
 abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
 destinations = record {

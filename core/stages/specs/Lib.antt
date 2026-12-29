@@ -11,8 +11,11 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from std.Path use ap, subst, sym, ◌∙◌
 
 abbrev pub HasFew : Option (ℕ × List ℕ) → Type 0
 HasFew None = ⊤
 HasFew (Some it) = length it.1 < 2 ^ 32
+
+abbrev pub contains : (wanted : ℕ) → List ℕ → Bool
+contains _ [] = false
+contains wanted (one ∷ rest) = eqb one wanted || contains wanted rest
