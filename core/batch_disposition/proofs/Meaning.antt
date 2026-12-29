@@ -12,22 +12,18 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.batch_disposition.crate.proofs.Bytes use after_saved, message_shows_end, same_number
+from Rattle.batch_disposition.crate.proofs.Bytes use after_saved, message_shows_end
 from Rattle.batch_disposition.specs use
-    Facts, IsRequest, IsRight, Message, MessageFits, Saved, are_equal, destination, facts_bytes, is_evidence,
-    is_saved, message_bytes, plan_reply, refusal
+    Facts, IsRequest, Message, MessageFits, Saved, destination, facts_bytes, is_evidence,
+    is_saved, message_bytes
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.messages.specs.Lemmas.Lists use same_list
+from Rattle.messages.specs.Lemmas.Texts use only_equal
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
 
 pub data IsIn {A : Type 0} (item : A) : List A → Type 0 where
   here : {rest : List A} → IsIn item (item ∷ rest)
   there : {first : A} {rest : List A} → IsIn item rest → IsIn item (first ∷ rest)
-
-only_equal : (left right : List ℕ) → are_equal left right ≡ true → left ≡ right
-only_equal [] [] _ = refl
-only_equal [] (_ ∷ _) differ = grind (differ)
-only_equal (_ ∷ _) [] differ = grind (differ)
-only_equal (a ∷ left) (b ∷ right) saved_so = grind (saved_so, only_equal left right)
 
 -- A saved item comes from a write that names it and has a receipt.
 abbrev pub HasEvidence : (item : List ℕ) → List Saved → Type 0
@@ -59,7 +55,7 @@ pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
 same_facts message first second a b (fit_a, valid_a, is_a) (fit_b, valid_b, is_b) =
     let ids : (first ≡ second) × (facts_bytes a ≡ facts_bytes b) = grind (is_a, is_b, fit_a, fit_b, append_assoc) in
     let start = after_saved a.max_attempts a.saved _ b valid_a.0 valid_a.1 valid_a.2 valid_b ids.1 in
-    let count = same_number _ _ _ _ valid_a.3 valid_b.3 start.2 in
+    let count = same_u32 _ _ _ _ valid_a.3 valid_b.3 start.2 in
     let messages = same_list message_bytes MessageFits message_shows_end a.messages b.messages [] []
       valid_a.4 valid_b.4 count.0 (grind (count.1, append-nil)) in
     (ids.0, grind (start.0, start.1, messages.0))

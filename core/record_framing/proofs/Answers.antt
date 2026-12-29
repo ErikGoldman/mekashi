@@ -1,0 +1,90 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, Splits, SplitsText, all_bytes, text_bytes
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more, same_list, same_text
+from Rattle.record_framing.crate.needs use
+    append_answer-returns-goal, append_answer-returns-in_err-object-goal,
+    append_answer-returns-then-kind-eq0-goal,
+    records-is_record_list-loop-_i-preserved-goal, records-is_record_list-returns-else-skip_record-goal,
+    records-is_record_list-returns-then-len-gt0-goal, records-skip_record-returns-goal,
+    records-skip_record-returns-in_err-_body-goal
+from Rattle.record_framing.crate.proofs.Bytes use answers_packing, no_question, record_shows_end
+from Rattle.record_framing.specs use Decode, Record, RecordFits, SkipsRecord, record_bytes
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+
+pub records-skip_record-returns-in_err-_body {𝓁} : records-skip_record-returns-in_err-_body-goal {𝓁}
+records-skip_record-returns-in_err-_body known item rest fits same =
+    let header = subst (SplitsText _) known.in_ok-_header.is known.split_text-_header.ensures.value in
+    let none = subst (SplitsText _) known.in_err-_body.is known.split_text-_body.ensures.value in
+    let first = same_text _ item.header known.in_ok-_header.field-0.1.now (text_bytes item.body ++ rest)
+      header.0 fits.0 (grind (header.1, same, append_assoc)) in
+    none item.body rest fits.1 first.1
+
+pub records-skip_record-returns {𝓁} : records-skip_record-returns-goal {𝓁}
+records-skip_record-returns known =
+    let header = subst (SplitsText _) known.in_ok-_header.is known.split_text-_header.ensures.value in
+    let body = subst (SplitsText _) known.in_ok-_body.is known.split_text-_body.ensures.value in
+    ( record { header = known.in_ok-_header.field-0.0.now; body = known.in_ok-_body.field-0.0.now; }
+    , (header.0, body.0), grind (header.1, body.1, append_assoc))
+
+pub records-is_record_list-loop-_i-preserved {𝓁} : records-is_record_list-loop-_i-preserved-goal {𝓁}
+records-is_record_list-loop-_i-preserved known =
+    let (first, count, fit, is_bytes) = known.loop-_i.invariant in
+    let (item, item_fits, is_rest) = subst (SkipsRecord _) known.in-Some-skip_record.is known.skip_record-after.ensures.value in
+    let kept = one_more record_bytes RecordFits record_shows_end first item _ _ _ fit item_fits is_bytes is_rest in
+    (first ++ [ item ], grind (count, known.loop-_i-test.is, known.ranges-count, lengths), kept.0, kept.1)
+
+pub records-is_record_list-returns-else-skip_record {𝓁} : records-is_record_list-returns-else-skip_record-goal {𝓁}
+records-is_record_list-returns-else-skip_record known records fits same =
+    let (first, count, fit, is_bytes) = known.loop-_i.invariant in
+    let none = subst (SkipsRecord _) known.in-None-skip_record.is known.skip_record-after.ensures.value in
+    let number = subst (Splits 4 _) known.in-Some.is known.split_u32-count.ensures.value in
+    let start = same_u32 _ (length records) _ _ number.1.1 fits.0 (sym number.1.0 ∙ same) in
+    none_left record_bytes RecordFits record_shows_end first _ _ _ fit (grind (count, known.loop-_i-test.is)) is_bytes none
+      records [] (sym start.0) fits.1 (grind (start.1, append-nil))
+
+pub records-is_record_list-returns-then-len-gt0 {𝓁} : records-is_record_list-returns-then-len-gt0-goal {𝓁}
+records-is_record_list-returns-then-len-gt0 known records fits same =
+    let (first, count, fit, is_bytes) = known.loop-_i.invariant in
+    let number = subst (Splits 4 _) known.in-Some.is known.split_u32-count.ensures.value in
+    let start = same_u32 _ (length records) _ _ number.1.1 fits.0 (sym number.1.0 ∙ same) in
+    let all_read : length first ≡ length records = grind (count, start.0, known.loop-_i-test.is, known.loop-_i.is-between) in
+    let list = same_list record_bytes RecordFits record_shows_end first records known.loop-_i.rest.now [] fit fits.1 all_read
+      (grind (is_bytes, start.1, append-nil)) in
+    grind (list.1, known.if-len-gt0.is, known.len.ensures.value)
+
+pub append_answer-returns-then-kind-eq0 {𝓁} : append_answer-returns-then-kind-eq0-goal {𝓁}
+append_answer-returns-then-kind-eq0 known =
+    let kind = subst (Splits 1 _) known.in_ok-kind.is known.split_u8-kind.ensures.value in
+    answers_packing _ _ _ _ (grind (kind, known.if-kind-eq0.is)) known.append_packed.ensures.value
+
+pub append_answer-returns-in_err-object {𝓁} : append_answer-returns-in_err-object-goal {𝓁}
+append_answer-returns-in_err-object known =
+    let kind = subst (Splits 1 _) known.in_ok-kind.is known.split_u8-kind.ensures.value in
+    let none = subst (SplitsText _) known.in_err-object.is known.split_text-object.ensures.value in
+    no_question known.in_ok-kind.field-0.1.now _ (grind (kind, known.if-kind-ne1.is))
+      (λ object fits same. none object [] fits (grind (same, append-nil)))
+
+pub append_answer-returns {𝓁} : append_answer-returns-goal {𝓁}
+append_answer-returns known =
+    let kind = subst (Splits 1 _) known.in_ok-kind.is known.split_u8-kind.ensures.value in
+    let text = subst (SplitsText _) known.in_ok-object.is known.split_text-object.ensures.value in
+    let nothing : known.in_ok-object.field-0.1.now ≡ [] = grind (known.if-len-gt0.is, known.len.ensures.value) in
+    ( Decode known.in_ok-object.field-0.0.now, text.0
+    , grind (kind, known.if-kind-ne1.is, text.1, nothing, append-nil), known.append_unpacked.ensures.value)

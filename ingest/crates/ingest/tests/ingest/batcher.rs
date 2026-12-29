@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
-use siem_contracts::decisions::{BatchDisposition, RecordFraming};
+use siem_contracts::decisions::{BatchDisposition, BatchSplit, RecordFraming};
 use siem_contracts::interfaces::{BlobStore, Queue};
-use siem_contracts::testing::{
-    FakeDecisionProgram, FaultTiming, UnverifiedDisposition, UnverifiedFraming,
-};
+use siem_contracts::testing::{FakeDecisionProgram, FaultTiming};
 use siem_contracts::{ErrorKind, raw_object};
 
 use crate::pipeline::Pipeline;
@@ -112,15 +110,15 @@ async fn a_source_that_fails_does_not_hold_back_another() {
 async fn a_batch_is_retried_when_a_program_of_the_core_is_down() {
     let pipeline = Pipeline::new().await;
     pipeline.send_until_accepted("syslog", "key", b"a").await;
-    let without_framing = pipeline.batcher_with(
-        Arc::new(FakeDecisionProgram::<RecordFraming>::default()),
-        Arc::new(UnverifiedDisposition),
-    );
-    let without_disposition = pipeline.batcher_with(
-        Arc::new(UnverifiedFraming),
-        Arc::new(FakeDecisionProgram::<BatchDisposition>::default()),
-    );
-    for broken in [without_framing, without_disposition] {
+    let [
+        mut without_framing,
+        mut without_split,
+        mut without_disposition,
+    ] = std::array::from_fn(|_| pipeline.new_batcher());
+    without_framing.writer.framing = Arc::new(FakeDecisionProgram::<RecordFraming>::default());
+    without_split.split = Arc::new(FakeDecisionProgram::<BatchSplit>::default());
+    without_disposition.disposition = Arc::new(FakeDecisionProgram::<BatchDisposition>::default());
+    for broken in [without_framing, without_split, without_disposition] {
         pipeline.accepted.deliver(&broken, 10).await.unwrap();
         assert_eq!(pipeline.accepted.waiting(), 1);
     }

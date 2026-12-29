@@ -1,0 +1,25 @@
+use messages::{split_text, split_u32, split_u64};
+
+/// The question. `InboxFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts<'a> {
+    pub now: u64,
+    pub written_day: u64,
+    pub keep_days: u32,
+    pub path: &'a [u8],
+    pub finished_path: &'a [u8],
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (written_day, bytes) = split_u64(bytes)?;
+    let (keep_days, bytes) = split_u32(bytes)?;
+    let (path, bytes) = split_text(bytes)?;
+    let (finished_path, bytes) = split_text(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { now, written_day, keep_days, path, finished_path })
+}

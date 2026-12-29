@@ -1,0 +1,32 @@
+-- The bytes of a question can be taken apart in only one way.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.inbox_cleanup.specs use Facts, IsValid, facts_bytes
+from Rattle.messages.specs use text_bytes
+from Rattle.messages.specs.Lemmas.Lists use same_text
+from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
+
+pub after_path : (now written_day keep_days : ℕ) (path rest : List ℕ) (facts : Facts)
+    → now < 2 ^ 64 → written_day < 2 ^ 64 → keep_days < 2 ^ 32 → length path < 2 ^ 32 → IsValid facts
+    → little_endian 8 now ++ (little_endian 8 written_day ++ (little_endian 4 keep_days ++ (text_bytes path ++ rest)))
+      ≡ facts_bytes facts
+    → (now ≡ facts.now) × (written_day ≡ facts.written_day) × (keep_days ≡ facts.keep_days)
+      × (path ≡ facts.path.now) × (rest ≡ text_bytes facts.finished_path.now)
+after_path now written_day keep_days path rest facts fit_now fit_day fit_keep fit_path valid same =
+    let first = same_u64 _ _ _ _ fit_now valid.0 same in
+    let second = same_u64 _ _ _ _ fit_day valid.1 first.1 in
+    let third = same_u32 _ _ _ _ fit_keep valid.2 second.1 in
+    let fourth = same_text path facts.path.now rest (text_bytes facts.finished_path.now) fit_path valid.3 third.1 in
+    (first.0, second.0, third.0, fourth.0, fourth.1)

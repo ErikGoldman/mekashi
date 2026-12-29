@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use parsers::install_starter_parsers;
+use siem_contracts::decisions::{Accounting, ParseAccounting, ParseOutput, ParsedRecord};
 use siem_contracts::interfaces::{Kv, Queue};
-use siem_contracts::testing::{FaultTiming, Faults};
+use siem_contracts::testing::{FakeDecisionProgram, FaultTiming, Faults};
 use siem_contracts::{ErrorKind, SourceId, SourceScope, kv_keys};
 
 use crate::stores::{Stores, record};
@@ -158,4 +161,34 @@ async fn a_failure_at_any_step_changes_nothing_in_the_output() {
             }
         }
     }
+}
+
+/// The program has no planned answer at first, as if it had crashed.
+#[tokio::test]
+async fn nothing_is_handed_on_unless_every_record_is_accounted_for() {
+    let mut stores = with_starters().await;
+    let accounting = Arc::new(FakeDecisionProgram::<ParseAccounting>::default());
+    stores.worker.accounting = accounting.clone();
+    let records = vec![record("syslog", "good", GOOD), record("syslog", "bad", BAD)];
+    stores.announce("syslog", records).await;
+
+    stores.announced.deliver(&stores.worker, 1).await.unwrap();
+    accounting.answer_next(Accounting::Incomplete);
+    stores.announced.deliver(&stores.worker, 1).await.unwrap();
+    assert_eq!(stores.announced.waiting(), 1);
+    assert_eq!(stores.parsed.waiting() + stores.staged_files.waiting(), 0);
+
+    accounting.answer_next(Accounting::Complete);
+    stores.announced.deliver(&stores.worker, 1).await.unwrap();
+    assert_eq!(stores.parsed.waiting(), 1);
+    let expected = ParseOutput {
+        record_count: 2,
+        event_count: 1,
+        parsed: vec![ParsedRecord {
+            record_index: 0,
+            events: 1,
+        }],
+        failed: vec![1],
+    };
+    assert_eq!(accounting.questions(), vec![expected; 3]);
 }

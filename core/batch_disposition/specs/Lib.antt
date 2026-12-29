@@ -13,17 +13,11 @@ use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 pub from Rattle.batch_disposition.types use facts-Facts as Facts, facts-Message as Message, facts-Saved as Saved
 from Rattle.core.specs.Numbers.Bits use little_endian
-from Rattle.messages.specs use All, all_bytes, text_bytes
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes, are_equal, text_bytes
 pub from Rattle.messages.specs use ReadsList, ReadsOne
 from RattleOwnership.References use RefValue
 
 -- ---- The rule
-
-abbrev pub are_equal : List ℕ → List ℕ → Bool
-are_equal [] [] = true
-are_equal [] (_ ∷ _) = false
-are_equal (_ ∷ _) [] = false
-are_equal (a ∷ left) (b ∷ right) = eqb a b && are_equal left right
 
 -- A write proves that an item is saved if it names that very item and has a receipt.
 abbrev pub is_evidence : (item : List ℕ) → Saved → Bool
@@ -74,25 +68,12 @@ IsValid facts =
     × (length facts.messages < 2 ^ 32) × All MessageFits facts.messages
 
 abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
-IsRequest message request_id facts =
-    (request_id < 2 ^ 64) × IsValid facts
-    × (message ≡ little_endian 2 1 ++ (little_endian 8 request_id ++ facts_bytes facts))
+IsRequest = IsRequestFor facts_bytes IsValid
 
 -- ---- What the program answers
 
-abbrev pub plan_reply : (request_id : ℕ) → List ℕ → List ℕ
-plan_reply request_id plan = little_endian 8 request_id ++ (0 ∷ text_bytes plan)
-
-abbrev pub refusal : (request_id : ℕ) → List ℕ
-refusal request_id = little_endian 8 request_id ++ [ 1 ]
-
--- It answers each valid request by the rule, and refuses only what is no valid request.
 abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
-IsRight message reply =
-    ((request_id : ℕ) × (facts : Facts) × IsRequest message request_id facts
-      × (reply ≡ plan_reply request_id (destinations facts facts.messages)))
-    ⊎ (((request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts))
-      × ((request_id : ℕ) × (reply ≡ refusal request_id)))
+IsRight = IsRightFor facts_bytes IsValid λ facts. λ answer. answer ≡ text_bytes (destinations facts facts.messages)
 
 -- ---- What the steps of reading promise
 

@@ -4,13 +4,10 @@
 #![total]
 
 mod facts;
-mod reply;
 
 use facts::{Facts, read_facts};
-use messages::{read_message, split_u16, split_u64, write_message};
-use reply::{Answer, reply_bytes};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
 
-const PROTOCOL_VERSION: u16 = 1;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[partial]
@@ -25,46 +22,23 @@ fn main() {
 
 /// The whole program between reading a message and writing its reply.
 fn respond(message: &[u8]) -> Vec<u8>
-    ensures { (answer : types.reply-Answer) × specs.IsRight message.now answer × (result ≡ specs.reply answer) }
-{
-    reply_bytes(answer(message))
-}
-
-fn answer(message: &[u8]) -> Answer
     ensures { specs.IsRight message.now result }
 {
     match read_request(message) {
         Some((request_id, facts)) => {
-            if may_delete(facts) {
-                Answer::Delete(request_id)
-            } else {
-                Answer::Keep(request_id)
-            }
+            let mut reply = begin_answer(request_id);
+            reply.push(if may_delete(facts) { 1 } else { 0 });
+            reply
         }
-        None => Answer::Refused(request_id(message)),
+        None => refuse(message),
     }
 }
 
 fn read_request(message: &[u8]) -> Option<(u64, Facts)>
     ensures { specs.ReadsRequest message.now result }
 {
-    let (version, message) = split_u16(message)?;
-    if version != PROTOCOL_VERSION {
-        return None;
-    }
-    let (request_id, question) = split_u64(message)?;
+    let (request_id, question) = split_request(message)?;
     Some((request_id, read_facts(question)?))
-}
-
-/// Tells the service which request was refused, if that much can be read.
-fn request_id(message: &[u8]) -> u64 {
-    let Some((_, message)) = split_u16(message) else {
-        return 0;
-    };
-    let Some((request_id, _)) = split_u64(message) else {
-        return 0;
-    };
-    request_id
 }
 
 fn may_delete(facts: Facts) -> bool

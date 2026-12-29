@@ -6,11 +6,7 @@ each row is: if this were true and nothing else, could we still lose data or mis
 `contracts/DECISIONS.md` lists the decisions of stages that do not exist yet. This page covers the code
 that does.
 
-| Status | Meaning |
-| --- | --- |
-| Proved | The build fails if it stops being true |
-| Stand-in | Plain Rust code decides, in `siem_contracts::testing`. It has tests and no proof |
-| Not started | The decision is plain Rust inside a stage |
+"Proved" means that the build fails if the promise stops being true.
 
 ## Deleting raw logs (V2): proved
 
@@ -32,6 +28,17 @@ A raw object may be deleted exactly if all of these are true:
 The rule in the proof language is `MayDelete` in `raw_retention/specs/Lib.antt`.
 
 An object without records may be deleted when its time is over. No stage writes such an object.
+
+## Packing raw files (V3): proved
+
+| Promise | Without it |
+| --- | --- |
+| Unpacking a packed file gives the same records in the same order | Logs are lost or mixed up |
+| Unpacking gives records only for bytes that packing could have written, and calls everything else damaged | Damage could pass as data |
+| Two different lists of records never give the same bytes | One file could stand for two histories |
+| Packing refuses only a batch whose packed form is 4 GiB or more | It could refuse everything, and the queue would fill up |
+
+Compression and the digest of the stored file are outside of this proof. A test unpacks what was stored.
 
 ## Retry or give up (V7): proved
 
@@ -59,39 +66,45 @@ The rule in the proof language is `destination` in `batch_disposition/specs/Lib.
 the program.
 
 The proof trusts the stage on one point: an item is reported as saved only after the store confirmed the
-write. For Ingest, the digests are taken before packing, so V3 has to promise that packing keeps every
-record.
+write. For Ingest, the digests are taken before packing, and V3 promises that packing keeps every record.
 
-## Packing raw files (V3): stand-in
+## Deleting temporary copies of large requests (V17): proved
 
-| Promise | Without it |
-| --- | --- |
-| Unpacking a packed file gives the same records in the same order | Logs are lost or mixed up |
-| Unpacking gives records only for bytes that packing could have written | Damage could pass as data |
-| Packing refuses only a batch that is too large | It could refuse everything, and the queue would fill up |
+A copy may be deleted exactly if both are true:
 
-## Deleting temporary copies of large requests (V17): not started
-
-A copy may be deleted exactly if it is marked as saved in a raw object and is at least 35 days old.
+- The mark that Ingest wrote after saving the record in a raw file names this very copy.
+- At least 35 whole days have passed since the end of the day on which the copy was written.
 
 | Promise | Without it |
 | --- | --- |
-| It deletes only what the rule allows | A large log is lost if its message is delivered again |
-| It deletes whatever the rule allows | Copies pile up |
+| It says "delete" only if the rule allows it | A large log is lost if its message is delivered again |
+| It says "delete" whenever the rule allows it | Copies pile up |
 
-## Splitting a batch (V18): not started
+35 is longer than any supported queue keeps a message. The number comes from `KEEP_INBOX_DAYS` in Ingest,
+and the proof holds for any number.
+
+## Splitting a batch (V18): proved
 
 | Promise | Without it |
 | --- | --- |
-| Every record is in exactly one group, in order | A record is retried forever or stored twice |
+| The groups, one after the other, are exactly the records | A record is retried forever or stored twice |
+| No group is empty | Ingest would write a file without records |
 | A group is within the size limit, unless it is one record that is too large by itself | Its raw file cannot be written |
+| A group ends only if the next record would not fit | One tiny file per record would pass, and storage gets slow and expensive |
 
-## Accounting of parsed records (V19): not started
+## Accounting of parsed records (V19): proved
+
+The parser worker hands on its output only if the program says "complete".
 
 | Promise | Without it |
 | --- | --- |
-| Every record has events or one failure, never both and never neither | A log disappears without a trace |
-| The counts match the lists | Trends and alarms show something that did not happen |
+| "Complete" means that every record has events or one failure, never both and never neither | A log disappears without a trace |
+| "Complete" means that no event or failure belongs to a record that does not exist | Events could point to nothing |
+| "Complete" means that the number of events is the sum over the records | Trends and alarms show something that did not happen |
+| It says "incomplete" only if one of these is false, or a list is out of order | Nothing would ever be handed on |
+
+The worker says which records gave how many events. The number of events is counted from the list that is
+handed on, so an event that gets lost in between is noticed. An event that is replaced by another is not.
 
 ## What no proof here covers
 

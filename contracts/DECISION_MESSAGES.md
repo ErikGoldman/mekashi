@@ -53,8 +53,11 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V5 | `parser_promotion` | Does not promote |
 | V6 | `escalation` | Leaves the group unreviewed, and retries |
 | V7 | `batch_disposition` | Retries every message |
+| V17 | `inbox_cleanup` | Keeps the copy |
+| V18 | `batch_split` | Stores nothing, and retries the messages |
+| V19 | `parse_accounting` | Hands on nothing, and retries the raw object |
 
-V8, V10 to V14 and V16 to V19 have no messages yet. There is no V9 or V15. Their workstream proposes them with Workstream D.
+V8, V10 to V14 and V16 have no messages yet. There is no V9 or V15. Their workstream proposes them with Workstream D.
 
 ## Known answers
 

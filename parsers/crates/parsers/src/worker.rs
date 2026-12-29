@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use siem_contracts::batch::BatchLog;
 use siem_contracts::decisions::{
-    BatchDisposition, DecisionProgram, FramingAnswer, FramingQuestion, ProgramFailure,
-    RecordFraming, SavedItem,
+    Accounting, BatchDisposition, DecisionProgram, FramingAnswer, FramingQuestion, ParseAccounting,
+    ParseOutput, ParsedRecord, ProgramFailure, RecordFraming, SavedItem,
 };
 use siem_contracts::identity::{event_id, sha256};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
@@ -40,6 +40,7 @@ pub struct ParseWorker {
     /// Receives a [`StageStat`] for every raw object. Read by Storage.
     pub stats: Arc<dyn Queue>,
     pub framing: Arc<dyn DecisionProgram<RecordFraming>>,
+    pub accounting: Arc<dyn DecisionProgram<ParseAccounting>>,
     pub disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
     pub compiled: CompiledParsers,
 }
@@ -63,6 +64,8 @@ struct LoadedObject {
 struct ParsedObject {
     reference: RawObjectRef,
     events: Vec<Event>,
+    /// Which records gave how many of the events.
+    parsed: Vec<ParsedRecord>,
     failures: Vec<ParseFailure>,
     window: TimeWindow,
     bytes: u64,
@@ -74,10 +77,12 @@ enum WorkerError {
     Interface(#[from] InterfaceError),
     #[error(transparent)]
     RawObject(#[from] RawObjectError),
-    #[error("record framing failed: {0}")]
-    Framing(#[from] ProgramFailure),
+    #[error("a decision program failed: {0}")]
+    Program(#[from] ProgramFailure),
     #[error("the raw object does not have the announced records")]
     WrongRecords,
+    #[error("the parser's output does not account for every record")]
+    Unaccounted,
     #[error(transparent)]
     StagedFile(#[from] StagedFileError),
     #[error("parsing stopped: {0}")]
@@ -122,7 +127,26 @@ impl ParseWorker {
         let parsed =
             tokio::task::spawn_blocking(move || parse_object(object, &used_version, &group_fields))
                 .await?;
+        self.check_accounting(&parsed).await?;
         self.hand_off(parsed, &version).await
+    }
+
+    /// V19. No record may disappear between the raw object and its events and failures.
+    async fn check_accounting(&self, parsed: &ParsedObject) -> Result<(), WorkerError> {
+        let output = ParseOutput {
+            record_count: parsed.reference.record_count,
+            event_count: parsed.events.len() as u64,
+            parsed: parsed.parsed.clone(),
+            failed: parsed
+                .failures
+                .iter()
+                .map(|failure| failure.record_index)
+                .collect(),
+        };
+        match self.accounting.ask(&output).await? {
+            Accounting::Complete => Ok(()),
+            Accounting::Incomplete => Err(WorkerError::Unaccounted),
+        }
     }
 
     async fn active_version(
@@ -280,6 +304,7 @@ fn parse_object(
             .sum(),
         reference: object.reference,
         events: Vec::new(),
+        parsed: Vec::new(),
         failures: Vec::new(),
     };
     for (record_index, (header, record)) in (0..).zip(object.records) {
@@ -288,18 +313,24 @@ fn parse_object(
             Err(reason) => Err(reason.clone()),
         };
         match result {
-            Ok(events) => parsed
-                .events
-                .extend((0..).zip(events).map(|(position, event)| {
-                    to_event(
-                        position,
-                        event,
-                        &header,
-                        &parsed.reference,
-                        version,
-                        group_fields,
-                    )
-                })),
+            Ok(events) => {
+                parsed.parsed.push(ParsedRecord {
+                    record_index,
+                    events: u32::try_from(events.len()).expect("a record gives few events"),
+                });
+                parsed
+                    .events
+                    .extend((0..).zip(events).map(|(position, event)| {
+                        to_event(
+                            position,
+                            event,
+                            &header,
+                            &parsed.reference,
+                            version,
+                            group_fields,
+                        )
+                    }));
+            }
             Err(error) => {
                 let failure = to_failure(record_index, &error, header, &parsed.reference, version);
                 parsed.failures.push(failure);

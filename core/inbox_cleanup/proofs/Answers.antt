@@ -1,0 +1,62 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.inbox_cleanup.crate.needs use
+    facts-read_facts-returns-in_err-finished_path-goal, facts-read_facts-returns-then-len-gt0-goal,
+    may_delete-returns-goal
+from Rattle.inbox_cleanup.crate.proofs.Bytes use after_path
+from Rattle.inbox_cleanup.specs use day_ms
+from Rattle.messages.specs use Splits, SplitsText, text_bytes
+from Rattle.messages.specs.Lemmas.Lists use same_text
+from Rattle.messages.specs.Lemmas.Texts use equal_to_itself, only_equal
+
+-- The program counts whole days, and the rule counts milliseconds.
+in_whole_days : (now written_day keep_days : ℕ)
+    → ((written_day < now / day_ms) × (keep_days < now / day_ms - written_day))
+      ↔ ((written_day + 1 + keep_days) * day_ms ≤ now)
+in_whole_days now written_day keep_days = ((λ old. omega old), λ late. (omega late, omega late))
+
+pub may_delete-returns {𝓁} : may_delete-returns-goal {𝓁}
+may_delete-returns known =
+    let facts = known.args.facts in
+    let days = in_whole_days facts.now facts.written_day facts.keep_days in
+    grind (known, days, only_equal facts.path.now facts.finished_path.now, equal_to_itself facts.path.now)
+
+pub facts-read_facts-returns-in_err-finished_path {𝓁} : facts-read_facts-returns-in_err-finished_path-goal {𝓁}
+facts-read_facts-returns-in_err-finished_path known facts valid same =
+    let now = subst (Splits 8 _) known.in_ok-now.is known.split_u64-now.ensures.value in
+    let day = subst (Splits 8 _) known.in_ok-written_day.is known.split_u64-written_day.ensures.value in
+    let keep = subst (Splits 4 _) known.in_ok-keep_days.is known.split_u32-keep_days.ensures.value in
+    let path = subst (SplitsText _) known.in_ok-path.is known.split_text-path.ensures.value in
+    let none = subst (SplitsText _) known.in_err-finished_path.is known.split_text-finished_path.ensures.value in
+    let after = after_path _ _ _ _ known.in_ok-path.field-0.1.now facts now.1.1 day.1.1 keep.1.1 path.0 valid
+      (grind (now.1.0, day.1.0, keep.1.0, path.1, same)) in
+    none facts.finished_path.now [] valid.4 (grind (after.4, append-nil))
+
+pub facts-read_facts-returns-then-len-gt0 {𝓁} : facts-read_facts-returns-then-len-gt0-goal {𝓁}
+facts-read_facts-returns-then-len-gt0 known facts valid same =
+    let now = subst (Splits 8 _) known.in_ok-now.is known.split_u64-now.ensures.value in
+    let day = subst (Splits 8 _) known.in_ok-written_day.is known.split_u64-written_day.ensures.value in
+    let keep = subst (Splits 4 _) known.in_ok-keep_days.is known.split_u32-keep_days.ensures.value in
+    let path = subst (SplitsText _) known.in_ok-path.is known.split_text-path.ensures.value in
+    let finished = subst (SplitsText _) known.in_ok-finished_path.is known.split_text-finished_path.ensures.value in
+    let after = after_path _ _ _ _ known.in_ok-path.field-0.1.now facts now.1.1 day.1.1 keep.1.1 path.0 valid
+      (grind (now.1.0, day.1.0, keep.1.0, path.1, same)) in
+    let left = same_text _ facts.finished_path.now known.in_ok-finished_path.field-0.1.now [] finished.0 valid.4
+      (grind (finished.1, after.4, append-nil)) in
+    grind (left.1, known.if-len-gt0.is, known.len.ensures.value)

@@ -1,6 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+pub mod Answers
+
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use take-append-drop
 from Rattle.messages.specs.Lemmas.Lists use split_same

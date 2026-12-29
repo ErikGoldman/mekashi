@@ -5,9 +5,10 @@ use async_trait::async_trait;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
-    BatchDisposition, BatchFacts, BatchPlan, Decision, DecisionProgram, Destination, FramingAnswer,
-    FramingQuestion, ProgramFailure, Progress, RawRetention, RecordFraming, RecordState,
-    RetentionDecision, RetentionFacts,
+    Accounting, BatchDisposition, BatchFacts, BatchPlan, BatchSplit, Decision, DecisionProgram,
+    Destination, FramingAnswer, FramingQuestion, InboxCleanup, InboxDecision, InboxFacts,
+    ParseAccounting, ParseOutput, ProgramFailure, Progress, RawRetention, RecordFraming,
+    RecordState, RetentionDecision, RetentionFacts, SplitFacts, SplitPlan,
 };
 use crate::raw_object::{MAGIC, RawRecord};
 
@@ -46,7 +47,8 @@ impl<D: Decision> DecisionProgram<D> for FakeDecisionProgram<D> {
     }
 }
 
-/// Really frames records, so Ingest and Parsers can exchange raw objects before V3 exists.
+/// Really frames records, so Ingest and Parsers can exchange raw objects without V3.
+#[derive(Clone, Copy)]
 pub struct UnverifiedFraming;
 
 #[derive(BorshSerialize, BorshDeserialize)]
@@ -76,7 +78,7 @@ impl DecisionProgram<RecordFraming> for UnverifiedFraming {
     }
 }
 
-/// Really disposes of batches, so queue handlers can be tested before V7 exists.
+/// Really disposes of batches, so queue handlers can be tested without V7.
 #[derive(Clone, Copy)]
 pub struct UnverifiedDisposition;
 
@@ -104,7 +106,7 @@ impl DecisionProgram<BatchDisposition> for UnverifiedDisposition {
     }
 }
 
-/// Really decides what to delete, so the retention sweeper can be tested before V2 exists.
+/// Really decides what to delete, so the retention sweeper can be tested without V2.
 #[derive(Clone, Copy)]
 pub struct UnverifiedRetention;
 
@@ -123,6 +125,82 @@ impl DecisionProgram<RawRetention> for UnverifiedRetention {
             RetentionDecision::Delete
         } else {
             RetentionDecision::Keep
+        })
+    }
+}
+
+/// Really decides about waiting copies, so the inbox sweeper can be tested without V17.
+#[derive(Clone, Copy)]
+pub struct UnverifiedInboxCleanup;
+
+#[async_trait]
+impl DecisionProgram<InboxCleanup> for UnverifiedInboxCleanup {
+    async fn ask(&self, facts: &InboxFacts) -> Result<InboxDecision, ProgramFailure> {
+        const DAY_MS: u128 = 24 * 60 * 60 * 1000;
+        let first_day_to_delete = u128::from(facts.written_day) + 1 + u128::from(facts.keep_days);
+        let is_old = u128::from(facts.now) >= first_day_to_delete * DAY_MS;
+        Ok(if is_old && facts.path == facts.finished_path {
+            InboxDecision::Delete
+        } else {
+            InboxDecision::Keep
+        })
+    }
+}
+
+/// Really splits batches, so the batcher can be tested without V18.
+#[derive(Clone, Copy)]
+pub struct UnverifiedSplit;
+
+#[async_trait]
+impl DecisionProgram<BatchSplit> for UnverifiedSplit {
+    async fn ask(&self, facts: &SplitFacts) -> Result<SplitPlan, ProgramFailure> {
+        let mut group_lengths = Vec::new();
+        let mut group_bytes = 0;
+        for &record_bytes in &facts.record_bytes {
+            let record_bytes = u128::from(record_bytes);
+            match group_lengths.last_mut() {
+                Some(length) if group_bytes + record_bytes <= u128::from(facts.max_bytes) => {
+                    *length += 1;
+                    group_bytes += record_bytes;
+                }
+                _ => {
+                    group_lengths.push(1);
+                    group_bytes = u128::from(facts.group_overhead) + record_bytes;
+                }
+            }
+        }
+        Ok(SplitPlan { group_lengths })
+    }
+}
+
+/// Really checks a parser's output, so the parse worker can be tested without V19.
+#[derive(Clone, Copy)]
+pub struct UnverifiedAccounting;
+
+#[async_trait]
+impl DecisionProgram<ParseAccounting> for UnverifiedAccounting {
+    async fn ask(&self, output: &ParseOutput) -> Result<Accounting, ProgramFailure> {
+        let is_ascending = output.parsed.is_sorted_by_key(|parsed| parsed.record_index)
+            && output.failed.is_sorted();
+        let parsed = output.parsed.iter().map(|parsed| parsed.record_index);
+        let mut accounted: Vec<u64> = parsed.chain(output.failed.iter().copied()).collect();
+        accounted.sort_unstable();
+        let has_each_record_once = accounted.len() as u64 == output.record_count
+            && (0..).zip(&accounted).all(|(index, found)| index == *found);
+        let gave_events = output.parsed.iter().all(|parsed| parsed.events > 0);
+        let events: u128 = output
+            .parsed
+            .iter()
+            .map(|parsed| u128::from(parsed.events))
+            .sum();
+        let is_complete = is_ascending
+            && has_each_record_once
+            && gave_events
+            && events == u128::from(output.event_count);
+        Ok(if is_complete {
+            Accounting::Complete
+        } else {
+            Accounting::Incomplete
         })
     }
 }

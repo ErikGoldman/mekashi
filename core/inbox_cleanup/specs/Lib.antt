@@ -1,0 +1,60 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor, text_bytes
+pub from Rattle.inbox_cleanup.types use facts-Facts as Facts
+
+abbrev pub day_ms : ℕ
+day_ms = 24 * 60 * 60 * 1000
+
+-- The rule. A copy may be deleted exactly if the mark names this very copy, and at least `keep_days` whole
+-- days have passed since the end of the day on which it was written.
+abbrev pub MayDelete : Facts → Type 0
+MayDelete facts =
+    ((facts.written_day + 1 + facts.keep_days) * day_ms ≤ facts.now) × (facts.path.now ≡ facts.finished_path.now)
+
+-- ---- The bytes of a request
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    little_endian 8 facts.now ++ (little_endian 8 facts.written_day ++ (little_endian 4 facts.keep_days
+    ++ (text_bytes facts.path.now ++ text_bytes facts.finished_path.now)))
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    (facts.now < 2 ^ 64) × (facts.written_day < 2 ^ 64) × (facts.keep_days < 2 ^ 32)
+    × (length facts.path.now < 2 ^ 32) × (length facts.finished_path.now < 2 ^ 32)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- What the program answers
+
+-- 0 is keep and 1 is delete.
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = ((answer ≡ [ 1 ]) × MayDelete facts) ⊎ ((answer ≡ [ 0 ]) × ¬ (MayDelete facts))
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

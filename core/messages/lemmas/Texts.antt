@@ -1,0 +1,33 @@
+-- What `are_equal` means.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use are_equal
+
+pub only_equal : (left right : List ℕ) → are_equal left right ≡ true → left ≡ right
+only_equal [] [] _ = refl
+only_equal [] (_ ∷ _) differ = grind (differ)
+only_equal (_ ∷ _) [] differ = grind (differ)
+only_equal (a ∷ left) (b ∷ right) saved_so = grind (saved_so, only_equal left right)
+
+pub different_lengths : (left right : List ℕ) → length left ≢ length right → are_equal left right ≡ false
+different_lengths [] [] differ = absurd (differ refl)
+different_lengths [] (_ ∷ _) _ = refl
+different_lengths (_ ∷ _) [] _ = refl
+different_lengths (_ ∷ left) (_ ∷ right) differ =
+    grind (different_lengths left right (λ same. differ (ap suc same)))
+
+pub equal_to_itself : (text : List ℕ) → are_equal text text ≡ true
+equal_to_itself [] = refl
+equal_to_itself (_ ∷ text) = grind (equal_to_itself text)

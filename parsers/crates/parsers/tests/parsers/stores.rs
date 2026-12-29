@@ -11,7 +11,8 @@ use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
 use siem_contracts::raw_object::{RawRecord, compress};
 use siem_contracts::testing::{
-    ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedDisposition, UnverifiedFraming,
+    ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedAccounting,
+    UnverifiedDisposition, UnverifiedFraming,
 };
 use siem_contracts::{
     ActiveParser, EnvelopeHeader, Event, ParseFailure, ParsedBatch, RawObjectRef, StageStat,
@@ -83,6 +84,7 @@ impl Stores {
                 staged_files: staged_files.clone(),
                 stats: stats.clone(),
                 framing: Arc::new(UnverifiedFraming),
+                accounting: Arc::new(UnverifiedAccounting),
                 disposition: Arc::new(UnverifiedDisposition),
                 compiled: CompiledParsers::default(),
             },

@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use ingest::{Batcher, Endpoint, RawWriter, Submission};
 use serde::de::DeserializeOwned;
-use siem_contracts::decisions::{
-    BatchDisposition, DecisionProgram, FramingAnswer, FramingQuestion, RecordFraming, RecordState,
-};
+use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion, RecordState};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message};
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{
     ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedDisposition, UnverifiedFraming,
+    UnverifiedSplit,
 };
 use siem_contracts::{
     BlobPath, ErrorKind, NonEmptyText, RawObjectRef, RawObjectStatus, SchemaVersion, Source,
@@ -70,14 +69,7 @@ impl Pipeline {
                 queue: accepted.clone(),
                 clock: clock.clone(),
             }),
-            batcher: batcher(
-                &kv,
-                &blobs,
-                &announced,
-                &counted,
-                Arc::new(UnverifiedFraming),
-                Arc::new(UnverifiedDisposition),
-            ),
+            batcher: batcher(&kv, &blobs, &announced, &counted),
             clock,
             kv,
             blobs,
@@ -167,20 +159,9 @@ impl Pipeline {
         record.map(|record| serde_json::from_str(&record.value).unwrap())
     }
 
-    /// The same pipeline with other programs of the core.
-    pub fn batcher_with(
-        &self,
-        framing: Arc<dyn DecisionProgram<RecordFraming>>,
-        disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
-    ) -> Batcher {
-        batcher(
-            &self.kv,
-            &self.blobs,
-            &self.announced,
-            &self.counted,
-            framing,
-            disposition,
-        )
+    /// The same batcher as in `batcher`. A test can replace its programs of the core.
+    pub fn new_batcher(&self) -> Batcher {
+        batcher(&self.kv, &self.blobs, &self.announced, &self.counted)
     }
 }
 
@@ -189,8 +170,6 @@ fn batcher(
     blobs: &Arc<MemoryBlobStore>,
     announced: &Arc<MemoryQueue>,
     counted: &Arc<MemoryQueue>,
-    framing: Arc<dyn DecisionProgram<RecordFraming>>,
-    disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
 ) -> Batcher {
     Batcher {
         writer: RawWriter {
@@ -198,9 +177,10 @@ fn batcher(
             blobs: blobs.clone(),
             announcements: announced.clone(),
             stats: counted.clone(),
-            framing,
+            framing: Arc::new(UnverifiedFraming),
         },
-        disposition,
+        split: Arc::new(UnverifiedSplit),
+        disposition: Arc::new(UnverifiedDisposition),
     }
 }
 

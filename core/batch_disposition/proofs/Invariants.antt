@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.batch_disposition.crate.given use
-    are_equal-given, destinations-given, facts-read_all_saved-given, facts-read_messages-given, is_saved-given
+    destinations-given, facts-read_all_saved-given, facts-read_messages-given, is_saved-given
 use Rattle.batch_disposition.specs as specs
 from Rattle.messages.specs use All, all_bytes
 from Prim.Native.Nat use suc, zero
@@ -18,12 +18,6 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-
-abbrev pub are_equal {𝓁} : are_equal-given {𝓁, _}
-are_equal = record {
-  loop-byte = λ now. (length now.byte-iterator ≡ length now.rest.now)
-    × (specs.are_equal now.byte-iterator now.rest.now ≡ specs.are_equal now.left.now now.right.now);
-}
 
 abbrev pub is_saved {𝓁} : is_saved-given {𝓁, _}
 is_saved = record {

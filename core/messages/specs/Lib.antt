@@ -51,3 +51,43 @@ ReadsList item_bytes Fits count bytes (Some it) =
     (length it.0 ≡ count) × All Fits it.0 × (bytes ≡ all_bytes item_bytes it.0 ++ it.1.now)
 ReadsList {A = A} item_bytes Fits count bytes None =
     (items : List A) (rest : List ℕ) → length items ≡ count → All Fits items → bytes ≢ all_bytes item_bytes items ++ rest
+
+abbrev pub are_equal : List ℕ → List ℕ → Bool
+are_equal [] [] = true
+are_equal [] (_ ∷ _) = false
+are_equal (_ ∷ _) [] = false
+are_equal (a ∷ left) (b ∷ right) = eqb a b && are_equal left right
+
+-- ---- Requests and replies
+
+abbrev pub request_bytes : (request_id : ℕ) → (question : List ℕ) → List ℕ
+request_bytes request_id question = little_endian 2 1 ++ (little_endian 8 request_id ++ question)
+
+abbrev pub answer_bytes : (request_id : ℕ) → (answer : List ℕ) → List ℕ
+answer_bytes request_id answer = little_endian 8 request_id ++ (0 ∷ answer)
+
+abbrev pub IsRefusal : (reply : List ℕ) → Type 0
+IsRefusal reply = (request_id : ℕ) × (reply ≡ little_endian 8 request_id ++ [ 1 ])
+
+abbrev pub SplitsRequest : List ℕ → Option (ℕ × RefValue (List ℕ)) → Type 0
+SplitsRequest message (Some it) = (it.0 < 2 ^ 64) × (message ≡ request_bytes it.0 it.1.now)
+SplitsRequest message None =
+    (request_id : ℕ) (question : List ℕ) → request_id < 2 ^ 64 → message ≢ request_bytes request_id question
+
+-- The message asks this question. `IsValid` says that the numbers of the question fit their fields.
+abbrev pub IsRequestFor :
+    {Question : Type 0} → (Question → List ℕ) → (IsValid : Question → Type 0)
+    → List ℕ → (request_id : ℕ) → Question → Type 0
+IsRequestFor question_bytes IsValid message request_id question =
+    (request_id < 2 ^ 64) × IsValid question × (message ≡ request_bytes request_id (question_bytes question))
+
+-- What every program promises. It gives each valid request a right answer, and refuses only what is no
+-- valid request.
+abbrev pub IsRightFor :
+    {Question : Type 0} → (Question → List ℕ) → (IsValid : Question → Type 0)
+    → (IsAnswer : Question → List ℕ → Type 0) → (message reply : List ℕ) → Type 0
+IsRightFor {Question = Question} question_bytes IsValid IsAnswer message reply =
+    ((request_id : ℕ) × (question : Question) × IsRequestFor question_bytes IsValid message request_id question
+      × ((answer : List ℕ) × IsAnswer question answer × (reply ≡ answer_bytes request_id answer)))
+    ⊎ (((request_id : ℕ) (question : Question) → ¬ (IsRequestFor question_bytes IsValid message request_id question))
+      × IsRefusal reply)

@@ -1,0 +1,34 @@
+-- What the rule means.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.inbox_cleanup.crate.proofs.Bytes use after_path
+from Rattle.inbox_cleanup.specs use Facts, IsRequest, MayDelete, day_ms, facts_bytes
+from Rattle.messages.specs use text_bytes
+from Rattle.messages.specs.Lemmas.Lists use same_text
+
+-- Whenever the copy was written on its day, it is at least `keep_days` days old.
+pub is_old_enough : (facts : Facts) (written_at : ℕ) → MayDelete facts
+    → written_at < (facts.written_day + 1) * day_ms → written_at + facts.keep_days * day_ms ≤ facts.now
+is_old_enough facts written_at may on_its_day = omega (may.0, on_its_day)
+
+-- A message has one meaning, so `IsRight` cannot allow both answers.
+pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
+    → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)
+same_facts message first second a b (fit_a, valid_a, is_a) (fit_b, valid_b, is_b) =
+    let ids : (first ≡ second) × (facts_bytes a ≡ facts_bytes b) = grind (is_a, is_b, fit_a, fit_b, append_assoc) in
+    let start = after_path _ _ _ a.path.now (text_bytes a.finished_path.now) b
+      valid_a.0 valid_a.1 valid_a.2 valid_a.3 valid_b ids.1 in
+    let finished = same_text a.finished_path.now b.finished_path.now [] [] valid_a.4 valid_b.4
+      (grind (start.4, append-nil)) in
+    (ids.0, grind (start, finished.0))

@@ -7,13 +7,16 @@
 
 use std::sync::Arc;
 
+use siem_contracts::decisions::{
+    DecisionProgram, InboxCleanup, InboxDecision, InboxFacts, ProgramFailure,
+};
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, KvKey, KvRecord};
 use siem_contracts::{BlobPath, ErrorKind, Id, InterfaceError, Timestamp};
 
 use crate::{DAY_MS, SweepReport};
 
 /// Longer than any supported queue keeps a message. The longest is Pub/Sub, with 31 days.
-pub const KEEP_INBOX_DAYS: i64 = 35;
+pub const KEEP_INBOX_DAYS: u32 = 35;
 
 const FINISHED: &str = "ingest_inbox_finished";
 const PAGE_SIZE: usize = 500;
@@ -60,16 +63,32 @@ pub(crate) async fn mark_finished(kv: &dyn Kv, path: &BlobPath) -> Result<(), In
     }
 }
 
+/// Deletes bodies that waited long enough, if V17 allows it. A program that fails keeps the body.
 pub struct InboxSweeper {
     pub kv: Arc<dyn Kv>,
     pub blobs: Arc<dyn BlobStore>,
     pub clock: Arc<dyn Clock>,
+    pub cleanup: Arc<dyn DecisionProgram<InboxCleanup>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum SweepError {
+    #[error(transparent)]
+    Interface(#[from] InterfaceError),
+    #[error("the path has no date")]
+    NoDate,
+    #[error("the path is not allowed: {0}")]
+    InvalidPath(String),
+    #[error("inbox cleanup failed: {0}")]
+    Cleanup(#[from] ProgramFailure),
+    #[error("it is old, but inbox cleanup keeps it, so its mark is probably damaged")]
+    Kept,
 }
 
 impl InboxSweeper {
     pub async fn sweep(&self) -> Result<SweepReport, InterfaceError> {
         let now = self.clock.now();
-        let oldest_kept = first_path_to_keep(&now);
+        let first_recent = first_recent_path(&now);
         let mut report = SweepReport::default();
         let mut page = None;
         loop {
@@ -78,10 +97,10 @@ impl InboxSweeper {
                 .query(FINISHED, "", page.as_deref(), PAGE_SIZE)
                 .await?;
             for mark in found.records {
-                if mark.key.sort >= oldest_kept {
+                if mark.key.sort >= first_recent {
                     return Ok(report);
                 }
-                match self.delete(&mark, &now).await {
+                match self.sweep_body(&mark, &now).await {
                     Ok(()) => report.deleted += 1,
                     Err(error) => {
                         tracing::warn!(%error, path = mark.key.sort, "an inbox body was not deleted");
@@ -96,10 +115,24 @@ impl InboxSweeper {
         }
     }
 
+    async fn sweep_body(&self, mark: &KvRecord, now: &Timestamp) -> Result<(), SweepError> {
+        let facts = InboxFacts {
+            now: u64::try_from(unix_ms(now)).expect("after 1970"),
+            written_day: written_day(&mark.key.sort).ok_or(SweepError::NoDate)?,
+            keep_days: KEEP_INBOX_DAYS,
+            path: mark.key.sort.as_bytes().to_vec(),
+            finished_path: mark.value.as_bytes().to_vec(),
+        };
+        match self.cleanup.ask(&facts).await? {
+            InboxDecision::Delete => self.delete(mark, now).await,
+            InboxDecision::Keep => Err(SweepError::Kept),
+        }
+    }
+
     /// Removes the mark last, so that a failure in between is tried again.
-    async fn delete(&self, mark: &KvRecord, now: &Timestamp) -> Result<(), InterfaceError> {
+    async fn delete(&self, mark: &KvRecord, now: &Timestamp) -> Result<(), SweepError> {
         let path = BlobPath::try_from(mark.key.sort.as_str())
-            .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))?;
+            .map_err(|error| SweepError::InvalidPath(error.to_string()))?;
         self.blobs.delete(&path).await?;
         self.kv
             .compare_and_set(&mark.key, &mark.version, &mark.value, Some(now))
@@ -108,9 +141,20 @@ impl InboxSweeper {
     }
 }
 
-/// Paths start with their date, so everything before this one is old enough to delete.
-fn first_path_to_keep(now: &Timestamp) -> String {
-    let now = now.unix_ms().expect("the clock gives real days");
-    let cutoff = Timestamp::from_unix_ms(now - KEEP_INBOX_DAYS * DAY_MS).expect("a recent year");
+/// Days from 1970-01-01 to the date in the path of a body.
+fn written_day(path: &str) -> Option<u64> {
+    let date = path.strip_prefix("inbox/")?.get(..10)?;
+    let start = Timestamp::try_from(format!("{date}T00:00:00.000Z")).ok()?;
+    u64::try_from(start.unix_ms().ok()? / DAY_MS).ok()
+}
+
+/// Paths start with their date, so this saves asking V17 about every body that is too recent.
+fn first_recent_path(now: &Timestamp) -> String {
+    let cutoff = unix_ms(now) - i64::from(KEEP_INBOX_DAYS) * DAY_MS;
+    let cutoff = Timestamp::from_unix_ms(cutoff).expect("a recent year");
     format!("inbox/{}", &cutoff[..10])
+}
+
+fn unix_ms(now: &Timestamp) -> i64 {
+    now.unix_ms().expect("the clock gives real days")
 }

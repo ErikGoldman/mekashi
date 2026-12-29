@@ -1,0 +1,87 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.parse_accounting.types use output-Output as Output, output-ParsedRecord as ParsedRecord
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+from RattleOwnership.References use RefValue
+
+-- ---- The rule
+
+-- The lists have exactly the next `records` records, from `index` on, and their events add up to `events`.
+-- Each record is at the front of one list when its turn comes. `proofs/Meaning.antt` says it without turns.
+abbrev pub accounts : (records index : ℕ) → List ParsedRecord → (failed : List ℕ) → (events : ℕ) → Bool
+accounts zero _ [] [] events = eqb events 0
+accounts zero _ [] (_ ∷ _) _ = false
+accounts zero _ (_ ∷ _) _ _ = false
+accounts (suc _) _ [] [] _ = false
+accounts (suc records) index [] (first ∷ failed) events =
+    eqb first index && accounts records (suc index) [] failed events
+accounts (suc records) index (first ∷ parsed) [] events =
+    eqb first.record_index index && ((ltb 0 first.events && leb first.events events)
+      && accounts records (suc index) parsed [] (events - first.events))
+accounts (suc records) index (first ∷ parsed) (first_failed ∷ failed) events =
+    cond (eqb first.record_index index)
+      ((ltb 0 first.events && leb first.events events)
+        && accounts records (suc index) parsed (first_failed ∷ failed) (events - first.events))
+      (eqb first_failed index && accounts records (suc index) (first ∷ parsed) failed events)
+
+abbrev pub is_complete : Output → Bool
+is_complete output = accounts output.record_count 0 output.parsed output.failed output.event_count
+
+-- ---- The bytes of a request
+
+abbrev pub parsed_bytes : ParsedRecord → List ℕ
+parsed_bytes entry = little_endian 8 entry.record_index ++ little_endian 4 entry.events
+
+abbrev pub ParsedFits : ParsedRecord → Type 0
+ParsedFits entry = (entry.record_index < 2 ^ 64) × (entry.events < 2 ^ 32)
+
+abbrev pub index_bytes : ℕ → List ℕ
+index_bytes index = little_endian 8 index
+
+abbrev pub IndexFits : ℕ → Type 0
+IndexFits index = index < 2 ^ 64
+
+abbrev pub output_bytes : Output → List ℕ
+output_bytes output =
+    little_endian 8 output.record_count ++ (little_endian 8 output.event_count
+    ++ (little_endian 4 (length output.parsed) ++ (all_bytes parsed_bytes output.parsed
+    ++ (little_endian 4 (length output.failed) ++ all_bytes index_bytes output.failed))))
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Output → Type 0
+IsValid output =
+    (output.record_count < 2 ^ 64) × (output.event_count < 2 ^ 64)
+    × (length output.parsed < 2 ^ 32) × All ParsedFits output.parsed
+    × (length output.failed < 2 ^ 32) × All IndexFits output.failed
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Output → Type 0
+IsRequest = IsRequestFor output_bytes IsValid
+
+-- ---- What the program answers
+
+-- 0 is complete and 1 is incomplete.
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor output_bytes IsValid λ output. λ answer. answer ≡ [ cond (is_complete output) 0 1 ]
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsOutput : List ℕ → Option Output → Type 0
+ReadsOutput bytes (Some output) = IsValid output × (bytes ≡ output_bytes output)
+ReadsOutput bytes None = (output : Output) → IsValid output → bytes ≢ output_bytes output
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Output) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (output : Output) → ¬ (IsRequest message request_id output)

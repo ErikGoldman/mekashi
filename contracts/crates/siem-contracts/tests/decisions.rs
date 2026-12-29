@@ -545,6 +545,141 @@ fn batch_disposition() -> Vec<KnownAnswer> {
     ]
 }
 
+fn inbox_cleanup() -> Vec<KnownAnswer> {
+    use InboxDecision::{Delete, Keep};
+    let case = |name, now, finished_path: &str, decision| {
+        let facts = InboxFacts {
+            now,
+            written_day: 20_000,
+            keep_days: 35,
+            path: "inbox/a".into(),
+            finished_path: finished_path.into(),
+        };
+        known::<InboxCleanup>(name, facts, decision)
+    };
+    let first_moment = 20_036 * DAY_MS;
+    vec![
+        case("old and finished", first_moment, "inbox/a", Delete),
+        case(
+            "one millisecond too early",
+            first_moment - 1,
+            "inbox/a",
+            Keep,
+        ),
+        case("another copy is finished", first_moment, "inbox/b", Keep),
+        case("no copy is finished", first_moment, "", Keep),
+        case("the clock is behind", 0, "inbox/a", Keep),
+        known::<InboxCleanup>(
+            "the largest numbers do not overflow",
+            InboxFacts {
+                now: u64::MAX,
+                written_day: u64::MAX,
+                keep_days: u32::MAX,
+                path: vec![],
+                finished_path: vec![],
+            },
+            Keep,
+        ),
+    ]
+}
+
+fn batch_split() -> Vec<KnownAnswer> {
+    let case = |name, record_bytes: &[u64], group_lengths: &[u32]| {
+        let facts = SplitFacts {
+            max_bytes: 100,
+            group_overhead: 10,
+            record_bytes: record_bytes.to_vec(),
+        };
+        let plan = SplitPlan {
+            group_lengths: group_lengths.to_vec(),
+        };
+        known::<BatchSplit>(name, facts, plan)
+    };
+    vec![
+        case("no records", &[], &[]),
+        case("all fit exactly", &[30, 30, 30], &[3]),
+        case("one byte too many", &[30, 30, 31], &[2, 1]),
+        case("a record that is too large", &[30, 500, 30, 30], &[1, 1, 2]),
+        case("a too large record comes first", &[91, 0], &[1, 1]),
+        case("sizes that would overflow", &[u64::MAX, u64::MAX], &[1, 1]),
+    ]
+}
+
+fn parse_accounting() -> Vec<KnownAnswer> {
+    use Accounting::{Complete, Incomplete};
+    let case = |name, event_count, parsed: &[(u64, u32)], failed: &[u64], accounting| {
+        let output = ParseOutput {
+            record_count: 3,
+            event_count,
+            parsed: parsed
+                .iter()
+                .map(|&(record_index, events)| ParsedRecord {
+                    record_index,
+                    events,
+                })
+                .collect(),
+            failed: failed.to_vec(),
+        };
+        known::<ParseAccounting>(name, output, accounting)
+    };
+    let nothing = ParseOutput {
+        record_count: 0,
+        event_count: 0,
+        parsed: vec![],
+        failed: vec![],
+    };
+    vec![
+        case(
+            "every record is parsed",
+            4,
+            &[(0, 1), (1, 2), (2, 1)],
+            &[],
+            Complete,
+        ),
+        case("one record failed", 2, &[(0, 1), (2, 1)], &[1], Complete),
+        case("every record failed", 0, &[], &[0, 1, 2], Complete),
+        case("a record is missing", 2, &[(0, 1), (2, 1)], &[], Incomplete),
+        case("the last record is missing", 1, &[(0, 1)], &[1], Incomplete),
+        case(
+            "a record is parsed and failed",
+            3,
+            &[(0, 1), (1, 1), (2, 1)],
+            &[1],
+            Incomplete,
+        ),
+        case(
+            "a failure is there twice",
+            1,
+            &[(0, 1)],
+            &[1, 1, 2],
+            Incomplete,
+        ),
+        case(
+            "a record that does not exist",
+            1,
+            &[(3, 1)],
+            &[0, 1, 2],
+            Incomplete,
+        ),
+        case(
+            "a parsed record without events",
+            2,
+            &[(0, 1), (1, 0), (2, 1)],
+            &[],
+            Incomplete,
+        ),
+        case(
+            "an event is lost",
+            3,
+            &[(0, 1), (1, 2), (2, 1)],
+            &[],
+            Incomplete,
+        ),
+        case("the wrong order", 0, &[], &[1, 0, 2], Incomplete),
+        known::<ParseAccounting>("no records", nothing, Complete),
+    ]
+}
+
 #[test]
 fn known_answers_match_the_shared_file() {
     let answers: Vec<KnownAnswer> = [
@@ -555,6 +690,9 @@ fn known_answers_match_the_shared_file() {
         parser_promotion(),
         escalation(),
         batch_disposition(),
+        inbox_cleanup(),
+        batch_split(),
+        parse_accounting(),
     ]
     .into_iter()
     .flatten()
@@ -613,10 +751,13 @@ fn damaged_messages_are_refused() {
 
 #[tokio::test]
 async fn the_stand_ins_give_the_known_answers() {
-    use siem_contracts::testing::{UnverifiedDisposition, UnverifiedFraming, UnverifiedRetention};
+    use siem_contracts::testing::*;
     check_stand_in(&UnverifiedRetention, raw_retention()).await;
     check_stand_in(&UnverifiedFraming, record_framing()).await;
     check_stand_in(&UnverifiedDisposition, batch_disposition()).await;
+    check_stand_in(&UnverifiedInboxCleanup, inbox_cleanup()).await;
+    check_stand_in(&UnverifiedSplit, batch_split()).await;
+    check_stand_in(&UnverifiedAccounting, parse_accounting()).await;
 }
 
 async fn check_stand_in<D: Decision>(program: &impl DecisionProgram<D>, known: Vec<KnownAnswer>) {

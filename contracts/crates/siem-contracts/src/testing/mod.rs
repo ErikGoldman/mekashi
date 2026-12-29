@@ -14,7 +14,8 @@ pub mod suite;
 
 pub use budget::FakeBudget;
 pub use decisions::{
-    FakeDecisionProgram, UnverifiedDisposition, UnverifiedFraming, UnverifiedRetention,
+    FakeDecisionProgram, UnverifiedAccounting, UnverifiedDisposition, UnverifiedFraming,
+    UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
 };
 pub use faults::{FaultTiming, Faults};
 pub use faulty::Faulty;

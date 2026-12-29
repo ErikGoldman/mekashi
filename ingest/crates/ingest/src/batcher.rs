@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use siem_contracts::batch::BatchLog;
-use siem_contracts::decisions::{BatchDisposition, DecisionProgram, SavedItem};
+use siem_contracts::decisions::{
+    BatchDisposition, BatchSplit, DecisionProgram, ProgramFailure, SavedItem, SplitFacts,
+};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
 use siem_contracts::raw_object::{MAX_FRAMED_BYTES, RawObjectError, RawRecord};
 use siem_contracts::{
@@ -23,6 +25,7 @@ const RECORD_OVERHEAD: usize = 8;
 /// Reads envelopes from the endpoint's queue and writes them as raw objects, one source at a time.
 pub struct Batcher {
     pub writer: RawWriter,
+    pub split: Arc<dyn DecisionProgram<BatchSplit>>,
     pub disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
 }
 
@@ -76,7 +79,14 @@ impl Handler for Batcher {
             }
         }
         for (source_id, records) in by_source {
-            for group in split_by_size(records, MAX_FRAMED_BYTES) {
+            let groups = match self.split(records).await {
+                Ok(groups) => groups,
+                Err(error) => {
+                    tracing::error!(%error, source_id = source_id.as_str(), "alarm: records were not split");
+                    continue;
+                }
+            };
+            for group in groups {
                 match self.store(&source_id, group).await {
                     Ok(saved) => log.saved(saved),
                     Err(error) => {
@@ -115,6 +125,23 @@ impl Batcher {
         Ok((source_id, loaded))
     }
 
+    /// Each group fits into one raw object, unless it is one record that is too large by itself.
+    async fn split(
+        &self,
+        records: Vec<LoadedRecord>,
+    ) -> Result<Vec<Vec<LoadedRecord>>, ProgramFailure> {
+        let framed_bytes = |loaded: &LoadedRecord| {
+            (RECORD_OVERHEAD + loaded.record.header.len() + loaded.record.body.len()) as u64
+        };
+        let facts = SplitFacts {
+            max_bytes: MAX_FRAMED_BYTES as u64,
+            group_overhead: OBJECT_OVERHEAD as u64,
+            record_bytes: records.iter().map(framed_bytes).collect(),
+        };
+        let plan = self.split.ask(&facts).await?;
+        take_groups(records, &plan.group_lengths).ok_or(ProgramFailure::BadReply)
+    }
+
     async fn store(
         &self,
         source_id: &SourceId,
@@ -143,25 +170,19 @@ impl Batcher {
     }
 }
 
-/// Splits records into groups whose framed size is at most `max_bytes`. A record that is larger on
-/// its own gets a group of its own.
-fn split_by_size(records: Vec<LoadedRecord>, max_bytes: usize) -> Vec<Vec<LoadedRecord>> {
-    let mut groups: Vec<Vec<LoadedRecord>> = Vec::new();
-    let mut size = 0;
-    for loaded in records {
-        let record_size = RECORD_OVERHEAD + loaded.record.header.len() + loaded.record.body.len();
-        match groups.last_mut() {
-            Some(group) if size + record_size <= max_bytes => {
-                group.push(loaded);
-                size += record_size;
-            }
-            _ => {
-                groups.push(vec![loaded]);
-                size = OBJECT_OVERHEAD + record_size;
-            }
-        }
-    }
-    groups
+/// Records of consecutive groups. None if the lengths do not add up to the number of records.
+fn take_groups(records: Vec<LoadedRecord>, lengths: &[u32]) -> Option<Vec<Vec<LoadedRecord>>> {
+    let mut records = records.into_iter();
+    let groups: Vec<Vec<LoadedRecord>> = lengths
+        .iter()
+        .map(|length| records.by_ref().take(*length as usize).collect())
+        .collect();
+    let is_exact = records.next().is_none()
+        && groups
+            .iter()
+            .zip(lengths)
+            .all(|(group, length)| !group.is_empty() && group.len() == *length as usize);
+    is_exact.then_some(groups)
 }
 
 #[cfg(test)]
@@ -183,20 +204,17 @@ mod tests {
             .collect()
     }
 
-    fn group_sizes(body_sizes: &[usize], max_bytes: usize) -> Vec<usize> {
-        split_by_size(records(body_sizes), max_bytes)
-            .iter()
-            .map(Vec::len)
-            .collect()
-    }
-
     #[test]
-    fn groups_are_filled_up_to_the_limit() {
-        let two_records = OBJECT_OVERHEAD + 2 * (RECORD_OVERHEAD + 10);
-        assert_eq!(group_sizes(&[10, 10, 10], two_records), [2, 1]);
-        assert_eq!(group_sizes(&[10, 10, 10], two_records - 1), [1, 1, 1]);
-        assert_eq!(group_sizes(&[10, 500, 10], two_records), [1, 1, 1]);
-        assert_eq!(group_sizes(&[], two_records), Vec::<usize>::new());
+    fn groups_must_have_every_record() {
+        let taken = |lengths: &[u32]| {
+            let groups = take_groups(records(&[1, 2, 3]), lengths)?;
+            let sizes = groups.iter().map(|group| group.len());
+            Some(sizes.collect::<Vec<usize>>())
+        };
+        assert_eq!(taken(&[2, 1]), Some(vec![2, 1]));
+        for wrong in [&[2][..], &[2, 2], &[0, 3], &[3, 0], &[]] {
+            assert_eq!(taken(wrong), None, "{wrong:?}");
+        }
     }
 
     #[tokio::test]

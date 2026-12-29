@@ -10,7 +10,8 @@
 - What a parser program gets and returns, and the columns of staged files, in `PARSERS.md`. Storage (H)
   has not reviewed the columns yet.
 - The raw object format, in `RAW_OBJECTS.md`, with a golden raw object and `RawObjectRef` per source.
-- The messages of V1 to V7, in `DECISION_MESSAGES.md`, with known answers. The programs do not exist.
+- The messages of V1 to V7 and V17 to V19, in `DECISION_MESSAGES.md`, with known answers.
+  `core/HANDOFF.md` says which programs exist.
 - An example in each language: a Rust stage, a Python worker and browser code.
 
 Run `make setup`, then `make -j check`.
@@ -31,7 +32,7 @@ on a guess.
 | How Parsers learn that a raw object's events are committed. `BatchCommitted` has the object's ID, but the key of its `RawObjectStatus` needs the source and path | G, H |
 | The history of parsers: tests, promotion state and who approved it. `ActiveParser` has only the one in use | G, H, L |
 | Writing a secret. `Secrets` can only read, but the console stores model credentials | B, L |
-| The messages of V8, V10 to V14 and V16. V1 to V7 are in `DECISION_MESSAGES.md` | D, E, H to K |
+| The messages of V8, V10 to V14 and V16. The others are in `DECISION_MESSAGES.md` | D, E, H to K |
 | The messages between Rust and Storage's Python worker. Only H needs them | H |
 
 ## Assumptions

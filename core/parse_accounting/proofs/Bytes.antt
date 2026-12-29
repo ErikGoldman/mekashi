@@ -1,0 +1,44 @@
+-- The bytes of a question can be taken apart in only one way.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, all_bytes
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_list
+from Rattle.parse_accounting.specs use
+    IndexFits, IsValid, Output, ParsedFits, ParsedRecord, index_bytes, output_bytes, parsed_bytes
+from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
+
+pub index_shows_end : ShowsEnd index_bytes IndexFits
+index_shows_end = same_u64
+
+pub parsed_shows_end : ShowsEnd parsed_bytes ParsedFits
+parsed_shows_end a b r s fit_a fit_b same =
+    let index = index_shows_end a.record_index b.record_index (little_endian 4 a.events ++ r)
+      (little_endian 4 b.events ++ s) fit_a.0 fit_b.0 (grind (same, append_assoc)) in
+    let events = same_u32 a.events b.events r s fit_a.1 fit_b.1 index.1 in
+    (grind (index.0, events.0), events.1)
+
+pub after_parsed : (record_count event_count : ℕ) (parsed : List ParsedRecord) (rest : List ℕ) (output : Output)
+    → record_count < 2 ^ 64 → event_count < 2 ^ 64 → length parsed < 2 ^ 32 → All ParsedFits parsed → IsValid output
+    → little_endian 8 record_count ++ (little_endian 8 event_count
+        ++ (little_endian 4 (length parsed) ++ (all_bytes parsed_bytes parsed ++ rest)))
+      ≡ output_bytes output
+    → (record_count ≡ output.record_count) × (event_count ≡ output.event_count) × (parsed ≡ output.parsed)
+      × (rest ≡ little_endian 4 (length output.failed) ++ all_bytes index_bytes output.failed)
+after_parsed record_count event_count parsed rest output fit_records fit_events short fit valid same =
+    let records = index_shows_end _ _ _ _ fit_records valid.0 same in
+    let events = index_shows_end _ _ _ _ fit_events valid.1 records.1 in
+    let count = same_u32 _ _ _ _ short valid.2 events.1 in
+    let list = same_list parsed_bytes ParsedFits parsed_shows_end parsed output.parsed _ _ fit valid.3 count.0 count.1 in
+    (records.0, events.0, list.0, list.1)

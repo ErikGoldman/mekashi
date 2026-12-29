@@ -6,9 +6,7 @@
 mod facts;
 
 use facts::{Facts, Message, Saved, read_facts};
-use messages::{read_message, split_u16, split_u64, write_message};
-
-const PROTOCOL_VERSION: u16 = 1;
+use messages::{are_equal, begin_answer, read_message, refuse, split_request, write_message};
 
 #[partial]
 #[unconfined]
@@ -27,42 +25,20 @@ fn respond(message: &[u8]) -> Vec<u8>
     match read_request(message) {
         Some((request_id, facts)) => {
             let plan = destinations(&facts);
-            let mut reply = Vec::new();
-            reply.extend_from_slice(&request_id.to_le_bytes());
-            reply.push(0);
+            let mut reply = begin_answer(request_id);
             reply.extend_from_slice(&(plan.len() as u32).to_le_bytes());
             reply.extend_from_slice(&plan);
             reply
         }
-        None => {
-            let mut reply = Vec::new();
-            reply.extend_from_slice(&request_id(message).to_le_bytes());
-            reply.push(1);
-            reply
-        }
+        None => refuse(message),
     }
 }
 
 fn read_request(message: &[u8]) -> Option<(u64, Facts)>
     ensures { specs.ReadsRequest message.now result }
 {
-    let (version, message) = split_u16(message)?;
-    if version != PROTOCOL_VERSION {
-        return None;
-    }
-    let (request_id, question) = split_u64(message)?;
+    let (request_id, question) = split_request(message)?;
     Some((request_id, read_facts(question)?))
-}
-
-/// Tells the service which request was refused, if that much can be read.
-fn request_id(message: &[u8]) -> u64 {
-    let Some((_, message)) = split_u16(message) else {
-        return 0;
-    };
-    let Some((request_id, _)) = split_u64(message) else {
-        return 0;
-    };
-    request_id
 }
 
 fn destinations(facts: &Facts) -> Vec<u8>
@@ -102,23 +78,4 @@ fn is_evidence(entry: Saved, item: &[u8]) -> bool
     ensures { result ≡ specs.is_evidence item.now entry }
 {
     item.len() > 0 && entry.receipt.len() > 0 && are_equal(entry.item, item)
-}
-
-fn are_equal(left: &[u8], right: &[u8]) -> bool
-    ensures { result ≡ specs.are_equal left.now right.now }
-{
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut rest = right;
-    for &byte in left {
-        let Some((&other, others)) = rest.split_first() else {
-            return false;
-        };
-        if byte != other {
-            return false;
-        }
-        rest = others;
-    }
-    true
 }

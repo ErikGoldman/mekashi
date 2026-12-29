@@ -1,0 +1,29 @@
+use messages::{split_text, split_u32};
+
+/// Whether the bytes are a count and as many records, and nothing more.
+pub fn is_record_list(bytes: &[u8]) -> bool
+    ensures { specs.TellsList bytes.now result }
+{
+    let Some((count, records)) = split_u32(bytes) else {
+        return false;
+    };
+    let mut rest = records;
+    for _i in 0..count {
+        let Some(after) = skip_record(rest) else {
+            return false;
+        };
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return false;
+    }
+    true
+}
+
+fn skip_record(bytes: &[u8]) -> Option<&[u8]>
+    ensures { specs.SkipsRecord bytes.now result }
+{
+    let (_header, bytes) = split_text(bytes)?;
+    let (_body, bytes) = split_text(bytes)?;
+    Some(bytes)
+}

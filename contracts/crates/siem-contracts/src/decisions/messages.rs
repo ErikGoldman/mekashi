@@ -1,5 +1,5 @@
-//! Questions and answers of V1 to V7. The order of fields and of enum variants is part of the
-//! format, so a change to either needs a new protocol version.
+//! Questions and answers of V1 to V7 and V17 to V19. The order of fields and of enum variants is
+//! part of the format, so a change to either needs a new protocol version.
 //!
 //! Times are Unix milliseconds. Money is in millionths of a US dollar.
 
@@ -289,4 +289,93 @@ message! {
 
 message! {
     pub enum Destination { Succeeded, Retry, DeadLetter }
+}
+
+decision! {
+    /// V17. If the program fails, the caller keeps the copy.
+    ///
+    /// Decides whether the waiting copy of a large request body may be deleted.
+    InboxCleanup, "inbox_cleanup", InboxFacts => InboxDecision
+}
+
+message! {
+    pub struct InboxFacts {
+        pub now: u64,
+        /// Days from 1970-01-01 to the UTC day on which the copy was written.
+        pub written_day: u64,
+        /// The copy is kept for at least this many whole days after the day it was written.
+        pub keep_days: u32,
+        /// The copy that would be deleted.
+        pub path: Vec<u8>,
+        /// The copy that Ingest marked as being in a raw object. It must be the same one.
+        pub finished_path: Vec<u8>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum InboxDecision { Keep, Delete }
+}
+
+decision! {
+    /// V18. If the program fails, the caller stores nothing and retries the messages.
+    ///
+    /// Splits a list of records into groups that follow each other.
+    BatchSplit, "batch_split", SplitFacts => SplitPlan
+}
+
+message! {
+    pub struct SplitFacts {
+        /// Largest group.
+        pub max_bytes: u64,
+        /// What every group takes, besides its records.
+        pub group_overhead: u64,
+        /// What each record takes in its group.
+        pub record_bytes: Vec<u64>,
+    }
+}
+
+message! {
+    pub struct SplitPlan {
+        /// The number of records in each group, in order. Each group is as long as `max_bytes`
+        /// allows. A record that is too large by itself gets a group of its own.
+        pub group_lengths: Vec<u32>,
+    }
+}
+
+decision! {
+    /// V19. If the program fails, the caller hands on nothing and retries the raw object.
+    ///
+    /// Decides whether the output of a parser accounts for every record of a raw object.
+    ParseAccounting, "parse_accounting", ParseOutput => Accounting
+}
+
+message! {
+    pub struct ParseOutput {
+        /// How many records the raw object has.
+        pub record_count: u64,
+        /// How many events will be handed on.
+        pub event_count: u64,
+        /// The records that gave events, with the lowest index first.
+        pub parsed: Vec<ParsedRecord>,
+        /// Index of each record whose failure will be handed on, with the lowest first.
+        pub failed: Vec<u64>,
+    }
+}
+
+message! {
+    pub struct ParsedRecord {
+        pub record_index: u64,
+        pub events: u32,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum Accounting {
+        /// Every record gave at least one event or exactly one failure, and not both. The events add
+        /// up to `event_count`.
+        Complete,
+        Incomplete,
+    }
 }

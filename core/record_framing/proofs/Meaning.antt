@@ -1,0 +1,43 @@
+-- What the format means, in words that do not follow the program.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use text_bytes
+from Rattle.messages.specs.Lemmas.Lists use same_text
+from Rattle.record_framing.crate.proofs.Bytes use same_packed, same_question
+from Rattle.record_framing.specs use
+    Decode, Encode, IsAnswer, IsRequest, ListFits, Question, Record, list_bytes, packed, question_bytes
+
+-- Two different lists never have the same packed bytes.
+pub packed_differ : (a b : List Record) → ListFits a → ListFits b → a ≢ b → packed a ≢ packed b
+packed_differ a b fit_a fit_b differ same = differ (same_packed a b fit_a fit_b same)
+
+-- If packing gave an object, then unpacking that object gives the same records in the same order.
+pub unpacking_undoes_packing : (records : List Record) (object answer : List ℕ)
+    → ListFits records → length (packed records) < 2 ^ 32 → length object < 2 ^ 32
+    → IsAnswer (Encode records) (0 ∷ text_bytes object) → IsAnswer (Decode object) answer
+    → answer ≡ 1 ∷ list_bytes records
+unpacking_undoes_packing records object answer fits short short_object is_packed (inl (found, found_fits, is_object, is)) =
+    let object_is = (same_text object (packed records) [] [] short_object short (grind (is_packed, append-nil))).0 in
+    let same = same_packed found records found_fits fits (sym is_object ∙ object_is) in
+    is ∙ ap (λ list. 1 ∷ list_bytes list) same
+unpacking_undoes_packing records object answer fits short short_object is_packed (inr (damaged, _)) =
+    let object_is = (same_text object (packed records) [] [] short_object short (grind (is_packed, append-nil))).0 in
+    absurd (damaged records fits object_is)
+
+-- A message has one meaning, so `IsRight` cannot allow the answers of two different questions.
+pub same_request : (message : List ℕ) (first second : ℕ) (a b : Question)
+    → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)
+same_request message first second a b (fit_a, valid_a, is_a) (fit_b, valid_b, is_b) =
+    let ids : (first ≡ second) × (question_bytes a ≡ question_bytes b) = grind (is_a, is_b, fit_a, fit_b, append_assoc) in
+    (ids.0, same_question a b valid_a valid_b ids.1)

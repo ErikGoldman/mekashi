@@ -1,11 +1,14 @@
+use std::sync::Arc;
+
 use ingest::{InboxSweeper, KEEP_INBOX_DAYS, SweepReport};
 use siem_contracts::ErrorKind;
-use siem_contracts::interfaces::BlobStore;
-use siem_contracts::testing::FaultTiming;
+use siem_contracts::interfaces::{BlobStore, Kv};
+use siem_contracts::testing::{FaultTiming, UnverifiedInboxCleanup};
 
 use crate::pipeline::Pipeline;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const KEEP_MS: i64 = KEEP_INBOX_DAYS as i64 * DAY_MS;
 const LARGE_BODY_BYTES: usize = 160_000;
 
 impl Pipeline {
@@ -14,6 +17,7 @@ impl Pipeline {
             kv: self.kv.clone(),
             blobs: self.blobs.clone(),
             clock: self.clock.clone(),
+            cleanup: Arc::new(UnverifiedInboxCleanup),
         };
         sweeper.sweep().await.unwrap()
     }
@@ -35,7 +39,7 @@ async fn a_body_stays_until_its_message_cannot_come_back() {
     pipeline.send_until_accepted("syslog", "key", &body).await;
     pipeline.run_batcher(10).await;
 
-    pipeline.clock.advance_ms(KEEP_INBOX_DAYS * DAY_MS);
+    pipeline.clock.advance_ms(KEEP_MS);
     assert_eq!(pipeline.sweep_inbox().await.deleted, 0);
     assert_eq!(pipeline.inbox_size().await, 1);
 
@@ -76,7 +80,7 @@ async fn a_failed_deletion_is_tried_again() {
     let body = vec![1; LARGE_BODY_BYTES];
     pipeline.send_until_accepted("syslog", "key", &body).await;
     pipeline.run_batcher(10).await;
-    pipeline.clock.advance_ms((KEEP_INBOX_DAYS + 1) * DAY_MS);
+    pipeline.clock.advance_ms(KEEP_MS + DAY_MS);
 
     pipeline
         .blobs
@@ -96,4 +100,27 @@ async fn a_failed_deletion_is_tried_again() {
             failed: 0
         }
     );
+}
+
+#[tokio::test]
+async fn a_body_stays_if_its_mark_names_another_one() {
+    let pipeline = Pipeline::new().await;
+    let body = vec![1; LARGE_BODY_BYTES];
+    pipeline.send_until_accepted("syslog", "key", &body).await;
+    pipeline.run_batcher(10).await;
+    let marks = pipeline
+        .kv
+        .query("ingest_inbox_finished", "", None, 10)
+        .await;
+    let mark = marks.unwrap().records.remove(0);
+    pipeline
+        .kv
+        .compare_and_set(&mark.key, &mark.version, "inbox/2026-01-15/other.zst", None)
+        .await
+        .unwrap();
+    pipeline.clock.advance_ms(KEEP_MS + DAY_MS);
+
+    let report = pipeline.sweep_inbox().await;
+    assert_eq!((report.deleted, report.failed), (0, 1));
+    assert_eq!(pipeline.inbox_size().await, 1);
 }

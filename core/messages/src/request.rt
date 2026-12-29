@@ -1,0 +1,45 @@
+use crate::{split_u16, split_u64};
+
+const PROTOCOL_VERSION: u16 = 1;
+
+/// Gives the request's ID and its question.
+pub fn split_request(message: &[u8]) -> Option<(u64, &[u8])>
+    ensures { specs.SplitsRequest message.now result }
+{
+    let (version, message) = split_u16(message)?;
+    if version != PROTOCOL_VERSION {
+        return None;
+    }
+    split_u64(message)
+}
+
+/// The first bytes of a reply. The answer follows.
+pub fn begin_answer(request_id: u64) -> Vec<u8>
+    ensures { result ≡ specs.answer_bytes request_id [] }
+{
+    let mut reply = Vec::new();
+    reply.extend_from_slice(&request_id.to_le_bytes());
+    reply.push(0);
+    reply
+}
+
+/// The reply to a message that is no valid request.
+pub fn refuse(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRefusal result }
+{
+    let mut reply = Vec::new();
+    reply.extend_from_slice(&request_id(message).to_le_bytes());
+    reply.push(1);
+    reply
+}
+
+/// Tells the service which request was refused, if that much can be read.
+fn request_id(message: &[u8]) -> u64 {
+    let Some((_, message)) = split_u16(message) else {
+        return 0;
+    };
+    let Some((request_id, _)) = split_u64(message) else {
+        return 0;
+    };
+    request_id
+}

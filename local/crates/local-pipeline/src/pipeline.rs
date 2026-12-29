@@ -11,7 +11,10 @@ use local_adapters::{
 use parsers::{CompiledParsers, ParseWorker, install_starter_parsers};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Handler, Kv, KvKey};
-use siem_contracts::testing::{UnverifiedDisposition, UnverifiedFraming, UnverifiedRetention};
+use siem_contracts::testing::{
+    UnverifiedAccounting, UnverifiedDisposition, UnverifiedFraming, UnverifiedInboxCleanup,
+    UnverifiedRetention, UnverifiedSplit,
+};
 use siem_contracts::{
     ErrorKind, InterfaceError, NonEmptyText, Result, SchemaVersion, Source, SourceId, SourceScope,
     kv_keys,
@@ -116,6 +119,7 @@ impl LocalPipeline {
                     stats: stats.clone(),
                     framing: Arc::new(UnverifiedFraming),
                 },
+                split: Arc::new(UnverifiedSplit),
                 disposition: Arc::new(UnverifiedDisposition),
             },
             parse_worker: ParseWorker {
@@ -125,6 +129,7 @@ impl LocalPipeline {
                 staged_files: staged_files.clone(),
                 stats: stats.clone(),
                 framing: Arc::new(UnverifiedFraming),
+                accounting: Arc::new(UnverifiedAccounting),
                 disposition: Arc::new(UnverifiedDisposition),
                 compiled: CompiledParsers::default(),
             },
@@ -138,6 +143,7 @@ impl LocalPipeline {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
                 clock,
+                cleanup: Arc::new(UnverifiedInboxCleanup),
             },
             kv,
             blobs,

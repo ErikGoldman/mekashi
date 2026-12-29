@@ -1,0 +1,33 @@
+-- The bytes of a question can be taken apart in only one way.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batch_split.specs use Facts, IsValid, SizeFits, facts_bytes, size_bytes
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, all_bytes
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, split_same
+from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
+
+pub size_shows_end : ShowsEnd size_bytes SizeFits
+size_shows_end = same_u64
+
+pub before_sizes : (max_bytes group_overhead count : ℕ) (rest : List ℕ) (facts : Facts)
+    → max_bytes < 2 ^ 64 → group_overhead < 2 ^ 64 → count < 2 ^ 32 → IsValid facts
+    → little_endian 8 max_bytes ++ (little_endian 8 group_overhead ++ (little_endian 4 count ++ rest)) ≡ facts_bytes facts
+    → (max_bytes ≡ facts.max_bytes) × (group_overhead ≡ facts.group_overhead)
+      × (count ≡ length facts.record_bytes) × (rest ≡ all_bytes size_bytes facts.record_bytes)
+before_sizes max_bytes group_overhead count rest facts fit_max fit_overhead short valid same =
+    let max = size_shows_end max_bytes facts.max_bytes _ _ fit_max valid.0 same in
+    let overhead = size_shows_end group_overhead facts.group_overhead _ _ fit_overhead valid.1 max.1 in
+    let both = same_u32 count (length facts.record_bytes) _ _ short valid.2 overhead.1 in
+    (max.0, overhead.0, both.0, both.1)

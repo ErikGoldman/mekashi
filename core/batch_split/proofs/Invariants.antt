@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.batch_split.crate.given use facts-read_sizes-given, group_lengths-given, length_bytes-given
+use Rattle.batch_split.specs as specs
+from Rattle.messages.specs use All, all_bytes
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Each record so far is in a group, so `records` cannot overflow. A group has at most `max_bytes`, or one
+-- record, so `bytes` cannot either.
+abbrev pub group_lengths {𝓁} : group_lengths-given {𝓁, _}
+group_lengths = record {
+  loop-size = λ now.
+    (now.groups ++ specs.groups_from now.facts.now.max_bytes now.facts.now.group_overhead now.records now.bytes now.size-iterator
+      ≡ specs.group_lengths now.facts.now)
+    × (now.records + length now.size-iterator ≤ length now.facts.now.record_bytes)
+    × (now.bytes < 2 ^ 65);
+}
+
+abbrev pub length_bytes {𝓁} : length_bytes-given {𝓁, _}
+length_bytes = record {
+  loop-group = λ now. now.bytes ++ specs.length_bytes now.group-iterator ≡ specs.length_bytes now.groups.now;
+}
+
+abbrev pub facts-read_sizes {𝓁} : facts-read_sizes-given {𝓁, _}
+facts-read_sizes = record {
+  loop-_i = λ now. (length now.sizes ≡ now._i) × All specs.SizeFits now.sizes
+    × (now.bytes.now ≡ all_bytes specs.size_bytes now.sizes ++ now.rest.now);
+}

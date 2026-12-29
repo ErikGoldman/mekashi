@@ -17,32 +17,23 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.batch_disposition.crate.needs use
-    are_equal-returns-then-len-len-goal, facts-read_all_saved-loop-_i-preserved-goal,
+    facts-read_all_saved-loop-_i-preserved-goal,
     facts-read_all_saved-returns-in_err-saved-goal, facts-read_facts-returns-in_err-count-2-goal,
     facts-read_facts-returns-in_err-messages-goal, facts-read_facts-returns-then-len-gt0-goal,
     facts-read_message-returns-then-progress-gt2-goal, facts-read_messages-loop-_i-preserved-goal,
     facts-read_messages-returns-in_err-message-goal, facts-read_saved-returns-in_err-receipt-goal,
     respond-cast-len-goal
-from Rattle.batch_disposition.crate.proofs.Bytes use after_saved, message_shows_end, same_number, saved_shows_end
+from Rattle.batch_disposition.crate.proofs.Bytes use after_saved, message_shows_end, saved_shows_end
 from Rattle.batch_disposition.specs use
-    Facts, Message, MessageFits, ReadsList, ReadsOne, Saved, SavedFits, are_equal, destinations,
+    Facts, Message, MessageFits, ReadsList, ReadsOne, Saved, SavedFits, destinations,
     facts_bytes, message_bytes, saved_bytes
 from Rattle.messages.specs use Splits, SplitsText, text_bytes
 from Rattle.messages.specs.Lemmas.Lists use none_left, one_more, same_list, same_text
-
-different_lengths : (left right : List ℕ) → length left ≢ length right → are_equal left right ≡ false
-different_lengths [] [] differ = absurd (differ refl)
-different_lengths [] (_ ∷ _) _ = refl
-different_lengths (_ ∷ _) [] _ = refl
-different_lengths (_ ∷ left) (_ ∷ right) differ =
-    grind (different_lengths left right (λ same. differ (ap suc same)))
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
 
 one_for_each : (facts : Facts) (messages : List Message) → length (destinations facts messages) ≡ length messages
 one_for_each facts [] = refl
 one_for_each facts (_ ∷ rest) = ap suc (one_for_each facts rest)
-
-pub are_equal-returns-then-len-len {𝓁} : are_equal-returns-then-len-len-goal {𝓁}
-are_equal-returns-then-len-len known = grind (known, different_lengths known.args.left.now known.args.right.now)
 
 pub respond-cast-len {𝓁} : respond-cast-len-goal {𝓁}
 respond-cast-len known = grind (known, one_for_each known.in-Some.field-0.1 known.in-Some.field-0.1.messages)
@@ -59,7 +50,7 @@ facts-read_message-returns-then-progress-gt2 known message rest fits same =
     let attempt = subst (Splits 4 _) known.in_ok-attempt.is known.split_u32-attempt.ensures.value in
     let item = subst (SplitsText _) known.in_ok-item.is known.split_text-item.ensures.value in
     let progress = subst (Splits 1 _) known.in_ok-progress.is known.split_u8-progress.ensures.value in
-    let first = same_number _ message.attempt known.in_ok-attempt.field-0.1.now (text_bytes message.item.now ++ ([ message.progress ] ++ rest)) attempt.1.1 fits.0 (grind (attempt.1.0, same, append_assoc)) in
+    let first = same_u32 _ message.attempt known.in_ok-attempt.field-0.1.now (text_bytes message.item.now ++ ([ message.progress ] ++ rest)) attempt.1.1 fits.0 (grind (attempt.1.0, same, append_assoc)) in
     let second = same_text _ message.item.now known.in_ok-item.field-0.1.now ([ message.progress ] ++ rest) item.0 fits.1 (grind (item.1, first.1, append_assoc)) in
     grind (second.1, progress, fits.2, known.if-progress-gt2.is)
 
@@ -112,7 +103,7 @@ facts-read_facts-returns-in_err-messages known facts valid same =
       (grind (max.1.0, count.1.0, saved.0, saved.2, same)) in
     let count_2 = subst (Splits 4 _) known.in_ok-count-2.is known.split_u32-count-2.ensures.value in
     let none = subst (ReadsList message_bytes MessageFits _ _) known.in_err-messages.is known.read_messages-messages.ensures.value in
-    let left = same_number _ _ _ _ count_2.1.1 valid.3 (sym count_2.1.0 ∙ after.2) in
+    let left = same_u32 _ _ _ _ count_2.1.1 valid.3 (sym count_2.1.0 ∙ after.2) in
     none facts.messages [] (sym left.0) valid.4 (grind (left.1, append-nil))
 
 pub facts-read_facts-returns-then-len-gt0 {𝓁} : facts-read_facts-returns-then-len-gt0-goal {𝓁}
@@ -124,7 +115,7 @@ facts-read_facts-returns-then-len-gt0 known facts valid same =
       (grind (max.1.0, count.1.0, saved.0, saved.2, same)) in
     let count_2 = subst (Splits 4 _) known.in_ok-count-2.is known.split_u32-count-2.ensures.value in
     let messages = subst (ReadsList message_bytes MessageFits _ _) known.in_ok-messages.is known.read_messages-messages.ensures.value in
-    let left = same_number _ _ _ _ count_2.1.1 valid.3 (sym count_2.1.0 ∙ after.2) in
+    let left = same_u32 _ _ _ _ count_2.1.1 valid.3 (sym count_2.1.0 ∙ after.2) in
     let list = same_list message_bytes MessageFits message_shows_end _ facts.messages known.in_ok-messages.field-0.1.now []
       messages.1 valid.4
       (messages.0 ∙ left.0) (grind (messages.2, left.1, append-nil)) in
