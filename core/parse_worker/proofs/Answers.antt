@@ -1,0 +1,47 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use Splits
+from Rattle.parse_worker.crate.needs use
+    output-read_all_failed-loop-_i-preserved-goal, output-read_all_parsed-loop-_i-preserved-goal,
+    outside-finish_batch-answer_destinations-requires-goal
+from Rattle.parse_worker.crate.proofs.Lists use joins_bytes, no_more_destinations
+from Rattle.parse_worker.specs use index_bytes, parsed_bytes
+
+pub output-read_all_parsed-loop-_i-preserved {𝓁} : output-read_all_parsed-loop-_i-preserved-goal {𝓁}
+output-read_all_parsed-loop-_i-preserved known =
+    let index = subst (Splits 8 _) known.in_ok-record_index.is known.split_u64-record_index.ensures.value in
+    let events = subst (Splits 4 _) known.in_ok-events.is known.split_u32-events.ensures.value in
+    let before = known.loop-_i.invariant in
+    let bytes = joins_bytes parsed_bytes known.loop-_i.all
+      (record { record_index = known.in_ok-record_index.field-0.0; events = known.in_ok-events.field-0.0; })
+      known.args.bytes.now known.loop-_i.rest.now known.in_ok-events.field-0.1.now before.1
+      (grind (index.1.0, events.1.0, append_assoc)) in
+    (grind (known, before.0, lengths), grind (known.push.ensures.value, bytes))
+
+pub output-read_all_failed-loop-_i-preserved {𝓁} : output-read_all_failed-loop-_i-preserved-goal {𝓁}
+output-read_all_failed-loop-_i-preserved known =
+    let index = subst (Splits 8 _) known.in_ok-index.is known.split_u64-index.ensures.value in
+    let before = known.loop-_i.invariant in
+    let bytes = joins_bytes index_bytes _ _ _ _ _ before.1 index.1.0 in
+    (grind (known, before.0, lengths), grind (known.push.ensures.value, bytes))
+
+pub outside-finish_batch-answer_destinations-requires {𝓁} : outside-finish_batch-answer_destinations-requires-goal {𝓁}
+outside-finish_batch-answer_destinations-requires known =
+    grind (known, no_more_destinations known.args.batch.attempts known.args.batch.ended)

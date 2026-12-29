@@ -1,0 +1,72 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batcher.crate.needs use
+    first_waiting-loop-index-preserved-goal, first_waiting-returns-goal, next_group-loop-index-init-goal,
+    next_group-loop-index-preserved-3-goal, outside-finish_batch-answer_destinations-requires-goal,
+    outside-receive_batch-loop-attempt-preserved-goal, waiting_log-returns-goal
+from Rattle.batcher.crate.proofs.Lists use
+    all_more, all_taken, content_found, group_grows, one_destination_each, still_none_waits
+from Rattle.batcher.specs use FindsWaiting, HoldsRecord, IsWaitingLog, Loaded
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.messages.specs use All
+from Rattle.messages.specs.Lemmas.Texts use equal_to_itself, only_equal
+
+pub waiting_log-returns {𝓁} : waiting_log-returns-goal {𝓁}
+waiting_log-returns known =
+    let found = content_found known.messages.result.now known.args.index known.element-value.value known.element-value.is in
+    elim known.after-match-content.branch [ inl way ↦ grind (known, way, found) | inr way ↦ grind (known, way, found) ]
+
+pub first_waiting-loop-index-preserved {𝓁} : first_waiting-loop-index-preserved-goal {𝓁}
+first_waiting-loop-index-preserved known =
+    let batch = known.args.batch.now in
+    let index = known.loop-index.index in
+    let one = subst (IsWaitingLog batch index) known.in-None.is known.waiting_log.ensures.value in
+    let more = still_none_waits batch.tried 0 batch.messages index (grind (known)) known.loop-index.invariant (grind (one)) in
+    grind (known, more)
+
+pub first_waiting-returns {𝓁} : first_waiting-returns-goal {𝓁}
+first_waiting-returns known = grind (known, all_taken known.args.batch.now.messages)
+
+pub next_group-loop-index-init {𝓁} : next_group-loop-index-init-goal {𝓁}
+next_group-loop-index-init known =
+    let (first, log) = known.in_ok-first.field-0 in
+    let found = subst (FindsWaiting known.args.batch.now) known.in_ok-first.is known.first_waiting-first.ensures.value in
+    let group = group_grows log.now.source known.args.batch.now.messages [] known.borrow-push.new [] known.to_vec-records.result
+      first log.now found.1 (equal_to_itself log.now.source) refl refl (grind (known)) (grind (known, auto)) in
+    (group.0, group.1, grind (known), grind (known), inr (grind (known)))
+
+pub next_group-loop-index-preserved-3 {𝓁} : next_group-loop-index-preserved-3-goal {𝓁}
+next_group-loop-index-preserved-3 known =
+    let next = subst (IsWaitingLog known.args.batch.now known.loop-index.index) known.in-Some.is
+      known.waiting_log-next.ensures.value in
+    let before = known.loop-index.invariant in
+    let group = group_grows known.in_ok-first.field-0.1.now.source known.args.batch.now.messages
+      known.loop-index.members known.borrow-push-2.new known.loop-index.records known.borrow-extend_from_slice.new
+      known.loop-index.index known.in-Some.field-0.now next.0 (grind (known)) before.0 before.1 (grind (known)) (grind (known, auto)) in
+    (group.0, group.1, grind (known, lengths), grind (known, before.3, lengths), inl (grind (known, lengths, auto)))
+
+pub outside-receive_batch-loop-attempt-preserved {𝓁} : outside-receive_batch-loop-attempt-preserved-goal {𝓁}
+outside-receive_batch-loop-attempt-preserved known =
+    ( grind (known, lengths)
+    , subst (All _) (sym known.push.ensures.value)
+        (all_more _ _ _ known.loop-attempt.invariant.1 known.load-content.ensures.value))
+
+pub outside-finish_batch-answer_destinations-requires {𝓁} : outside-finish_batch-answer_destinations-requires-goal {𝓁}
+outside-finish_batch-answer_destinations-requires known =
+    grind (known, one_destination_each known.args.batch 0 known.args.batch.messages)

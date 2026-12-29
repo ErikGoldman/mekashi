@@ -2,22 +2,22 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use decision_programs::{ProgramClient, built_programs};
 use parsers::{CompiledParsers, ParseWorker, read_events, read_failures};
 use serde::de::DeserializeOwned;
-use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
 use siem_contracts::raw_object::{RawRecord, compress};
-use siem_contracts::testing::{
-    ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedAccounting,
-    UnverifiedDisposition, UnverifiedFraming,
-};
+use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, pack};
 use siem_contracts::{
     ActiveParser, EnvelopeHeader, Event, ParseFailure, ParsedBatch, RawObjectRef, StageStat,
     StagedFile, Timestamp, kv_keys,
 };
+
+const TIME_LIMIT: Duration = Duration::from_secs(20);
 
 pub struct Stores {
     pub kv: Arc<MemoryKv>,
@@ -83,9 +83,7 @@ impl Stores {
                 parsed: parsed.clone(),
                 staged_files: staged_files.clone(),
                 stats: stats.clone(),
-                framing: Arc::new(UnverifiedFraming),
-                accounting: Arc::new(UnverifiedAccounting),
-                disposition: Arc::new(UnverifiedDisposition),
+                program: Arc::new(ProgramClient::of_stage(&built_programs(), TIME_LIMIT)),
                 compiled: CompiledParsers::default(),
             },
             kv,
@@ -129,10 +127,11 @@ impl Stores {
 
     pub async fn announce(&self, source_id: &str, records: Vec<RawRecord>) {
         let record_count = records.len();
-        let question = FramingQuestion::Encode(records);
-        let Ok(FramingAnswer::Encoded(framed)) = UnverifiedFraming.ask(&question).await else {
-            panic!("the records cannot be framed");
-        };
+        self.announce_as(source_id, records, record_count).await;
+    }
+
+    pub async fn announce_as(&self, source_id: &str, records: Vec<RawRecord>, record_count: usize) {
+        let framed = pack(&records);
         let stored = compress(&framed).unwrap();
         let raw_object_id = sha256(&framed).to_string();
         let reference: RawObjectRef = serde_json::from_value(serde_json::json!({

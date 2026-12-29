@@ -18,6 +18,9 @@ struct Arguments {
     /// The Python program that reads and writes the tables. `make setup` installs it.
     #[arg(long, default_value = ".venv/bin/storage-worker")]
     storage_worker: PathBuf,
+    /// The programs of the core. `make stages` builds those that are needed.
+    #[arg(long, default_value = "core/.bazel/bin")]
+    programs: PathBuf,
     /// How long the batcher waits between batches. A longer wait puts more requests in one file.
     #[arg(long, default_value_t = 2000)]
     batch_interval_ms: u64,
@@ -35,6 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         LocalPipeline::open(PipelineSettings {
             data: arguments.data,
             storage_worker: arguments.storage_worker,
+            programs: arguments.programs,
             batch_interval: Duration::from_millis(arguments.batch_interval_ms),
         })
         .await?,

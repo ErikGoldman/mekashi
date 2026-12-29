@@ -1,0 +1,231 @@
+//! Everything that the batcher does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. A step without
+//! a confirmation may have happened or not, so nothing may count on it. The `requires` of each function
+//! says what must be confirmed before.
+
+use crate::calls::{ANNOUNCE_FILE, COUNT_RECORDS, CREATE_STATUS, LOAD, LOG, MARK_BODIES, SAVE_FILE};
+use messages::{split_text, split_u8};
+use raw_files::skip_record;
+use stages::{UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+#[derive(Drop)]
+pub struct Message {
+    /// How often the queue has delivered it, this time included.
+    pub attempt: u32,
+    pub content: Content,
+}
+
+#[derive(Drop)]
+pub enum Content {
+    /// The service could not read it this time.
+    NotLoaded,
+    /// Nobody can ever read it.
+    Unusable,
+    Loaded(Log),
+}
+
+#[derive(Drop)]
+pub struct Log {
+    pub source: Vec<u8>,
+    /// The record as it is in a raw file.
+    pub record: Vec<u8>,
+}
+
+/// Messages of the queue, and what is confirmed so far. A message is named by its place in the batch.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    messages: Vec<Message>,
+    /// Messages whose file the batcher tried to save, whatever came of it.
+    tried: Vec<u32>,
+    /// Messages in the last file that was saved.
+    members: Vec<u32>,
+    /// How far that file is. 0 is not saved, 1 saved, 2 has a status, 3 announced, 4 counted.
+    step: u8,
+    /// Messages whose file is saved, has a status, is announced and counted, and whose waiting bodies are
+    /// marked.
+    finished: Vec<u32>,
+    ghost few: { length messages < 2 ^ 32 },
+}
+
+impl Batch {
+    pub fn messages(&self) -> &[Message]
+        ensures { result.now ≡ self.now.messages }
+    {
+        &self.messages
+    }
+
+    pub fn tried(&self) -> &[u32]
+        ensures { result.now ≡ self.now.tried }
+    {
+        &self.tried
+    }
+
+    pub fn finished(&self) -> &[u32]
+        ensures { result.now ≡ self.now.finished }
+    {
+        &self.finished
+    }
+}
+
+/// Waits for the next batch and loads its messages. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    let mut messages = Vec::new();
+    for &attempt in &attempts {
+        let content = load(request_id, messages.len() as u32);
+        messages.push(Message { attempt, content });
+    }
+    Some(Batch {
+        request_id,
+        messages,
+        tried: Vec::new(),
+        members: Vec::new(),
+        step: 0,
+        finished: Vec::new(),
+    })
+}
+
+#[partial]
+#[unconfined]
+fn load(request_id: u64, message: u32) -> Content
+    ensures { specs.HoldsRecord result }
+{
+    let mut call = begin_call(request_id, LOAD);
+    call.extend_from_slice(&message.to_le_bytes());
+    match exchange(&call) {
+        Some(reply) => read_content(&reply),
+        None => Content::NotLoaded,
+    }
+}
+
+fn read_content(reply: &[u8]) -> Content
+    ensures { specs.HoldsRecord result }
+{
+    match split_u8(reply) {
+        Some((UNUSABLE, _)) => Content::Unusable,
+        Some((LOG, bytes)) => read_log(bytes),
+        _ => Content::NotLoaded,
+    }
+}
+
+fn read_log(bytes: &[u8]) -> Content
+    ensures { specs.HoldsRecord result }
+{
+    let Some((source, record)) = split_text(bytes) else {
+        return Content::NotLoaded;
+    };
+    match skip_record(record) {
+        Some([]) => Content::Loaded(Log { source: source.to_vec(), record: record.to_vec() }),
+        _ => Content::NotLoaded,
+    }
+}
+
+/// Saves a raw file with the records of `members`, compressed. A second try finds the same file.
+#[partial]
+#[unconfined]
+pub fn save_file(batch: &mut Batch, members: Vec<u32>, bytes: &[u8]) -> bool
+    requires { specs.IsFile batch.old.messages members bytes.now }
+    ensures { batch.new ≡ specs.after_saving result members batch.old }
+{
+    let is_done = match saving_call(batch.request_id, &members, bytes) {
+        Some(call) => carry_out(&call),
+        None => false,
+    };
+    batch.tried.extend_from_slice(&members);
+    if is_done {
+        batch.members = members;
+        batch.step = 1;
+    } else {
+        batch.members = Vec::new();
+        batch.step = 0;
+    }
+    is_done
+}
+
+/// None if the file is too large for a message.
+fn saving_call(request_id: u64, members: &[u32], bytes: &[u8]) -> Option<Vec<u8>> {
+    let count = u32::try_from(members.len()).ok()?;
+    let length = u32::try_from(bytes.len()).ok()?;
+    let mut call = begin_call(request_id, SAVE_FILE);
+    call.extend_from_slice(&count.to_le_bytes());
+    for &member in members {
+        call.extend_from_slice(&member.to_le_bytes());
+    }
+    call.extend_from_slice(&length.to_le_bytes());
+    call.extend_from_slice(bytes);
+    Some(call)
+}
+
+/// Creates the parse status of the last file, in which every record waits.
+#[partial]
+#[unconfined]
+pub fn create_status(batch: &mut Batch) -> bool
+    requires { specs.AwaitsStatus batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, CREATE_STATUS)
+}
+
+/// Tells the parsers of the last file.
+#[partial]
+#[unconfined]
+pub fn announce_file(batch: &mut Batch) -> bool
+    requires { specs.AwaitsAnnouncement batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, ANNOUNCE_FILE)
+}
+
+/// Reports how much is in the last file.
+#[partial]
+#[unconfined]
+pub fn count_records(batch: &mut Batch) -> bool
+    requires { specs.AwaitsCount batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, COUNT_RECORDS)
+}
+
+/// Allows the deletion of the large bodies that waited outside the queue and are in the last file now.
+#[partial]
+#[unconfined]
+pub fn mark_bodies(batch: &mut Batch) -> bool
+    requires { specs.AwaitsMarks batch.old }
+    ensures { batch.new ≡ specs.after_marking result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, MARK_BODIES));
+    if is_done {
+        batch.finished.extend_from_slice(&batch.members);
+        batch.members = Vec::new();
+        batch.step = 0;
+    }
+    is_done
+}
+
+/// Tells the queue what to do with each message. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch 0 batch.messages }
+{
+    answer_destinations(batch.request_id, destinations)
+}
+
+#[partial]
+#[unconfined]
+fn advance(batch: &mut Batch, call: u8) -> bool
+    requires { batch.old.step < 5 }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, call));
+    if is_done {
+        batch.step += 1;
+    }
+    is_done
+}

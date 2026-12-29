@@ -3,18 +3,26 @@
 | Program | State |
 | --- | --- |
 | V2 `raw_retention` | Proved, tested from outside, and ready for a service |
-| V3 `record_framing` | The same |
 | V4 `commit_planner` | The same |
 | V7 `batch_disposition` | The same |
 | V17 `inbox_cleanup` | The same |
-| V18 `batch_split` | The same |
-| V19 `parse_accounting` | The same |
 | V20 `commit_trace` | Proved and tested from outside. Only tests use it |
 | V21 `ingest_trace` | The same |
+| V22 `batcher` | Proved, tested from outside, and used by Ingest, `make local` and the chaos test |
+| V23 `parse_worker` | The same for Parsers |
 | V1, V5, V6 | Not started. Their stages do not exist |
 
 - `messages/` has what every program needs: splitting a request, reading numbers, texts and lists, and
   messages on standard input and output. `lemmas/Lists.antt` proves that a list can be read in only one way.
+- `raw_files/` has the format of raw files, which V22 and V23 share.
+- `stages/` has what every program that runs a stage needs: receiving a batch, and calls to the service.
+- `batcher/` and `parse_worker/` show how a program runs a whole stage. Only `outside.rt` reaches other systems, and only it can
+  change a `Batch`. Each function there says in `requires` what must be confirmed before, and in `ensures` what
+  is known after. The program calls the service over standard input and output, so the verdict covers the
+  finished machine code. If it were linked with Rust, a verdict would cover only the code before
+  translation, and a memory error in any Rust library could break it.
+- `calls.rt`, `replies.rt`, `format.rt` and `limits.rt` have numbers that both sides need. Rust compiles these very
+  files too, with `#[path]`, so nothing is written twice. They may hold only constants of plain numbers.
 - `commits/` has the rule for versions, which V4 and V20 share.
 - `ingest_trace/` and `commit_trace/` show how to prove a protocol between processes: the steps in `specs/`,
   what they guarantee in `proofs/Meaning.antt`, and a program that checks a record of real steps. Start with
@@ -26,7 +34,8 @@
   `batch_disposition/` shows it for a request with lists.
   Break the code on purpose to see that the build refuses it.
 
-`local/` still uses the stand-ins, so that `make local` does not need the Rattle compiler. The tests
-compare each stand-in with its proved program.
+`local/` uses the two proved stages, which have no second version in Rust, so `make local` needs the Rattle
+compiler. It still uses stand-ins for the programs that only decide. The tests compare each stand-in with its
+proved program.
 
 While you edit a proof, `cd core && bazel run //raw_retention:raw_retention.dev` takes about 2 seconds.

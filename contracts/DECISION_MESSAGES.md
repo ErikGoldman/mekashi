@@ -3,13 +3,13 @@
 Each module of the verified core is one program. A Rust service starts it, writes requests to its
 standard input and reads replies from its standard output. This file describes the bytes. The fields
 of each question and answer are in `crates/siem-contracts/src/decisions/messages.rs`, and
-`suite/decisions.json` has known answers for every program.
+`suite/decisions.json` has known answers for every program that only decides.
 
 ## Rules
 
 - The service sends one request and waits for its reply before it sends the next.
 - The program answers every request it can frame. It exits when its input ends.
-- The program keeps nothing between requests. All state is in the question and the answer.
+- The program keeps nothing between requests.
 - After a timeout or a bad reply the service stops the program and starts a new one. A late reply
   could otherwise be taken for the next answer.
 - A program writes nothing else to standard output. Standard error is for people.
@@ -48,18 +48,35 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | --- | --- | --- |
 | V1 | `spend_counter` | Lets the work go on and raises an alarm |
 | V2 | `raw_retention` | Keeps the raw object |
-| V3 | `record_framing` | Encoding: keeps the messages queued. Decoding: retries, and never skips the object |
 | V4 | `commit_planner` | Retries the batch and commits nothing |
 | V5 | `parser_promotion` | Does not promote |
 | V6 | `escalation` | Leaves the group unreviewed, and retries |
 | V7 | `batch_disposition` | Retries every message |
 | V17 | `inbox_cleanup` | Keeps the copy |
-| V18 | `batch_split` | Stores nothing, and retries the messages |
-| V19 | `parse_accounting` | Hands on nothing, and retries the raw object |
 | V20 | `commit_trace` | Fails the test. No service asks it |
 | V21 | `ingest_trace` | The same |
+| V22 | `batcher` | Retries every message. It runs a whole stage, as below |
+| V23 | `parse_worker` | The same |
 
-V8, V10 to V14 and V16 have no messages yet. There is no V9 or V15. Their workstream proposes them with Workstream D.
+V8, V10 to V14 and V16 have no messages yet. There is no V3, V9, V15, V18 or V19. Their workstream proposes them with Workstream D.
+
+## Programs that run a stage
+
+Such a program also calls the service while it handles a request. The types are in
+`crates/siem-contracts/src/decisions/stages.rs`. Rust and Rattle read the numbers of the calls and replies from
+the same files, `calls.rt` of each program and `core/stages/src/replies.rt`.
+
+| Bytes | Message of the program | Reply of the service |
+| --- | --- | --- |
+| 4 | Length of the rest | The same |
+| 8 | Request ID | Not present |
+| 1 | 0: the outcome follows. 1: refused. 2: a call follows | Not present |
+| ... | Outcome or call | The reply to that call |
+
+- The program waits for the reply to each call before it does anything else.
+- The service says "done" only if it knows that the step happened. After any error it says "not done".
+- If the service has to stop, it stops the program too. Every step can be repeated.
+- The time limit is for each answer or call of the program. It leaves out the time that the service takes.
 
 ## Known answers
 

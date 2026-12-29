@@ -25,6 +25,9 @@
 
 - **The order of the steps is proved to lose nothing.** `core/PROPERTIES.md` says which step needs which, and
   the chaos test checks that Ingest keeps to it.
+- **The proved program `core/batcher` runs the batcher.** Rust only carries out its calls, in
+  `batch_services.rs`. The program takes one batch at a time, so a second batch in the same process waits.
+  There is no second version in Rust, because two could differ.
 
 ## Deleting raw objects
 

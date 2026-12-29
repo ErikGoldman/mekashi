@@ -1,0 +1,14 @@
+//! The numbers of the calls and replies between this program and its service. Rust reads this very file, so
+//! it may hold only what both languages understand.
+
+pub const LOAD: u8 = 0;
+pub const PARSE: u8 = 1;
+pub const SAVE_FAILURES: u8 = 2;
+pub const ANNOUNCE_FAILURES: u8 = 3;
+pub const SAVE_EVENTS: u8 = 4;
+pub const ANNOUNCE_EVENTS: u8 = 5;
+pub const COUNT_RECORDS: u8 = 6;
+
+/// The other replies are in `stages/src/replies.rt`.
+pub const RAW_FILE: u8 = 3;
+pub const OUTPUT: u8 = 4;

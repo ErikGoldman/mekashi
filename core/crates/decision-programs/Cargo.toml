@@ -13,6 +13,7 @@ finished-programs = []
 
 [dependencies]
 async-trait = "0.1.95"
+borsh = "1.9.0"
 siem-contracts = { version = "1.0.0", path = "../../../contracts/crates/siem-contracts" }
 tokio = { version = "1.55.1", features = ["io-util", "process", "sync", "time"] }
 tracing = "0.1.45"
@@ -21,8 +22,19 @@ tracing = "0.1.45"
 name = "finished_programs"
 required-features = ["finished-programs"]
 
+[[test]]
+name = "batcher"
+required-features = ["finished-programs"]
+
+[[test]]
+name = "parse_worker"
+required-features = ["finished-programs"]
+
+[[test]]
+name = "stages"
+required-features = ["finished-programs"]
+
 [dev-dependencies]
-borsh = "1.9.0"
 fastrand = "2.5.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

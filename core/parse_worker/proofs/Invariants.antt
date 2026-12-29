@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.parse_worker.crate.given use
+    destinations-given, output-is_complete-given, output-read_all_failed-given, output-read_all_parsed-given
+use Rattle.parse_worker.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use all_bytes
+
+abbrev pub output-is_complete {𝓁} : output-is_complete-given {𝓁, _}
+output-is_complete = record {
+  loop-index = λ now.
+    specs.accounts (now.record_count - now.index) now.index now.parsed.now now.failed.now now.events_left
+    ≡ specs.is_complete now.record_count now.output.now;
+}
+
+abbrev pub output-read_all_parsed {𝓁} : output-read_all_parsed-given {𝓁, _}
+output-read_all_parsed = record {
+  loop-_i = λ now. (length now.all ≡ now._i)
+    × (now.bytes.now ≡ all_bytes specs.parsed_bytes now.all ++ now.rest.now);
+}
+
+abbrev pub output-read_all_failed {𝓁} : output-read_all_failed-given {𝓁, _}
+output-read_all_failed = record {
+  loop-_i = λ now. (length now.all ≡ now._i)
+    × (now.bytes.now ≡ all_bytes specs.index_bytes now.all ++ now.rest.now);
+}
+
+abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
+destinations = record {
+  loop-attempt = λ now.
+    now.destinations ++ specs.destinations now.attempt-iterator.left now.attempt-iterator.right
+    ≡ specs.destinations now.batch.now.attempts now.batch.now.ended;
+}

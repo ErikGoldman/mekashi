@@ -29,22 +29,11 @@ The rule in the proof language is `MayDelete` in `raw_retention/specs/Lib.antt`.
 
 An object without records may be deleted when its time is over. No stage writes such an object.
 
-## Packing raw files (V3): proved
-
-| Promise | Without it |
-| --- | --- |
-| Unpacking a packed file gives the same records in the same order | Logs are lost or mixed up |
-| Unpacking gives records only for bytes that packing could have written, and calls everything else damaged | Damage could pass as data |
-| Two different lists of records never give the same bytes | One file could stand for two histories |
-| Packing refuses only a batch whose packed form is 4 GiB or more | It could refuse everything, and the queue would fill up |
-
-Compression and the digest of the stored file are outside of this proof. A test unpacks what was stored.
-
 ## Retry or give up (V7): proved
 
 A stage says two things separately: what each message carries, and what its writes saved. The program
-matches the two. For Ingest an item is the digest of a record, and for Parsers it is the ID of a raw
-object.
+matches the two. Only Storage asks it, and an item is the ID of a raw object. Ingest and Parsers do
+not need it, because V22 and V23 decide it there.
 
 | Outcome | Exactly if |
 | --- | --- |
@@ -66,7 +55,7 @@ The rule in the proof language is `destination` in `batch_disposition/specs/Lib.
 the program.
 
 The proof trusts the stage on one point: an item is reported as saved only after the store confirmed the
-write. For Ingest, the digests are taken before packing, and V3 promises that packing keeps every record.
+write.
 
 ## Deleting temporary copies of large requests (V17): proved
 
@@ -82,29 +71,6 @@ A copy may be deleted exactly if both are true:
 
 35 is longer than any supported queue keeps a message. The number comes from `KEEP_INBOX_DAYS` in Ingest,
 and the proof holds for any number.
-
-## Splitting a batch (V18): proved
-
-| Promise | Without it |
-| --- | --- |
-| The groups, one after the other, are exactly the records | A record is retried forever or stored twice |
-| No group is empty | Ingest would write a file without records |
-| A group is within the size limit, unless it is one record that is too large by itself | Its raw file cannot be written |
-| A group ends only if the next record would not fit | One tiny file per record would pass, and storage gets slow and expensive |
-
-## Accounting of parsed records (V19): proved
-
-The parser worker hands on its output only if the program says "complete".
-
-| Promise | Without it |
-| --- | --- |
-| "Complete" means that every record has events or one failure, never both and never neither | A log disappears without a trace |
-| "Complete" means that no event or failure belongs to a record that does not exist | Events could point to nothing |
-| "Complete" means that the number of events is the sum over the records | Trends and alarms show something that did not happen |
-| It says "incomplete" only if one of these is false, or a list is out of order | Nothing would ever be handed on |
-
-The worker says which records gave how many events. The number of events is counted from the list that is
-handed on, so an event that gets lost in between is noticed. An event that is replaced by another is not.
 
 ## Which parser's events are in the table (V4): proved
 
@@ -124,6 +90,54 @@ words that do not follow the program. Names are compared as bytes.
 The proof trusts Storage on two points: it asks about the version that is in the table now, and "replace"
 takes away the old rows in the same step. The table refuses a commit that is based on an older state, and
 `local/crates/local-pipeline/tests/chaos/` tests both.
+
+## Moving logs from the queue into raw files (V22): proved
+
+Here the program is the stage itself, and not only a decision. It is written in Rattle, decides every step,
+and calls the Rust service for everything outside: loading a log, saving a file, creating its status, telling
+the parsers, counting, and marking waiting bodies. It notes a step only if the service confirmed it.
+
+| Promise | Without it |
+| --- | --- |
+| "Succeeded" means that a file with this log was saved, then got its status, and was then announced and counted, and its waiting bodies were marked | A log is lost |
+| That file is the packed form of whole records, and the log is one of them | A file could be announced that lacks the log |
+| A file has logs of only one source | Logs would show up under another source |
+| A file is within the size limit, unless it is one log that is too large by itself | It cannot be written |
+| A step that failed, or whose outcome is not known, never counts as done | A message could be finished too early |
+| Every loaded log is in a file that the program tries to save | A log would be retried without a try |
+| A log is given up only if nobody can read it, or after 20 attempts of which this one was made | A log could be set aside without a try |
+
+The rule for each step is its `requires` in `batcher/src/outside.rt`. A program that takes the steps in another
+order does not build. `batcher/proofs/Meaning.antt` proves the first, second and last promise from these rules, in
+words that do not follow the program.
+
+**The proof trusts the service**: "done" has to mean that it is done, and the log that it loads has to be the
+one in the message. It also trusts the code that reads and writes the messages between the two. The chaos
+test checks the real service. The proof does not say that a file is as full as possible, or that a batch ever
+ends. `make check-core` tests both with the finished program.
+
+## Turning raw files into events (V23): proved
+
+This program also runs its whole stage. It loads a raw file, unpacks it, gives its records to the parser, and
+checks that each one is accounted for. Then it hands on the failures, after them the events, and then the counts.
+
+| Promise | Without it |
+| --- | --- |
+| "Succeeded" means that all steps were confirmed for the raw file of this message, in this order | A raw file is never parsed |
+| The parser gets all records of a whole file, as many as Ingest announced | Damage could pass as data, or logs would be missing |
+| If the file is what V22 packed, these are the very records that went into it | Logs could be mixed up |
+| Nothing is handed on unless every record gave events or one failure, never both and never neither | A log disappears without a trace |
+| No event or failure belongs to a record that does not exist, and the number of events is the sum over the records | Events could point to nothing, and trends would be wrong |
+| Failures are handed on before the events | Storage would see a file as parsed while its failures are missing |
+| A message is given up only if nobody can read it, or after 20 attempts | A raw file could be set aside too early |
+
+The steps are in `parse_worker/src/outside.rt`, and `parse_worker/proofs/Meaning.antt` has the promises. The third
+one closes a gap: it says that what V22 packs is what V23 unpacks. Both use the format in `raw_files/`.
+
+**The proof trusts the service**, as for V22. It loads the right file, gives the records to the right parser,
+and what it saves is what it reported. An event that gets lost in the parser's output is noticed. An event that is
+replaced by another is not. The proof does not say whether a damaged file is always refused. Tests with the finished
+program do.
 
 ## From the sender to the parsers (V21): proved
 
@@ -158,7 +172,8 @@ It assumes that the queue keeps a message until it is finished, and that blob st
 what they confirmed. It does not promise that a message is ever finished. It also leaves out the deletion of
 raw files, because nothing marks a log as parsed yet. The chaos test fails if a raw file is deleted.
 
-**The Rust code is tested against the protocol, not proved**, in the same way as for V20 below.
+The Rust code is tested against the protocol, not proved, in the same way as for V20 below. The part between
+the queue and the parsers is also proved in the program that runs it (V22).
 
 ## Between the queue, Storage and the events table (V20): proved
 
@@ -198,10 +213,12 @@ cover the tables for parse failures and counts.
 
 ## What no proof here covers
 
-- **The other hand-overs between processes**: from a raw file to its parsed events, the counts and the parse
-  failures, and the deletion of raw files. `make chaos` tests them with random errors, crashes,
+- **The other hand-overs between processes**: how the counts and the parse failures get into their tables, and
+  the deletion of raw files. `make chaos` tests them with random errors, crashes,
   repeats and other orders at every call between two processes.
 - **Whether the facts are true.** Rust collects them. If it says that a pending record is parsed, a
   proved program allows the deletion.
+- **One promise from the sender to the events table.** V21, V22, V23 and V20 each cover a part. That the parts fit
+  together is not proved.
 - **Foreign code**: the database, compression, SHA-256 and the parser language.
 - **Whether a parser understands a log.** Examples test that.

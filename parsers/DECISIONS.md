@@ -12,6 +12,8 @@
   way are one problem to repair. The place in the program is part of it.
 - **Failures are staged before the batch is announced**, so that Storage never sees a batch whose
   failures are missing.
+- **The proved program `core/parse_worker` runs the worker.** It hands on nothing unless every record is
+  accounted for. It takes one batch at a time, and there is no second version in Rust.
 - **A parser does not mark a record as parsed.** That needs committed events, and only Storage knows
   about them.
 - **Starter parsers keep fields that they do not know** in `unmapped`. They refuse a body that has one

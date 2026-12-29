@@ -45,7 +45,7 @@ impl<T: BlobStore> BlobStore for Recorded<T> {
         if path.starts_with("inbox/") {
             self.journal.logs.body(BodySaved, path);
         } else if path.starts_with("raw/") {
-            let record_ids = record_ids_in(data).await;
+            let record_ids = record_ids_in(data);
             self.journal.logs.file_saved(path, record_ids);
         }
         Ok(())

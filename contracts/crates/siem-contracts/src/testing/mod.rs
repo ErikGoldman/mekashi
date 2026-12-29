@@ -11,14 +11,14 @@ mod memory;
 mod model;
 mod query;
 mod queue;
+mod raw_files;
 pub mod suite;
 
 pub use budget::FakeBudget;
 pub use chaos::{Chaos, Coverage, Trouble};
 pub use decisions::{
-    FakeDecisionProgram, UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedCommitTrace,
-    UnverifiedDisposition, UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedIngestTrace,
-    UnverifiedRetention, UnverifiedSplit,
+    FakeDecisionProgram, UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition,
+    UnverifiedInboxCleanup, UnverifiedIngestTrace, UnverifiedRetention,
 };
 pub use faults::{FaultTiming, Faults};
 pub use faulty::Faulty;
@@ -26,3 +26,4 @@ pub use memory::{ManualClock, MemoryBlobStore, MemoryKv, MemorySecrets};
 pub use model::FakeModelGateway;
 pub use query::FakeQueryEngine;
 pub use queue::MemoryQueue;
+pub use raw_files::{pack, unpack};

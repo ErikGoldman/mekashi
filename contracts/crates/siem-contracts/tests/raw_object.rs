@@ -3,11 +3,10 @@
 mod fixture_files;
 
 use serde_json::json;
-use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion};
 use siem_contracts::raw_object::{
     MAX_FRAMED_BYTES, RawObjectError, RawRecord, StoredObject, compress, decompress, path,
 };
-use siem_contracts::testing::UnverifiedFraming;
+use siem_contracts::testing::{pack, unpack};
 use siem_contracts::{Envelope, Id, RawObjectRef, SourceId};
 
 use fixture_files::{contracts, matches_file};
@@ -28,14 +27,6 @@ fn records(source: &str) -> Vec<RawRecord> {
         .collect()
 }
 
-async fn frame(records: Vec<RawRecord>) -> Vec<u8> {
-    let question = FramingQuestion::Encode(records);
-    match UnverifiedFraming.ask(&question).await.unwrap() {
-        FramingAnswer::Encoded(framed) => framed,
-        other => panic!("{other:?}"),
-    }
-}
-
 fn reference(source: &str, stored: &StoredObject) -> RawObjectRef {
     let envelopes = envelopes(source);
     let source_id = SourceId::try_from(source).unwrap();
@@ -53,10 +44,10 @@ fn reference(source: &str, stored: &StoredObject) -> RawObjectRef {
     .unwrap()
 }
 
-#[tokio::test]
-async fn golden_raw_objects_match_their_envelopes() {
+#[test]
+fn golden_raw_objects_match_their_envelopes() {
     for source in ["cloudtrail", "google_workspace", "syslog"] {
-        let framed = frame(records(source)).await;
+        let framed = pack(&records(source));
         let stored = compress(&framed).unwrap();
         let mut reference = serde_json::to_string_pretty(&reference(source, &stored)).unwrap();
         reference.push('\n');
@@ -67,16 +58,11 @@ async fn golden_raw_objects_match_their_envelopes() {
     }
 }
 
-#[tokio::test]
-async fn a_stored_object_gives_back_every_envelope() {
-    let stored = compress(&frame(records("syslog")).await).unwrap();
+#[test]
+fn a_stored_object_gives_back_every_envelope() {
+    let stored = compress(&pack(&records("syslog"))).unwrap();
     let framed = decompress(&stored.bytes, &stored.sha256).unwrap();
-    let answer = UnverifiedFraming
-        .ask(&FramingQuestion::Decode(framed))
-        .await;
-    let Ok(FramingAnswer::Decoded(decoded)) = answer else {
-        panic!("{answer:?}");
-    };
+    let decoded = unpack(&framed).unwrap();
     for (record, envelope) in decoded.iter().zip(envelopes("syslog")) {
         let header = record.envelope_header().unwrap();
         assert_eq!(header.record_id, envelope.record_id);

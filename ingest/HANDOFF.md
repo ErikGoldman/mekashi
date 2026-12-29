@@ -14,6 +14,6 @@
 | Missing | Waits for |
 | --- | --- |
 | A program to deploy, and tests on a real cloud, including a burst from idle | The cloud adapters (B) |
-| The real V2, V3 and V7. Tests use the unverified stand-ins from `siem-contracts` | The core (D) |
+| The real V2 and V17. Tests use the unverified stand-ins from `siem-contracts` | The core (D) |
 | Raw data that is really deleted | A record counts as parsed only when its events are committed, and nothing marks it yet. See the gaps in `contracts/HANDOFF.md`. Until then every raw object stays |
 | Charts for users | Console (L). The local page shows them for developers |

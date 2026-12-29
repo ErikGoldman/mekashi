@@ -1,6 +1,6 @@
 //! The byte format of a raw object. `contracts/RAW_OBJECTS.md` describes it.
 //!
-//! The verified core frames records (V3). This module does what the core cannot: it compresses the
+//! The verified core packs and unpacks records. This module does what the core cannot: it compresses the
 //! framed bytes, and checks their digest before anything reads them.
 
 use std::io::Read;
@@ -12,11 +12,10 @@ use borsh::{BorshDeserialize, BorshSerialize};
 use crate::identity::sha256;
 use crate::{BlobPath, Envelope, EnvelopeBody, EnvelopeHeader, Id, Sha256, SourceId, Timestamp};
 
-/// First bytes of a framed object. The digit is the format version.
-pub const MAGIC: [u8; 8] = *b"SIEMRAW1";
+#[path = "../../../../core/raw_files/src/format.rt"]
+mod format;
 
-/// Largest framed object, before compression. Ingest starts a new object before it gets here.
-pub const MAX_FRAMED_BYTES: usize = 64 * 1024 * 1024;
+pub use format::{MAGIC, MAX_FILE_BYTES as MAX_FRAMED_BYTES};
 
 const COMPRESSION_LEVEL: i32 = 3;
 
@@ -110,12 +109,6 @@ impl RawRecord {
             content_type: envelope.content_type,
         })?;
         Ok(Self { header, body })
-    }
-
-    /// Identifies the record. The length keeps the header and the body apart.
-    pub fn digest(&self) -> Sha256 {
-        let header_length = (self.header.len() as u64).to_le_bytes();
-        sha256(&[&header_length, &self.header[..], &self.body].concat())
     }
 
     pub fn envelope_header(&self) -> Result<EnvelopeHeader, RawObjectError> {

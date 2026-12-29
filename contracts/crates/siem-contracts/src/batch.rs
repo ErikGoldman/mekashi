@@ -1,7 +1,30 @@
 use crate::decisions::{
-    BatchDisposition, BatchFacts, DecisionProgram, Destination, MessageFacts, Progress, SavedItem,
+    BatchDisposition, BatchFacts, BatchStart, DecisionProgram, Destination, MessageFacts,
+    ProgramFailure, Progress, SavedItem, Services, StageLogic, StageProgram,
 };
 use crate::interfaces::{Disposition, Message};
+
+/// Lets the program of a stage handle a batch. If the program fails, the whole batch is retried.
+pub async fn run_stage<S: StageLogic>(
+    program: &dyn StageProgram<S>,
+    services: &mut dyn Services<S>,
+    messages: &[Message],
+) -> Disposition {
+    let start = BatchStart {
+        attempts: messages.iter().map(|message| message.attempt).collect(),
+    };
+    let destinations = match program.run(&start, services).await {
+        Ok(plan) if plan.destinations.len() == messages.len() => Ok(plan.destinations),
+        Ok(_) => Err(ProgramFailure::BadReply),
+        Err(error) => Err(error),
+    };
+    let destinations = destinations.unwrap_or_else(|error| {
+        let program = S::PROGRAM;
+        tracing::error!(%error, program, "alarm: a stage failed, so the batch is retried");
+        vec![Destination::Retry; messages.len()]
+    });
+    Disposition::from_destinations(messages, &destinations)
+}
 
 /// Records what happens to a batch of messages, for V7 to decide on.
 ///
@@ -30,11 +53,6 @@ impl<'a> BatchLog<'a> {
     /// `item` identifies what the message carries.
     pub fn tried(&mut self, index: usize, item: impl Into<Vec<u8>>) {
         self.facts[index].item = item.into();
-        self.facts[index].progress = Progress::Tried;
-    }
-
-    /// The message failed before it was known what it carries.
-    pub fn not_loaded(&mut self, index: usize) {
         self.facts[index].progress = Progress::Tried;
     }
 
@@ -68,8 +86,15 @@ impl<'a> BatchLog<'a> {
                 vec![Destination::Retry; self.messages.len()]
             }
         };
-        let mut disposition = Disposition::default();
-        for (message, destination) in self.messages.iter().zip(destinations) {
+        Disposition::from_destinations(self.messages, &destinations)
+    }
+}
+
+impl Disposition {
+    /// `destinations` has one for each message, in the same order.
+    pub fn from_destinations(messages: &[Message], destinations: &[Destination]) -> Self {
+        let mut disposition = Self::default();
+        for (message, destination) in messages.iter().zip(destinations) {
             let list = match destination {
                 Destination::Succeeded => &mut disposition.succeeded,
                 Destination::Retry => &mut disposition.retry,

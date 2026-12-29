@@ -2,8 +2,9 @@
 
 ## What works
 
-- The parse worker, on the portable interfaces, and starter parsers for CloudTrail, Google Workspace
-  and syslog. They reproduce the golden events exactly.
+- The parse worker, on the portable interfaces. The proved program `core/parse_worker` runs it, and Rust
+  carries out its calls in `parse_services.rs`.
+- Starter parsers for CloudTrail, Google Workspace and syslog. They reproduce the golden events exactly.
 - Tests inject errors before and after each read and write, and deliver messages twice. The output
   stays the same.
 - `local/` runs it as a real program and kills it again and again. Every accepted record still becomes

@@ -1,0 +1,89 @@
+//! How a program that runs a stage talks with its service. `contracts/DECISION_MESSAGES.md` describes it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod replies;
+
+use messages::{begin_answer, read_message, refuse, split_request, split_u8, split_u32, write_message};
+
+pub use replies::{DONE, UNUSABLE};
+
+/// After the request ID, for a message that is neither an answer nor a refusal.
+const IS_CALL: u8 = 2;
+
+/// Waits for the next batch. Gives the request's ID, and for each message how often the queue has delivered it.
+/// None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_attempts() -> Option<(u64, Vec<u32>)>
+    ensures { specs.HasFew result }
+{
+    loop {
+        let message = read_message()?;
+        if let Some(request) = read_request(&message) {
+            return Some(request);
+        }
+        if !write_message(&refuse(&message)) {
+            return None;
+        }
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Vec<u32>)>
+    ensures { specs.HasFew result }
+{
+    let (request_id, question) = split_request(message)?;
+    let (count, bytes) = split_u32(question)?;
+    let mut attempts = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (attempt, after) = split_u32(rest)?;
+        attempts.push(attempt);
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return None;
+    }
+    Some((request_id, attempts))
+}
+
+/// Tells the queue what to do with each message. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn answer_destinations(request_id: u64, destinations: &[u8]) -> bool
+    requires { length destinations.now < 2 ^ 32 }
+{
+    let mut answer = begin_answer(request_id);
+    answer.extend_from_slice(&(destinations.len() as u32).to_le_bytes());
+    answer.extend_from_slice(destinations);
+    write_message(&answer)
+}
+
+pub fn begin_call(request_id: u64, call: u8) -> Vec<u8> {
+    let mut message = Vec::new();
+    message.extend_from_slice(&request_id.to_le_bytes());
+    message.push(IS_CALL);
+    message.push(call);
+    message
+}
+
+/// False unless the service confirms it.
+#[partial]
+#[unconfined]
+pub fn carry_out(call: &[u8]) -> bool {
+    match exchange(call) {
+        Some(reply) => matches!(split_u8(&reply), Some((DONE, []))),
+        None => false,
+    }
+}
+
+/// None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn exchange(call: &[u8]) -> Option<Vec<u8>> {
+    if !write_message(call) {
+        return None;
+    }
+    read_message()
+}

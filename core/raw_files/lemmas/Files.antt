@@ -1,0 +1,37 @@
+-- The bytes of a list of records can be taken apart in only one way.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes, text_bytes
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_list, same_text, split_same
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+from Rattle.raw_files.specs use ListFits, Record, RecordFits, list_bytes, magic, packed, record_bytes
+
+pub record_shows_end : ShowsEnd record_bytes RecordFits
+record_shows_end a b r s fit_a fit_b same =
+    let header = same_text a.header b.header (text_bytes a.body ++ r) (text_bytes b.body ++ s) fit_a.0 fit_b.0
+      (grind (same, append_assoc)) in
+    let body = same_text a.body b.body r s fit_a.1 fit_b.1 header.1 in
+    (grind (header.0, body.0), body.1)
+
+pub same_records : (a b : List Record) → ListFits a → ListFits b → list_bytes a ≡ list_bytes b → a ≡ b
+same_records a b fit_a fit_b same =
+    let count = same_u32 (length a) (length b) _ _ fit_a.0 fit_b.0 same in
+    let list = same_list record_bytes RecordFits record_shows_end a b [] [] fit_a.1 fit_b.1 count.0
+      (grind (count.1, append-nil)) in
+    list.0
+
+pub same_packed : (a b : List Record) → ListFits a → ListFits b → packed a ≡ packed b → a ≡ b
+same_packed a b fit_a fit_b same =
+    same_records a b fit_a fit_b (split_same magic magic (list_bytes a) (list_bytes b) refl same).1

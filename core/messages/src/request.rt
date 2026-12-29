@@ -1,6 +1,5 @@
+use crate::limits::PROTOCOL_VERSION;
 use crate::{split_u16, split_u64};
-
-const PROTOCOL_VERSION: u16 = 1;
 
 /// Gives the request's ID and its question.
 pub fn split_request(message: &[u8]) -> Option<(u64, &[u8])>

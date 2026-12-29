@@ -4,20 +4,19 @@
 //! then moves queued bodies into raw objects and announces each one to Parsers. [`RawSweeper`] and
 //! [`InboxSweeper`] run on a schedule and delete what has served its purpose.
 
+mod batch_services;
 mod batcher;
 mod content_encoding;
 mod endpoint;
 mod http;
 mod inbox;
 mod raw_sweeper;
-mod raw_writer;
 
 pub use batcher::Batcher;
 pub use endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
 pub use http::router;
 pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS, load as load_inbox_body};
 pub use raw_sweeper::RawSweeper;
-pub use raw_writer::RawWriter;
 
 /// How many objects a sweeper deleted, and how many it could not check or delete. It tries those
 /// again on its next run.

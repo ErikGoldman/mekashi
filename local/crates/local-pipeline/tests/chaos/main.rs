@@ -6,7 +6,7 @@
 //!
 //! `CHAOS_SEED=7 cargo test -p local-pipeline --test chaos` repeats one run. `make chaos` makes many
 //! more of them, and starts at `CHAOS_FIRST_SEED`. A seed repeats almost everything: the parser runs on
-//! a thread of its own, so its timing can differ.
+//! a thread of its own and the batcher is a real process, so their timing can differ.
 
 mod journal;
 
@@ -18,20 +18,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use async_trait::async_trait;
+use decision_programs::built_programs;
 use futures::future::join_all;
 use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
 use local_pipeline::{LocalStage, Programs, Queues, Seams, install_local_settings};
 use parsers::{read_events, read_failures};
 use siem_contracts::decisions::{
-    BatchDisposition, BatchSplit, CommitPlanner, Decision, DecisionProgram, FramingAnswer,
-    FramingQuestion, InboxCleanup, ParseAccounting, RawRetention, RecordFraming,
+    BatchDisposition, Batching, CommitPlanner, Decision, DecisionProgram, InboxCleanup, Parsing,
+    RawRetention, StageLogic, StageProgram,
 };
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{
-    Chaos, Coverage, Faults, Faulty, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue,
-    UnverifiedFraming,
+    Chaos, Coverage, Faults, Faulty, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, unpack,
 };
 use siem_contracts::{
     ActiveParser, BatchCommitted, BlobPath, Event, RawObjectRef, RawObjectStatus, SourceId,
@@ -175,7 +175,7 @@ impl World {
     }
 
     async fn record_ids(&self, raw_object: &RawObjectRef) -> Vec<String> {
-        record_ids_in(&self.blobs.get(&raw_object.path).await.unwrap()).await
+        record_ids_in(&self.blobs.get(&raw_object.path).await.unwrap())
     }
 
     async fn visible<T, E: std::fmt::Debug>(
@@ -193,14 +193,9 @@ impl World {
     }
 }
 
-async fn record_ids_in(raw_file: &[u8]) -> Vec<String> {
+fn record_ids_in(raw_file: &[u8]) -> Vec<String> {
     let framed = decompress(raw_file, &sha256(raw_file)).unwrap();
-    let decoded = UnverifiedFraming
-        .ask(&FramingQuestion::Decode(framed))
-        .await;
-    let FramingAnswer::Decoded(records) = decoded.unwrap() else {
-        panic!("a raw file is damaged");
-    };
+    let records = unpack(&framed).expect("a raw file is never damaged");
     records
         .iter()
         .map(|record| record.envelope_header().unwrap().record_id.to_string())
@@ -220,13 +215,19 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
     ) -> Arc<dyn DecisionProgram<D>> {
         disturbed(&Arc::new(program), chaos, role, "program")
     }
-    let real = Programs::stand_ins();
+    fn disturb_stage<S: StageLogic>(
+        program: Arc<dyn StageProgram<S>>,
+        chaos: &Arc<Chaos>,
+        role: Role,
+    ) -> Arc<dyn StageProgram<S>> {
+        disturbed(&Arc::new(program), chaos, role, "program")
+    }
+    let real = Programs::with_stand_ins(&built_programs());
     Programs {
+        batcher: disturb_stage(real.batcher, chaos, role),
+        parse_worker: disturb_stage(real.parse_worker, chaos, role),
         retention: disturb(real.retention, chaos, role),
         cleanup: disturb(real.cleanup, chaos, role),
-        framing: disturb(real.framing, chaos, role),
-        split: disturb(real.split, chaos, role),
-        accounting: disturb(real.accounting, chaos, role),
         planner: disturb(real.planner, chaos, role),
         disposition: disturb(real.disposition, chaos, role),
     }
@@ -649,6 +650,7 @@ impl Handler for Heard {
 
 fn run(seed: u64, coverage: &Coverage) {
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
@@ -667,9 +669,8 @@ fn assert_each_is_used(seams: &[String]) {
     let programs = [
         RawRetention::PROGRAM,
         InboxCleanup::PROGRAM,
-        RecordFraming::PROGRAM,
-        BatchSplit::PROGRAM,
-        ParseAccounting::PROGRAM,
+        Batching::PROGRAM,
+        Parsing::PROGRAM,
         CommitPlanner::PROGRAM,
         BatchDisposition::PROGRAM,
     ];

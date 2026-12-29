@@ -2,9 +2,9 @@
 # rustup installs cargo here, which is not always on the PATH.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: local setup setup-core check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports chaos
+.PHONY: local setup setup-core stages check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports chaos
 
-local:
+local: stages
 	uv sync --all-packages --locked --quiet
 	cargo run --release -p local-pipeline
 
@@ -16,6 +16,10 @@ setup:
 setup-core:
 	core/setup.sh
 
+# The programs that run a stage. Needs `make setup-core` once.
+stages:
+	cd core && bazel build //batcher //parse_worker
+
 check: check-generated check-rust check-python check-typescript check-cloud-imports
 
 generate:
@@ -24,7 +28,7 @@ generate:
 check-generated:
 	uv run contracts-codegen --check
 
-check-rust:
+check-rust: stages
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 	cargo test --workspace --locked
@@ -40,13 +44,13 @@ check-typescript:
 	npm test --workspaces --if-present
 
 # Disturbs every call between processes in many more ways than `make check` does.
-chaos:
+chaos: stages
 	CHAOS_RUNS=$${CHAOS_RUNS:-2000} cargo test --locked -p local-pipeline --test chaos
 
 check-cloud-imports:
 	uv run check-cloud-imports
 
-# Proves the decision programs, and tests the finished ones. Needs `make setup-core` once.
+# Proves the programs, and tests the finished ones. Needs `make setup-core` once.
 check-core:
 	! grep -rnE 'proved|axioms' core --include=BUILD.bazel
 	cd core && bazel build //...

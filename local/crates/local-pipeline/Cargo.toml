@@ -12,11 +12,12 @@ workspace = true
 axum = "0.8.9"
 base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
+decision-programs = { path = "../../../core/crates/decision-programs" }
 ingest = { path = "../../../ingest/crates/ingest" }
 local-adapters = { path = "../../../adapters/crates/local-adapters" }
 serde_json = "1.0.157"
 parsers = { path = "../../../parsers/crates/parsers" }
-# "testing" has the stand-ins for the Rattle programs, so nobody needs the compiler for this.
+# "testing" has the stand-ins for the programs that only decide.
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 storage = { path = "../../../storage/crates/storage" }
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time"] }

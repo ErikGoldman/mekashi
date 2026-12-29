@@ -10,7 +10,7 @@
 - What a parser program gets and returns, and the columns of staged files, in `PARSERS.md`. Storage (H)
   has not reviewed the columns yet.
 - The raw object format, in `RAW_OBJECTS.md`, with a golden raw object and `RawObjectRef` per source.
-- The messages of V1 to V7 and V17 to V19, in `DECISION_MESSAGES.md`, with known answers.
+- The messages of every program, in `DECISION_MESSAGES.md`, with known answers.
   `core/HANDOFF.md` says which programs exist.
 - An example in each language: a Rust stage, a Python worker and browser code.
 

@@ -2,17 +2,14 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
-    Accounting, BatchDisposition, BatchFacts, BatchPlan, BatchSplit, CommitFacts, CommitPlan,
-    CommitPlanner, CommitTrace, Decision, DecisionProgram, Destination, FramingAnswer,
-    FramingQuestion, InboxCleanup, InboxDecision, InboxFacts, IngestStepKind, IngestTrace,
-    IngestTraceFacts, ParseAccounting, ParseOutput, ParserVersion, ProgramFailure, Progress,
-    RawRetention, RecordFraming, RecordState, RetentionDecision, RetentionFacts, SplitFacts,
-    SplitPlan, StepKind, TraceFacts, TraceVerdict,
+    BatchDisposition, BatchFacts, BatchPlan, CommitFacts, CommitPlan, CommitPlanner, CommitTrace,
+    Decision, DecisionProgram, Destination, InboxCleanup, InboxDecision, InboxFacts,
+    IngestStepKind, IngestTrace, IngestTraceFacts, ParserVersion, ProgramFailure, Progress,
+    RawRetention, RecordState, RetentionDecision, RetentionFacts, StepKind, TraceFacts,
+    TraceVerdict,
 };
-use crate::raw_object::{MAGIC, RawRecord};
 
 /// Gives planned answers and remembers the questions. Without a planned answer it fails, so a test
 /// also shows what its service does when the program is down.
@@ -46,37 +43,6 @@ impl<D: Decision> DecisionProgram<D> for FakeDecisionProgram<D> {
         self.questions.lock().unwrap().push(question.clone());
         let answer = self.answers.lock().unwrap().pop_front();
         answer.ok_or(ProgramFailure::Stopped)
-    }
-}
-
-/// Really frames records, so Ingest and Parsers can exchange raw objects without V3.
-#[derive(Clone, Copy)]
-pub struct UnverifiedFraming;
-
-#[derive(BorshSerialize, BorshDeserialize)]
-struct FramedObject {
-    magic: [u8; 8],
-    records: Vec<RawRecord>,
-}
-
-#[async_trait]
-impl DecisionProgram<RecordFraming> for UnverifiedFraming {
-    async fn ask(&self, question: &FramingQuestion) -> Result<FramingAnswer, ProgramFailure> {
-        Ok(match question {
-            FramingQuestion::Encode(records) => {
-                let object = FramedObject {
-                    magic: MAGIC,
-                    records: records.clone(),
-                };
-                let framed =
-                    borsh::to_vec(&object).map_err(|_| ProgramFailure::QuestionTooLarge)?;
-                FramingAnswer::Encoded(framed)
-            }
-            FramingQuestion::Decode(framed) => match borsh::from_slice::<FramedObject>(framed) {
-                Ok(object) if object.magic == MAGIC => FramingAnswer::Decoded(object.records),
-                _ => FramingAnswer::Damaged,
-            },
-        })
     }
 }
 
@@ -145,64 +111,6 @@ impl DecisionProgram<InboxCleanup> for UnverifiedInboxCleanup {
             InboxDecision::Delete
         } else {
             InboxDecision::Keep
-        })
-    }
-}
-
-/// Really splits batches, so the batcher can be tested without V18.
-#[derive(Clone, Copy)]
-pub struct UnverifiedSplit;
-
-#[async_trait]
-impl DecisionProgram<BatchSplit> for UnverifiedSplit {
-    async fn ask(&self, facts: &SplitFacts) -> Result<SplitPlan, ProgramFailure> {
-        let mut group_lengths = Vec::new();
-        let mut group_bytes = 0;
-        for &record_bytes in &facts.record_bytes {
-            let record_bytes = u128::from(record_bytes);
-            match group_lengths.last_mut() {
-                Some(length) if group_bytes + record_bytes <= u128::from(facts.max_bytes) => {
-                    *length += 1;
-                    group_bytes += record_bytes;
-                }
-                _ => {
-                    group_lengths.push(1);
-                    group_bytes = u128::from(facts.group_overhead) + record_bytes;
-                }
-            }
-        }
-        Ok(SplitPlan { group_lengths })
-    }
-}
-
-/// Really checks a parser's output, so the parse worker can be tested without V19.
-#[derive(Clone, Copy)]
-pub struct UnverifiedAccounting;
-
-#[async_trait]
-impl DecisionProgram<ParseAccounting> for UnverifiedAccounting {
-    async fn ask(&self, output: &ParseOutput) -> Result<Accounting, ProgramFailure> {
-        let is_ascending = output.parsed.is_sorted_by_key(|parsed| parsed.record_index)
-            && output.failed.is_sorted();
-        let parsed = output.parsed.iter().map(|parsed| parsed.record_index);
-        let mut accounted: Vec<u64> = parsed.chain(output.failed.iter().copied()).collect();
-        accounted.sort_unstable();
-        let has_each_record_once = accounted.len() as u64 == output.record_count
-            && (0..).zip(&accounted).all(|(index, found)| index == *found);
-        let gave_events = output.parsed.iter().all(|parsed| parsed.events > 0);
-        let events: u128 = output
-            .parsed
-            .iter()
-            .map(|parsed| u128::from(parsed.events))
-            .sum();
-        let is_complete = is_ascending
-            && has_each_record_once
-            && gave_events
-            && events == u128::from(output.event_count);
-        Ok(if is_complete {
-            Accounting::Complete
-        } else {
-            Accounting::Incomplete
         })
     }
 }

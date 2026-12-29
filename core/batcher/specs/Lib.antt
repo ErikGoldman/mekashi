@@ -1,0 +1,170 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, all_bytes, are_equal
+from Rattle.raw_files.specs use Record, RecordFits, magic, record_bytes
+from RattleOwnership.References use RefValue
+pub from Rattle.batcher.types use
+    Group, outside-Batch as Batch, outside-Content as Content, Loaded, outside-Log as Log,
+    outside-Message as Message, NotLoaded, Unusable
+
+-- ---- Messages
+
+abbrev pub contains : (wanted : ℕ) → List ℕ → Bool
+contains _ [] = false
+contains wanted (one ∷ rest) = eqb one wanted || contains wanted rest
+
+abbrev pub content_of : List Message → ℕ → Content
+content_of [] _ = NotLoaded
+content_of (message ∷ _) zero = message.content
+content_of (_ ∷ rest) (suc index) = content_of rest index
+
+abbrev pub is_loaded : Content → Bool
+is_loaded (Loaded _) = true
+is_loaded _ = false
+
+abbrev pub record_in : Content → List ℕ
+record_in (Loaded log) = log.record
+record_in _ = []
+
+abbrev pub is_from : (source : List ℕ) → Content → Bool
+is_from source (Loaded log) = are_equal log.source source
+is_from _ _ = false
+
+-- What was loaded is one whole record.
+abbrev pub HoldsRecord : Content → Type 0
+HoldsRecord (Loaded log) = (item : Record) × RecordFits item × (log.record ≡ record_bytes item)
+HoldsRecord _ = ⊤
+
+-- ---- Files
+
+abbrev pub records_of : List Message → (members : List ℕ) → List ℕ
+records_of messages = all_bytes (λ member. record_in (content_of messages member))
+
+abbrev pub all_from : (source : List ℕ) → List Message → (members : List ℕ) → Bool
+all_from _ _ [] = true
+all_from source messages (member ∷ rest) =
+    is_from source (content_of messages member) && all_from source messages rest
+
+abbrev pub file_bytes : (members records : List ℕ) → List ℕ
+file_bytes members records = magic ++ (little_endian 4 (length members) ++ records)
+
+-- A file has at least one record. It is within the limit unless it has only one.
+abbrev pub IsAllowed : (members records : List ℕ) → Type 0
+IsAllowed members records =
+    (0 < length members) × (length members < 2 ^ 32)
+    × ((12 + length records ≤ 67108864) ⊎ (length members ≡ 1))
+
+-- The file has exactly the records of these messages, in this order, and all are from one source.
+abbrev pub IsFile : List Message → (members bytes : List ℕ) → Type 0
+IsFile messages members bytes =
+    ((source : List ℕ) × (all_from source messages members ≡ true))
+    × (bytes ≡ file_bytes members (records_of messages members)) × IsAllowed members (records_of messages members)
+
+-- ---- What a step changes. A step that is not confirmed never brings a message closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) =
+    All (λ message. HoldsRecord message.content) batch.messages
+    × (batch.tried ≡ []) × (batch.members ≡ []) × (batch.step ≡ 0) × (batch.finished ≡ [])
+
+abbrev pub after_saving : (is_done : Bool) → (members : List ℕ) → Batch → Batch
+after_saving is_done members batch = record {
+  request_id = batch.request_id;
+  messages = batch.messages;
+  tried = batch.tried ++ members;
+  members = cond is_done members [];
+  step = cond is_done 1 0;
+  finished = batch.finished;
+}
+
+-- What must be confirmed of the last file before the next step.
+abbrev pub AwaitsStatus : Batch → Type 0
+AwaitsStatus batch = batch.step ≡ 1
+
+abbrev pub AwaitsAnnouncement : Batch → Type 0
+AwaitsAnnouncement batch = batch.step ≡ 2
+
+abbrev pub AwaitsCount : Batch → Type 0
+AwaitsCount batch = batch.step ≡ 3
+
+abbrev pub AwaitsMarks : Batch → Type 0
+AwaitsMarks batch = batch.step ≡ 4
+
+abbrev pub after_step : (is_done : Bool) → Batch → Batch
+after_step is_done batch = record {
+  request_id = batch.request_id;
+  messages = batch.messages;
+  tried = batch.tried;
+  members = batch.members;
+  step = cond is_done (batch.step + 1) batch.step;
+  finished = batch.finished;
+}
+
+abbrev pub after_marking : (is_done : Bool) → Batch → Batch
+after_marking is_done batch = record {
+  request_id = batch.request_id;
+  messages = batch.messages;
+  tried = batch.tried;
+  members = cond is_done [] batch.members;
+  step = cond is_done 0 batch.step;
+  finished = cond is_done (batch.finished ++ batch.members) batch.finished;
+}
+
+-- ---- What the queue does with a message
+
+abbrev pub is_given_up : Batch → (index : ℕ) → (attempt : ℕ) → Content → Bool
+is_given_up _ _ _ Unusable = true
+is_given_up _ _ attempt NotLoaded = leb 20 attempt
+is_given_up batch index attempt (Loaded _) = contains index batch.tried && leb 20 attempt
+
+-- 0 is succeeded, 1 is retry and 2 is dead letter.
+abbrev pub destination : Batch → (index : ℕ) → Message → ℕ
+destination batch index message =
+    cond (contains index batch.finished) 0 (cond (is_given_up batch index message.attempt message.content) 2 1)
+
+abbrev pub destinations : Batch → (index : ℕ) → List Message → List ℕ
+destinations _ _ [] = []
+destinations batch index (message ∷ rest) =
+    destination batch index message ∷ destinations batch (index + 1) rest
+
+-- ---- What the program's own functions promise
+
+abbrev pub waits : (tried : List ℕ) → (index : ℕ) → Content → Bool
+waits tried index content = is_loaded content && not (contains index tried)
+
+abbrev pub none_waits : (tried : List ℕ) → (index : ℕ) → List Message → Bool
+none_waits _ _ [] = true
+none_waits tried index (message ∷ rest) =
+    not (waits tried index message.content) && none_waits tried (index + 1) rest
+
+abbrev pub IsWaitingLog : Batch → (index : ℕ) → Option (RefValue Log) → Type 0
+IsWaitingLog batch index (Some log) =
+    (content_of batch.messages index ≡ Loaded log.now) × (contains index batch.tried ≡ false)
+IsWaitingLog batch index None = waits batch.tried index (content_of batch.messages index) ≡ false
+
+abbrev pub FindsWaiting : Batch → Option (ℕ × RefValue Log) → Type 0
+FindsWaiting batch (Some it) =
+    (it.0 < length batch.messages) × (content_of batch.messages it.0 ≡ Loaded it.1.now)
+FindsWaiting batch None = none_waits batch.tried 0 batch.messages ≡ true
+
+abbrev pub IsGroup : Batch → Group → Type 0
+IsGroup batch group =
+    ((source : List ℕ) × (all_from source batch.messages group.members ≡ true))
+    × (group.records ≡ records_of batch.messages group.members) × IsAllowed group.members group.records
+
+abbrev pub GivesGroup : Batch → Option Group → Type 0
+GivesGroup batch (Some group) = IsGroup batch group
+GivesGroup batch None = none_waits batch.tried 0 batch.messages ≡ true

@@ -6,20 +6,15 @@ one top-level directory. `contracts/` is Workstream A, and every other workstrea
 
 ## Set up and check
 
-You need rustup, uv and Node 24.
+You need rustup, uv, Node 24, and x86-64 Linux with AVX2, 16 GB of memory and Bazelisk under the name
+`bazel`. The last are for the programs in `core/`, which are written and proved in Rattle.
 
 ```sh
 make setup
+make setup-core   # once. The Rattle compiler, about 1 GB
 make -j check   # everything but the proofs
 make chaos      # many more random crashes and errors between processes than in the check
-```
-
-The decision programs in `core/` are written and proved in Rattle, which needs x86-64 Linux with AVX2,
-16 GB of memory and Bazelisk under the name `bazel`:
-
-```sh
-make setup-core   # once
-make check-core
+make check-core   # proves and tests every program of the core
 ```
 
 ## Run the pipeline on your machine

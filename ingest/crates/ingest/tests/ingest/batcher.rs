@@ -1,8 +1,11 @@
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use siem_contracts::decisions::{BatchDisposition, BatchSplit, RecordFraming};
+use decision_programs::ProgramClient;
+use siem_contracts::decisions::Batching;
 use siem_contracts::interfaces::{BlobStore, Queue};
-use siem_contracts::testing::{FakeDecisionProgram, FaultTiming};
+use siem_contracts::testing::FaultTiming;
 use siem_contracts::{ErrorKind, raw_object};
 
 use crate::pipeline::Pipeline;
@@ -19,12 +22,13 @@ async fn each_source_gets_its_own_raw_object() {
         .await
         .unwrap();
 
-    let counts: Vec<(String, u64)> = pipeline
+    let mut counts: Vec<(String, u64)> = pipeline
         .announcements()
         .await
         .iter()
         .map(|reference| (reference.source_id.to_string(), reference.record_count))
         .collect();
+    counts.sort();
     assert_eq!(counts, [("cloudtrail".into(), 1), ("syslog".into(), 2)]);
 }
 
@@ -105,22 +109,20 @@ async fn a_source_that_fails_does_not_hold_back_another() {
     assert_eq!(pipeline.announced_records().await[0].source_id, "syslog");
 }
 
-/// A program without a planned answer fails, as if it had crashed.
+/// One program does not exist, and the other ends before it says anything.
 #[tokio::test]
-async fn a_batch_is_retried_when_a_program_of_the_core_is_down() {
+async fn a_batch_is_retried_when_its_program_is_down() {
     let pipeline = Pipeline::new().await;
     pipeline.send_until_accepted("syslog", "key", b"a").await;
-    let [
-        mut without_framing,
-        mut without_split,
-        mut without_disposition,
-    ] = std::array::from_fn(|_| pipeline.new_batcher());
-    without_framing.writer.framing = Arc::new(FakeDecisionProgram::<RecordFraming>::default());
-    without_split.split = Arc::new(FakeDecisionProgram::<BatchSplit>::default());
-    without_disposition.disposition = Arc::new(FakeDecisionProgram::<BatchDisposition>::default());
-    for broken in [without_framing, without_split, without_disposition] {
+    for path in ["/no/such/program", "/bin/true"] {
+        let mut broken = pipeline.new_batcher();
+        broken.program = Arc::new(ProgramClient::<Batching>::new(
+            PathBuf::from(path),
+            Duration::from_secs(10),
+        ));
         pipeline.accepted.deliver(&broken, 10).await.unwrap();
         assert_eq!(pipeline.accepted.waiting(), 1);
+        assert_eq!(pipeline.accepted.dead_letters(), []);
     }
     pipeline.run_batcher(10).await;
     assert!(!pipeline.announced_records().await.is_empty());

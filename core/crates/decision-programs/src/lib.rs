@@ -1,28 +1,35 @@
 //! Runs the programs of the verified core. `contracts/DECISION_MESSAGES.md` describes the messages.
 
 use std::marker::PhantomData;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use borsh::{BorshDeserialize, BorshSerialize};
 use siem_contracts::decisions::{
-    Decision, DecisionProgram, LENGTH_PREFIX_BYTES, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
-    ProgramFailure, Reply, ReplyBody, Request, decode_message, encode_message,
+    BatchPlan, BatchStart, Decision, DecisionProgram, LENGTH_PREFIX_BYTES, MAX_MESSAGE_BYTES,
+    PROTOCOL_VERSION, ProgramFailure, Reply, ReplyBody, Request, Services, StageLogic,
+    StageMessage, StageMessageBody, StageProgram, decode_message, encode_message,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
+/// Where Bazel puts the programs in this checkout. For tests.
+pub fn built_programs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.bazel/bin")
+}
+
 /// Starts its program at the first question, and again at the next question after a failure.
-/// Questions wait for each other.
-pub struct ProgramClient<D> {
+/// Questions wait for each other, and so do runs of a stage.
+pub struct ProgramClient<P> {
     path: PathBuf,
     time_limit: Duration,
     /// Empty before the first question, and after a failure.
     running: Mutex<Option<RunningProgram>>,
-    decision: PhantomData<D>,
+    program: PhantomData<P>,
 }
 
 struct RunningProgram {
@@ -33,15 +40,22 @@ struct RunningProgram {
     last_request_id: u64,
 }
 
-impl<D: Decision> ProgramClient<D> {
-    /// `time_limit` is for one question, and includes the start of the program.
+impl<P> ProgramClient<P> {
+    /// `time_limit` is for one answer or call of the program, and includes its start.
     pub fn new(path: PathBuf, time_limit: Duration) -> Self {
         Self {
             path,
             time_limit,
             running: Mutex::default(),
-            decision: PhantomData,
+            program: PhantomData,
         }
+    }
+}
+
+impl<S: StageLogic> ProgramClient<S> {
+    /// `programs` has the programs as Bazel built them, each in a folder of its own.
+    pub fn of_stage(programs: &Path, time_limit: Duration) -> Self {
+        Self::new(programs.join(S::PROGRAM).join(S::PROGRAM), time_limit)
     }
 }
 
@@ -55,11 +69,28 @@ impl<D: Decision> DecisionProgram<D> for ProgramClient<D> {
             Some(program) => program,
             None => RunningProgram::start(&self.path)?,
         };
-        let answer = timeout(self.time_limit, program.ask::<D>(question))
-            .await
-            .map_err(|_| ProgramFailure::TimedOut)??;
+        let answer = within(self.time_limit, program.ask::<D>(question)).await?;
         *slot = Some(program);
         Ok(answer)
+    }
+}
+
+#[async_trait]
+impl<S: StageLogic> StageProgram<S> for ProgramClient<S> {
+    async fn run(
+        &self,
+        start: &BatchStart,
+        services: &mut dyn Services<S>,
+    ) -> Result<BatchPlan, ProgramFailure> {
+        let mut slot = self.running.lock().await;
+        // As for a question, only a program that finished goes back.
+        let mut program = match slot.take() {
+            Some(program) => program,
+            None => RunningProgram::start(&self.path)?,
+        };
+        let outcome = program.run(start, services, self.time_limit).await?;
+        *slot = Some(program);
+        Ok(outcome)
     }
 }
 
@@ -87,22 +118,56 @@ impl RunningProgram {
         &mut self,
         question: &D::Question,
     ) -> Result<D::Answer, ProgramFailure> {
-        self.last_request_id += 1;
-        let request = encode_message(&Request {
-            protocol_version: PROTOCOL_VERSION,
-            request_id: self.last_request_id,
-            question: question.clone(),
-        })
-        .map_err(|_| ProgramFailure::QuestionTooLarge)?;
-        self.input.write_all(&request).await.map_err(stopped)?;
-        let reply: Reply<D::Answer> =
-            decode_message(&self.read_message().await?).map_err(|_| ProgramFailure::BadReply)?;
+        let request = self.next_request(question.clone());
+        let reply: Reply<D::Answer> = self.exchange(&request).await?;
         match reply.body {
             // The program cannot always read the ID of a request that it refuses.
             ReplyBody::Refused => Err(ProgramFailure::QuestionRefused),
             ReplyBody::Answer(answer) if reply.request_id == self.last_request_id => Ok(answer),
             ReplyBody::Answer(_) => Err(ProgramFailure::BadReply),
         }
+    }
+
+    /// The time limit does not count the time that the services take.
+    async fn run<S: StageLogic>(
+        &mut self,
+        start: &BatchStart,
+        services: &mut dyn Services<S>,
+        time_limit: Duration,
+    ) -> Result<BatchPlan, ProgramFailure> {
+        let request = self.next_request(start.clone());
+        let mut message: StageMessage<S::Call, BatchPlan> =
+            within(time_limit, self.exchange(&request)).await?;
+        loop {
+            let call = match message.body {
+                StageMessageBody::Refused => return Err(ProgramFailure::QuestionRefused),
+                _ if message.request_id != self.last_request_id => {
+                    return Err(ProgramFailure::BadReply);
+                }
+                StageMessageBody::Outcome(outcome) => return Ok(outcome),
+                StageMessageBody::Call(call) => call,
+            };
+            let reply = services.answer(call).await;
+            message = within(time_limit, self.exchange(&reply)).await?;
+        }
+    }
+
+    fn next_request<Question>(&mut self, question: Question) -> Request<Question> {
+        self.last_request_id += 1;
+        Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: self.last_request_id,
+            question,
+        }
+    }
+
+    async fn exchange<Sent: BorshSerialize, Received: BorshDeserialize>(
+        &mut self,
+        message: &Sent,
+    ) -> Result<Received, ProgramFailure> {
+        let message = encode_message(message).map_err(|_| ProgramFailure::QuestionTooLarge)?;
+        self.input.write_all(&message).await.map_err(stopped)?;
+        decode_message(&self.read_message().await?).map_err(|_| ProgramFailure::BadReply)
     }
 
     async fn read_message(&mut self) -> Result<Vec<u8>, ProgramFailure> {
@@ -119,6 +184,15 @@ impl RunningProgram {
             .map_err(stopped)?;
         Ok(message)
     }
+}
+
+async fn within<T>(
+    time_limit: Duration,
+    work: impl Future<Output = Result<T, ProgramFailure>>,
+) -> Result<T, ProgramFailure> {
+    timeout(time_limit, work)
+        .await
+        .map_err(|_| ProgramFailure::TimedOut)?
 }
 
 fn stopped(_: std::io::Error) -> ProgramFailure {

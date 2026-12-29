@@ -4,6 +4,7 @@
 //! `contracts/suite/decisions.json` holds known answers for every program.
 
 mod messages;
+mod stages;
 mod wire;
 
 use std::fmt::Debug;
@@ -12,9 +13,10 @@ use async_trait::async_trait;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 pub use messages::*;
+pub use stages::*;
 pub use wire::{
-    LENGTH_PREFIX_BYTES, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Reply, ReplyBody, Request, WireError,
-    decode_message, encode_message,
+    LENGTH_PREFIX_BYTES, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Reply, ReplyBody, Request,
+    StageMessage, StageMessageBody, WireError, decode_message, encode_message,
 };
 
 /// One module of the verified core. Each is a program of its own.

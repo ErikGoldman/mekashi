@@ -1,18 +1,17 @@
 //! An endpoint and a batcher that share in-memory stores.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
-use ingest::{Batcher, Endpoint, RawWriter, Submission};
+use decision_programs::{ProgramClient, built_programs};
+use ingest::{Batcher, Endpoint, Submission};
 use serde::de::DeserializeOwned;
-use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion, RecordState};
+use siem_contracts::decisions::{Batching, RecordState};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message};
 use siem_contracts::raw_object::decompress;
-use siem_contracts::testing::{
-    ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, UnverifiedDisposition, UnverifiedFraming,
-    UnverifiedSplit,
-};
+use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, unpack};
 use siem_contracts::{
     BlobPath, ErrorKind, NonEmptyText, RawObjectRef, RawObjectStatus, SchemaVersion, Source,
     SourceId, StageStat, Timestamp, kv_keys,
@@ -110,12 +109,7 @@ impl Pipeline {
         for reference in self.announcements().await {
             let stored = self.read_with_retries(&reference.path).await;
             let framed = decompress(&stored, &reference.sha256).unwrap();
-            let answer = UnverifiedFraming
-                .ask(&FramingQuestion::Decode(framed))
-                .await;
-            let Ok(FramingAnswer::Decoded(records)) = answer else {
-                panic!("{answer:?}");
-            };
+            let records = unpack(&framed).expect("a raw file is never damaged");
             assert_eq!(records.len() as u64, reference.record_count);
             let status = self
                 .status(&reference)
@@ -159,7 +153,7 @@ impl Pipeline {
         record.map(|record| serde_json::from_str(&record.value).unwrap())
     }
 
-    /// The same batcher as in `batcher`. A test can replace its programs of the core.
+    /// The same batcher as in `batcher`. A test can replace its program.
     pub fn new_batcher(&self) -> Batcher {
         batcher(&self.kv, &self.blobs, &self.announced, &self.counted)
     }
@@ -172,15 +166,14 @@ fn batcher(
     counted: &Arc<MemoryQueue>,
 ) -> Batcher {
     Batcher {
-        writer: RawWriter {
-            kv: kv.clone(),
-            blobs: blobs.clone(),
-            announcements: announced.clone(),
-            stats: counted.clone(),
-            framing: Arc::new(UnverifiedFraming),
-        },
-        split: Arc::new(UnverifiedSplit),
-        disposition: Arc::new(UnverifiedDisposition),
+        kv: kv.clone(),
+        blobs: blobs.clone(),
+        announcements: announced.clone(),
+        stats: counted.clone(),
+        program: Arc::new(ProgramClient::<Batching>::of_stage(
+            &built_programs(),
+            Duration::from_secs(10),
+        )),
     }
 }
 

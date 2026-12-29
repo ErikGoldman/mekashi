@@ -1,0 +1,168 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use all_bytes
+from Rattle.raw_files.specs use ListFits, Record, packed
+from RattleOwnership.References use RefValue
+pub from Rattle.parse_worker.types use
+    outside-Batch as Batch, outside-End as End, Failed, HandedOn, output-Output as Output,
+    output-ParsedRecord as ParsedRecord, outside-RawFile as RawFile, Unusable
+
+-- ---- Raw files
+
+-- The file is the packed form of as many records as announced, and has at least one.
+abbrev pub IsWhole : RawFile → Type 0
+IsWhole file =
+    (records : List Record) × ListFits records × (file.bytes ≡ packed records)
+    × (length records ≡ file.record_count) × (0 < length records)
+
+abbrev pub TellsWhole : RawFile → Bool → Type 0
+TellsWhole file true = IsWhole file
+TellsWhole _ false = ⊤
+
+-- ---- What a parser made of them
+
+-- The lists have exactly the next `records` records, from `index` on, and their events add up to `events`.
+-- Each record is at the front of one list when its turn comes. `proofs/Meaning.antt` says it without turns.
+abbrev pub accounts : (records index : ℕ) → List ParsedRecord → (failed : List ℕ) → (events : ℕ) → Bool
+accounts zero _ [] [] events = eqb events 0
+accounts zero _ [] (_ ∷ _) _ = false
+accounts zero _ (_ ∷ _) _ _ = false
+accounts (suc _) _ [] [] _ = false
+accounts (suc records) index [] (first ∷ failed) events =
+    eqb first index && accounts records (suc index) [] failed events
+accounts (suc records) index (first ∷ parsed) [] events =
+    eqb first.record_index index && ((ltb 0 first.events && leb first.events events)
+      && accounts records (suc index) parsed [] (events - first.events))
+accounts (suc records) index (first ∷ parsed) (first_failed ∷ failed) events =
+    cond (eqb first.record_index index)
+      ((ltb 0 first.events && leb first.events events)
+        && accounts records (suc index) parsed (first_failed ∷ failed) (events - first.events))
+      (eqb first_failed index && accounts records (suc index) (first ∷ parsed) failed events)
+
+abbrev pub is_complete : (record_count : ℕ) → Output → Bool
+is_complete record_count output = accounts record_count 0 output.parsed output.failed output.event_count
+
+abbrev pub parsed_bytes : ParsedRecord → List ℕ
+parsed_bytes entry = little_endian 8 entry.record_index ++ little_endian 4 entry.events
+
+abbrev pub index_bytes : ℕ → List ℕ
+index_bytes index = little_endian 8 index
+
+abbrev pub output_bytes : Output → List ℕ
+output_bytes output =
+    little_endian 8 output.event_count
+    ++ (little_endian 4 (length output.parsed) ++ (all_bytes parsed_bytes output.parsed
+    ++ (little_endian 4 (length output.failed) ++ all_bytes index_bytes output.failed)))
+
+-- It is only what the service said. Tests cover that it reads all of what the service can say.
+abbrev pub ReadsOutput : List ℕ → Option Output → Type 0
+ReadsOutput bytes (Some output) = bytes ≡ output_bytes output
+ReadsOutput _ None = ⊤
+
+abbrev pub TakesList :
+    {A : Type 0} → (A → List ℕ) → (count : ℕ) → List ℕ → Option (List A × RefValue (List ℕ)) → Type 0
+TakesList item_bytes count bytes (Some it) =
+    (length it.0 ≡ count) × (bytes ≡ all_bytes item_bytes it.0 ++ it.1.now)
+TakesList _ _ _ None = ⊤
+
+-- ---- What a step changes. A step that is not confirmed never brings a message closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = (batch.ended ≡ []) × (batch.step ≡ 0)
+
+abbrev pub after_loading : RawFile → Batch → Batch
+after_loading file batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  step = 1;
+  file = file;
+  output = batch.output;
+}
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended ++ [ end ];
+  step = 0;
+  file = batch.file;
+  output = batch.output;
+}
+
+abbrev pub Loads : Batch → (is_loaded : Bool) → Batch → Type 0
+Loads batch true after = after ≡ after_loading after.file batch
+Loads batch false after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+abbrev pub after_parsing : Output → Batch → Batch
+after_parsing output batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  step = 2;
+  file = batch.file;
+  output = output;
+}
+
+abbrev pub Parses : Batch → (is_parsed : Bool) → Batch → Type 0
+Parses batch true after = after ≡ after_parsing after.output batch
+Parses batch false after = after ≡ batch
+
+abbrev pub after_step : (is_done : Bool) → Batch → Batch
+after_step is_done batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  step = cond is_done (batch.step + 1) batch.step;
+  file = batch.file;
+  output = batch.output;
+}
+
+abbrev pub after_counting : (is_done : Bool) → Batch → Batch
+after_counting is_done batch = cond is_done (after_end HandedOn batch) batch
+
+-- What must be confirmed of the current message before the next step.
+abbrev pub AwaitsParser : Batch → Type 0
+AwaitsParser batch = (batch.step ≡ 1) × IsWhole batch.file
+
+abbrev pub AwaitsFailures : Batch → Type 0
+AwaitsFailures batch = (batch.step ≡ 2) × (is_complete batch.file.record_count batch.output ≡ true)
+
+abbrev pub AwaitsFailureNotice : Batch → Type 0
+AwaitsFailureNotice batch = batch.step ≡ 3
+
+abbrev pub AwaitsEvents : Batch → Type 0
+AwaitsEvents batch = batch.step ≡ 4
+
+abbrev pub AwaitsEventNotice : Batch → Type 0
+AwaitsEventNotice batch = batch.step ≡ 5
+
+abbrev pub AwaitsCount : Batch → Type 0
+AwaitsCount batch = batch.step ≡ 6
+
+-- ---- What the queue does with a message
+
+-- 0 is succeeded, 1 is retry and 2 is dead letter.
+abbrev pub destination : (attempt : ℕ) → End → ℕ
+destination _ HandedOn = 0
+destination _ Unusable = 2
+destination attempt Failed = cond (leb 20 attempt) 2 1
+
+abbrev pub destinations : (attempts : List ℕ) → List End → List ℕ
+destinations [] _ = []
+destinations (_ ∷ _) [] = []
+destinations (attempt ∷ attempts) (end ∷ ended) = destination attempt end ∷ destinations attempts ended

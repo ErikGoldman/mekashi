@@ -1,10 +1,12 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 
-/// Changes when a deployed service and program could no longer understand each other.
-pub const PROTOCOL_VERSION: u16 = 1;
+#[path = "../../../../../core/messages/src/limits.rt"]
+mod limits;
 
-/// Largest message without its length prefix. It leaves room for the largest raw object.
-pub const MAX_MESSAGE_BYTES: usize = 80 * 1024 * 1024;
+pub use limits::PROTOCOL_VERSION;
+
+/// Largest message without its length prefix.
+pub const MAX_MESSAGE_BYTES: usize = limits::MAX_MESSAGE_BYTES as usize;
 
 pub const LENGTH_PREFIX_BYTES: usize = 4;
 
@@ -27,6 +29,21 @@ pub enum ReplyBody<Answer> {
     Answer(Answer),
     /// The request is damaged or has another protocol version.
     Refused,
+}
+
+/// What the program of a stage sends. A call waits for its reply, which has no request ID.
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StageMessage<Call, Outcome> {
+    pub request_id: u64,
+    pub body: StageMessageBody<Call, Outcome>,
+}
+
+/// The first two are as in [`ReplyBody`].
+#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub enum StageMessageBody<Call, Outcome> {
+    Outcome(Outcome),
+    Refused,
+    Call(Call),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

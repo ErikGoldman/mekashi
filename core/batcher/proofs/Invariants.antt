@@ -1,0 +1,56 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.batcher.crate.given use
+    contains-given, destinations-given, first_waiting-given, next_group-given, outside-receive_batch-given
+use Rattle.batcher.specs as specs
+from Rattle.messages.specs use All
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub contains {𝓁} : contains-given {𝓁, _}
+contains = record {
+  loop-one = λ now. specs.contains now.wanted now.one-iterator ≡ specs.contains now.wanted now.all.now;
+}
+
+abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
+destinations = record {
+  loop-message = λ now.
+    (now.destinations ++ specs.destinations now.batch.now (length now.destinations) now.message-iterator
+      ≡ specs.destinations now.batch.now 0 now.batch.now.messages)
+    × (length now.destinations + length now.message-iterator ≡ length now.batch.now.messages);
+}
+
+-- The messages so far do not wait.
+abbrev pub first_waiting {𝓁} : first_waiting-given {𝓁, _}
+first_waiting = record {
+  loop-index = λ now.
+    specs.none_waits now.batch.now.tried 0 (take now.index now.batch.now.messages) ≡ true;
+}
+
+abbrev pub next_group {𝓁} : next_group-given {𝓁, _}
+next_group = record {
+  loop-index = λ now.
+    (specs.all_from now.log.now.source now.batch.now.messages now.members ≡ true)
+    × (now.records ≡ specs.records_of now.batch.now.messages now.members)
+    × (0 < length now.members) × (length now.members ≤ now.index)
+    × ((12 + length now.records ≤ 67108864) ⊎ (length now.members ≡ 1));
+}
+
+abbrev pub outside-receive_batch {𝓁} : outside-receive_batch-given {𝓁, _}
+outside-receive_batch = record {
+  loop-attempt = λ now.
+    (length now.messages + length now.attempt-iterator ≡ length now.attempts)
+    × All (λ message. specs.HoldsRecord message.content) now.messages;
+}

@@ -3,6 +3,8 @@
 
 mod entities;
 mod fingerprint;
+mod parse_services;
+mod parsed_object;
 mod runtime;
 mod staged_files;
 mod starter;

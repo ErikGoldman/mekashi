@@ -7,7 +7,7 @@ Ingest writes it under `raw/`, and Parsers read it, today or in a replay years l
 
 1. Ingest turns each `Envelope` into a record: a header and the body bytes. A body under `inbox/` is
    read and decompressed first, so a raw object never depends on another file.
-2. The `record_framing` program (V3) joins the records into one framed object.
+2. The `batcher` program (V22) joins the records into one framed object.
 3. Rust compresses it as one Zstandard frame.
 4. Ingest writes it to `raw/{source_id}/{YYYY-MM-DD}/{raw_object_id}.zst`, with the UTC day
    of its newest `received_at`, and then sends a `RawObjectRef`. Its `sha256` is the digest of the compressed bytes.
@@ -36,11 +36,11 @@ that. A record's `record_index` is its position, from zero.
 | Damage | Found by |
 | --- | --- |
 | A missing, extra or changed byte in the stored file | The digest in the `RawObjectRef` |
-| Framed bytes that are cut off, have bytes left over, or have wrong lengths | V3 |
-| A changed byte inside a header or body, when no digest is available | Nothing. V3 cannot see it |
+| Framed bytes that are cut off, have bytes left over, or have wrong lengths | The `parse_worker` program (V23) |
+| A changed byte inside a header or body, when no digest is available | Nothing. V23 cannot see it |
 
-So the property for V3 is exact: decoding succeeds only for bytes that encoding would produce, and it
-returns the records that produce them. Readers must always check the digest too.
+V22 and V23 use one proved format: a file can be unpacked only if packing some records gives these bytes,
+and then unpacking gives those records. Readers must always check the digest too.
 
 ## Why the body is not base64
 
@@ -49,4 +49,4 @@ compressed file about 35% larger, measured on 20,000 made-up CloudTrail records 
 
 `fixtures/golden/*/raw_object.framed` and `raw_object.zst` are examples.
 `siem_contracts::raw_object` has the code for everything except the framing.
-`testing::UnverifiedFraming` does the framing in tests until V3 is ready.
+`testing::pack` and `testing::unpack` do the framing in tests.

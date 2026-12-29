@@ -1,0 +1,88 @@
+//! What a parser made of the records of one raw file, and whether that accounts for all of them.
+
+use messages::{split_u32, split_u64};
+
+/// `ParseOutput` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Output {
+    pub event_count: u64,
+    pub parsed: Vec<ParsedRecord>,
+    pub failed: Vec<u64>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ParsedRecord {
+    pub record_index: u64,
+    pub events: u32,
+}
+
+/// Stops at the first record that is in neither list, so it takes no longer than the lists are.
+pub fn is_complete(record_count: u64, output: &Output) -> bool
+    ensures { result ≡ specs.is_complete record_count output.now }
+{
+    let mut parsed: &[ParsedRecord] = &output.parsed;
+    let mut failed: &[u64] = &output.failed;
+    let mut events_left = output.event_count;
+    for index in 0..record_count {
+        if let Some((&record, others)) = parsed.split_first() {
+            if record.record_index == index {
+                let events = record.events as u64;
+                if events == 0 || events > events_left {
+                    return false;
+                }
+                events_left -= events;
+                parsed = others;
+                continue;
+            }
+        }
+        let Some((&failed_index, others)) = failed.split_first() else {
+            return false;
+        };
+        if failed_index != index {
+            return false;
+        }
+        failed = others;
+    }
+    parsed.len() == 0 && failed.len() == 0 && events_left == 0
+}
+
+pub fn read_output(bytes: &[u8]) -> Option<Output>
+    ensures { specs.ReadsOutput bytes.now result }
+{
+    let (event_count, bytes) = split_u64(bytes)?;
+    let (count, bytes) = split_u32(bytes)?;
+    let (parsed, bytes) = read_all_parsed(count, bytes)?;
+    let (count, bytes) = split_u32(bytes)?;
+    let (failed, bytes) = read_all_failed(count, bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Output { event_count, parsed, failed })
+}
+
+fn read_all_parsed(count: u32, bytes: &[u8]) -> Option<(Vec<ParsedRecord>, &[u8])>
+    ensures { specs.TakesList specs.parsed_bytes count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (record_index, after) = split_u64(rest)?;
+        let (events, after) = split_u32(after)?;
+        all.push(ParsedRecord { record_index, events });
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_all_failed(count: u32, bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
+    ensures { specs.TakesList specs.index_bytes count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (index, after) = split_u64(rest)?;
+        all.push(index);
+        rest = after;
+    }
+    Some((all, rest))
+}

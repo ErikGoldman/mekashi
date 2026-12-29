@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use decision_programs::built_programs;
 use local_pipeline::{Inspector, LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Kv, QueryEngine};
@@ -52,6 +53,8 @@ impl Program {
                 "--storage-worker",
             ])
             .arg(storage_worker())
+            .arg("--programs")
+            .arg(built_programs())
             .arg("--data")
             .arg(data)
             .stdout(Stdio::piped())
@@ -70,8 +73,8 @@ impl Program {
         Self { process, address }
     }
 
-    /// The program starts another one when it needs it.
-    fn kill_storage_worker(&self) {
+    /// The storage worker and the proved programs. New ones start when they are needed.
+    fn kill_children(&self) {
         let tasks = format!("/proc/{}/task", self.process.id());
         for task in fs::read_dir(tasks).unwrap() {
             let children = fs::read_to_string(task.unwrap().path().join("children"));
@@ -127,7 +130,7 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
             // Long enough for some commits. The Python worker needs about a second to start.
             thread::sleep(Duration::from_millis(900 + 210 * (kill % 7)));
             if kill % 2 == 0 {
-                program.kill_storage_worker();
+                program.kill_children();
                 thread::sleep(Duration::from_millis(1_300));
             }
             program.kill();
@@ -142,6 +145,7 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
         data: folder.path().to_owned(),
         batch_interval: Duration::ZERO,
         storage_worker: storage_worker(),
+        programs: built_programs(),
     };
     let pipeline = Arc::new(LocalPipeline::open(settings).await.unwrap());
     finish(&pipeline).await;

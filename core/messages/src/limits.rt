@@ -1,0 +1,8 @@
+//! Numbers of the message format. Rust reads this very file, so it may hold only what both languages
+//! understand.
+
+/// Changes when a deployed service and program could no longer understand each other.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Largest message without its length prefix, 80 MiB. It leaves room for the largest raw file.
+pub const MAX_MESSAGE_BYTES: u32 = 83_886_080;

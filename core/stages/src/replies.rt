@@ -1,0 +1,8 @@
+//! What a service can say about any call. Rust reads this very file, so it may hold only what both languages
+//! understand. The other replies of a stage begin at 3.
+
+/// Any reply that is not known means the same: the call was not done, or nobody knows.
+pub const NOT_DONE: u8 = 0;
+pub const DONE: u8 = 1;
+/// For a call that loads a message: nobody can ever read it.
+pub const UNUSABLE: u8 = 2;

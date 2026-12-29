@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "batcher",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//messages",
+        "//raw_files",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

@@ -7,10 +7,10 @@ use local_adapters::{QueueCounts, StoredMessage};
 use parsers::{StagedFileError, read_events, read_failures};
 use serde::Serialize;
 use serde_json::{Value, json};
-use siem_contracts::decisions::{DecisionProgram, FramingAnswer, FramingQuestion, RecordState};
+use siem_contracts::decisions::RecordState;
 use siem_contracts::interfaces::{BlobStore, Kv};
 use siem_contracts::raw_object::{RawRecord, decompress};
-use siem_contracts::testing::UnverifiedFraming;
+use siem_contracts::testing::unpack;
 use siem_contracts::{
     BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, Id, InterfaceError, ParseFailure,
     ParsedBatch, RawObjectRef, RawObjectStatus, Result, Stage, StageStat, kv_keys,
@@ -161,17 +161,12 @@ impl Inspector {
         let stored = self.pipeline.blobs.get(&reference.path).await?;
         let framed = decompress(&stored, &reference.sha256).map_err(|error| damaged(&error))?;
         let framed_bytes = framed.len();
-        match UnverifiedFraming
-            .ask(&FramingQuestion::Decode(framed))
-            .await
-        {
-            Ok(FramingAnswer::Decoded(records)) => Ok(RawFile {
-                stored_bytes: stored.len(),
-                framed_bytes,
-                records,
-            }),
-            answer => Err(damaged(&format!("{answer:?}"))),
-        }
+        let records = unpack(&framed).ok_or_else(|| damaged(&"it cannot be unpacked"))?;
+        Ok(RawFile {
+            stored_bytes: stored.len(),
+            framed_bytes,
+            records,
+        })
     }
 
     /// What the parse worker staged for one raw file. Both lists are empty until it has done so.

@@ -1,9 +1,10 @@
 use std::sync::Arc;
+use std::time::Duration;
 
+use decision_programs::ProgramClient;
 use parsers::install_starter_parsers;
-use siem_contracts::decisions::{Accounting, ParseAccounting, ParseOutput, ParsedRecord};
 use siem_contracts::interfaces::{Kv, Queue};
-use siem_contracts::testing::{FakeDecisionProgram, FaultTiming, Faults};
+use siem_contracts::testing::{FaultTiming, Faults};
 use siem_contracts::{ErrorKind, SourceId, SourceScope, kv_keys};
 
 use crate::stores::{Stores, record};
@@ -163,32 +164,30 @@ async fn a_failure_at_any_step_changes_nothing_in_the_output() {
     }
 }
 
-/// The program has no planned answer at first, as if it had crashed.
+/// The batcher announces how many records there are.
 #[tokio::test]
-async fn nothing_is_handed_on_unless_every_record_is_accounted_for() {
-    let mut stores = with_starters().await;
-    let accounting = Arc::new(FakeDecisionProgram::<ParseAccounting>::default());
-    stores.worker.accounting = accounting.clone();
-    let records = vec![record("syslog", "good", GOOD), record("syslog", "bad", BAD)];
-    stores.announce("syslog", records).await;
-
-    stores.announced.deliver(&stores.worker, 1).await.unwrap();
-    accounting.answer_next(Accounting::Incomplete);
+async fn an_object_with_other_records_than_announced_is_not_parsed() {
+    let stores = with_starters().await;
+    stores
+        .announce_as("syslog", vec![record("syslog", "good", GOOD)], 2)
+        .await;
     stores.announced.deliver(&stores.worker, 1).await.unwrap();
     assert_eq!(stores.announced.waiting(), 1);
     assert_eq!(stores.parsed.waiting() + stores.staged_files.waiting(), 0);
+}
 
-    accounting.answer_next(Accounting::Complete);
+#[tokio::test]
+async fn a_raw_object_is_retried_when_the_program_is_down() {
+    let mut stores = with_starters().await;
+    let good = vec![record("syslog", "good", GOOD)];
+    stores.announce("syslog", good).await;
+    let program = stores.worker.program.clone();
+    let missing = ProgramClient::new("/no/such/program".into(), Duration::from_secs(1));
+    stores.worker.program = Arc::new(missing);
     stores.announced.deliver(&stores.worker, 1).await.unwrap();
-    assert_eq!(stores.parsed.waiting(), 1);
-    let expected = ParseOutput {
-        record_count: 2,
-        event_count: 1,
-        parsed: vec![ParsedRecord {
-            record_index: 0,
-            events: 1,
-        }],
-        failed: vec![1],
-    };
-    assert_eq!(accounting.questions(), vec![expected; 3]);
+    assert_eq!(stores.announced.waiting(), 1);
+
+    stores.worker.program = program;
+    stores.run_worker().await;
+    assert_eq!(stores.output().await.events.len(), 1);
 }

@@ -38,6 +38,8 @@ pub struct PipelineSettings {
     pub batch_interval: Duration,
     /// The Python program that reads and writes the tables.
     pub storage_worker: PathBuf,
+    /// The programs of the core, as Bazel built them.
+    pub programs: PathBuf,
 }
 
 pub struct LocalPipeline {
@@ -90,7 +92,7 @@ impl LocalPipeline {
             clock,
             tables: Arc::new(StorageWorker::new(worker.clone())),
             queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
-            programs: Programs::stand_ins(),
+            programs: Programs::with_stand_ins(&settings.programs),
         };
         Ok(Self {
             endpoint: Arc::new(seams.endpoint()),

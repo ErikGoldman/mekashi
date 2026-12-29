@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use decision_programs::built_programs;
 use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -24,6 +25,7 @@ impl Page {
             batch_interval: Duration::ZERO,
             storage_worker: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../.venv/bin/storage-worker"),
+            programs: built_programs(),
         };
         Self {
             pipeline: Arc::new(LocalPipeline::open(settings).await.unwrap()),

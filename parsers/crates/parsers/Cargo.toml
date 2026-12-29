@@ -23,5 +23,6 @@ tracing = "0.1.45"
 vrl = { version = "0.41.0", default-features = false, features = ["stdlib-base"] }
 
 [dev-dependencies]
+decision-programs = { path = "../../../core/crates/decision-programs" }
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 tokio = { version = "1.55.1", features = ["macros", "rt"] }

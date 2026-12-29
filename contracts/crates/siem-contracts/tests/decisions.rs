@@ -5,7 +5,6 @@ mod fixture_files;
 
 use serde::Serialize;
 use siem_contracts::decisions::*;
-use siem_contracts::raw_object::RawRecord;
 
 use fixture_files::{contracts, matches_file};
 
@@ -271,61 +270,6 @@ fn raw_retention() -> Vec<KnownAnswer> {
     ]
 }
 
-fn record_framing() -> Vec<KnownAnswer> {
-    let records = vec![
-        RawRecord {
-            header: b"{}".to_vec(),
-            body: vec![0, 255],
-        },
-        RawRecord {
-            header: b"h".to_vec(),
-            body: vec![],
-        },
-    ];
-    let framed = b"SIEMRAW1\x02\0\0\0\x02\0\0\0{}\x02\0\0\0\0\xff\x01\0\0\0h\0\0\0\0".to_vec();
-    let empty = b"SIEMRAW1\0\0\0\0".to_vec();
-    let damaged = |name, bytes: Vec<u8>| {
-        known::<RecordFraming>(name, FramingQuestion::Decode(bytes), FramingAnswer::Damaged)
-    };
-    let with = |index: usize, byte: u8| {
-        let mut bytes = framed.clone();
-        bytes[index] = byte;
-        bytes
-    };
-    vec![
-        known::<RecordFraming>(
-            "encode",
-            FramingQuestion::Encode(records.clone()),
-            FramingAnswer::Encoded(framed.clone()),
-        ),
-        known::<RecordFraming>(
-            "decode",
-            FramingQuestion::Decode(framed.clone()),
-            FramingAnswer::Decoded(records),
-        ),
-        known::<RecordFraming>(
-            "encode nothing",
-            FramingQuestion::Encode(vec![]),
-            FramingAnswer::Encoded(empty.clone()),
-        ),
-        known::<RecordFraming>(
-            "decode nothing",
-            FramingQuestion::Decode(empty),
-            FramingAnswer::Decoded(vec![]),
-        ),
-        damaged("an empty object", vec![]),
-        damaged(
-            "the last byte is missing",
-            framed[..framed.len() - 1].into(),
-        ),
-        damaged("a byte is left over", [&framed[..], b"\0"].concat()),
-        damaged("another format version", with(7, b'2')),
-        damaged("a record count that is too high", with(8, 3)),
-        damaged("a record count that is too low", with(8, 1)),
-        damaged("a length far past the end", with(15, 0xff)),
-    ]
-}
-
 fn commit_planner() -> Vec<KnownAnswer> {
     let version = |parser_id: &str, promotion_seq| ParserVersion {
         parser_id: parser_id.into(),
@@ -583,103 +527,6 @@ fn inbox_cleanup() -> Vec<KnownAnswer> {
     ]
 }
 
-fn batch_split() -> Vec<KnownAnswer> {
-    let case = |name, record_bytes: &[u64], group_lengths: &[u32]| {
-        let facts = SplitFacts {
-            max_bytes: 100,
-            group_overhead: 10,
-            record_bytes: record_bytes.to_vec(),
-        };
-        let plan = SplitPlan {
-            group_lengths: group_lengths.to_vec(),
-        };
-        known::<BatchSplit>(name, facts, plan)
-    };
-    vec![
-        case("no records", &[], &[]),
-        case("all fit exactly", &[30, 30, 30], &[3]),
-        case("one byte too many", &[30, 30, 31], &[2, 1]),
-        case("a record that is too large", &[30, 500, 30, 30], &[1, 1, 2]),
-        case("a too large record comes first", &[91, 0], &[1, 1]),
-        case("sizes that would overflow", &[u64::MAX, u64::MAX], &[1, 1]),
-    ]
-}
-
-fn parse_accounting() -> Vec<KnownAnswer> {
-    use Accounting::{Complete, Incomplete};
-    let case = |name, event_count, parsed: &[(u64, u32)], failed: &[u64], accounting| {
-        let output = ParseOutput {
-            record_count: 3,
-            event_count,
-            parsed: parsed
-                .iter()
-                .map(|&(record_index, events)| ParsedRecord {
-                    record_index,
-                    events,
-                })
-                .collect(),
-            failed: failed.to_vec(),
-        };
-        known::<ParseAccounting>(name, output, accounting)
-    };
-    let nothing = ParseOutput {
-        record_count: 0,
-        event_count: 0,
-        parsed: vec![],
-        failed: vec![],
-    };
-    vec![
-        case(
-            "every record is parsed",
-            4,
-            &[(0, 1), (1, 2), (2, 1)],
-            &[],
-            Complete,
-        ),
-        case("one record failed", 2, &[(0, 1), (2, 1)], &[1], Complete),
-        case("every record failed", 0, &[], &[0, 1, 2], Complete),
-        case("a record is missing", 2, &[(0, 1), (2, 1)], &[], Incomplete),
-        case("the last record is missing", 1, &[(0, 1)], &[1], Incomplete),
-        case(
-            "a record is parsed and failed",
-            3,
-            &[(0, 1), (1, 1), (2, 1)],
-            &[1],
-            Incomplete,
-        ),
-        case(
-            "a failure is there twice",
-            1,
-            &[(0, 1)],
-            &[1, 1, 2],
-            Incomplete,
-        ),
-        case(
-            "a record that does not exist",
-            1,
-            &[(3, 1)],
-            &[0, 1, 2],
-            Incomplete,
-        ),
-        case(
-            "a parsed record without events",
-            2,
-            &[(0, 1), (1, 0), (2, 1)],
-            &[],
-            Incomplete,
-        ),
-        case(
-            "an event is lost",
-            3,
-            &[(0, 1), (1, 2), (2, 1)],
-            &[],
-            Incomplete,
-        ),
-        case("the wrong order", 0, &[], &[1, 0, 2], Incomplete),
-        known::<ParseAccounting>("no records", nothing, Complete),
-    ]
-}
-
 fn commit_trace() -> Vec<KnownAnswer> {
     use StepKind::{Announced, CommitTried, Finished, OthersCommitted, Sent};
     use TraceVerdict::{Breaks, Follows};
@@ -918,14 +765,11 @@ fn known_answers_match_the_shared_file() {
     let answers: Vec<KnownAnswer> = [
         spend_counter(),
         raw_retention(),
-        record_framing(),
         commit_planner(),
         parser_promotion(),
         escalation(),
         batch_disposition(),
         inbox_cleanup(),
-        batch_split(),
-        parse_accounting(),
         commit_trace(),
         ingest_trace(),
     ]
@@ -988,12 +832,9 @@ fn damaged_messages_are_refused() {
 async fn the_stand_ins_give_the_known_answers() {
     use siem_contracts::testing::*;
     check_stand_in(&UnverifiedRetention, raw_retention()).await;
-    check_stand_in(&UnverifiedFraming, record_framing()).await;
     check_stand_in(&UnverifiedCommitPlanner, commit_planner()).await;
     check_stand_in(&UnverifiedDisposition, batch_disposition()).await;
     check_stand_in(&UnverifiedInboxCleanup, inbox_cleanup()).await;
-    check_stand_in(&UnverifiedSplit, batch_split()).await;
-    check_stand_in(&UnverifiedAccounting, parse_accounting()).await;
     check_stand_in(&UnverifiedCommitTrace, commit_trace()).await;
     check_stand_in(&UnverifiedIngestTrace, ingest_trace()).await;
 }

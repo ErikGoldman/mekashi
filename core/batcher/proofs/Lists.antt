@@ -1,0 +1,73 @@
+-- What one more item in a list changes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.batcher.specs use
+    Batch, Loaded, Log, Message, all_from, content_of, destinations, is_from, none_waits, record_in, records_of,
+    waits
+from Rattle.messages.specs use All, are_equal
+
+pub all_more : {A : Type 0} (Holds : A → Type 0) (first : List A) (item : A)
+    → All Holds first → Holds item → All Holds (first ++ [ item ])
+all_more Holds [] item _ holds = (holds, tt)
+all_more Holds (_ ∷ first) item (one, all) holds = (one, all_more Holds first item all holds)
+
+pub content_found : (messages : List Message) (index : ℕ) (message : Message)
+    → get_elem? messages index ≡ Some message → content_of messages index ≡ message.content
+content_found [] _ _ found = grind (found)
+content_found (_ ∷ _) zero _ found = grind (found)
+content_found (_ ∷ rest) (suc index) message found = content_found rest index message (grind (found))
+
+joins_source : (source : List ℕ) (messages : List Message) (members : List ℕ) (member : ℕ)
+    → all_from source messages (members ++ [ member ])
+      ≡ (all_from source messages members && is_from source (content_of messages member))
+joins_source source messages [] member = grind
+joins_source source messages (_ ∷ members) member = grind (joins_source source messages members member)
+
+joins_records : (messages : List Message) (members : List ℕ) (member : ℕ)
+    → records_of messages (members ++ [ member ]) ≡ records_of messages members ++ record_in (content_of messages member)
+joins_records messages [] member = grind (append-nil)
+joins_records messages (_ ∷ members) member = grind (joins_records messages members member, append_assoc)
+
+-- A group may take one more log of its source.
+pub group_grows : (source : List ℕ) (messages : List Message) (members new_members records new_records : List ℕ)
+    (member : ℕ) (log : Log)
+    → content_of messages member ≡ Loaded log → are_equal log.source source ≡ true
+    → all_from source messages members ≡ true → records ≡ records_of messages members
+    → new_members ≡ members ++ [ member ] → new_records ≡ records ++ log.record
+    → (all_from source messages new_members ≡ true) × (new_records ≡ records_of messages new_members)
+group_grows source messages members new_members records new_records member log is_log same_source from_source are_records
+    more_members more_records =
+    ( ap (all_from source messages) more_members
+        ∙ grind (joins_source source messages members member, is_log, same_source, from_source)
+    , more_records ∙ (grind (joins_records messages members member, is_log, are_records)
+        ∙ ap (records_of messages) (sym more_members)))
+
+pub still_none_waits : (tried : List ℕ) (start : ℕ) (messages : List Message) (count : ℕ) → count < length messages
+    → none_waits tried start (take count messages) ≡ true
+    → waits tried (start + count) (content_of messages count) ≡ false
+    → none_waits tried start (take (count + 1) messages) ≡ true
+still_none_waits tried start [] count short _ _ = absurd (omega short)
+still_none_waits tried start (_ ∷ _) zero _ _ one = grind (one)
+still_none_waits tried start (_ ∷ rest) (suc count) short none one =
+    grind (none, still_none_waits tried (start + 1) rest count (omega short) (grind (none)) (grind (one)))
+
+pub all_taken : (messages : List Message) → take (length messages) messages ≡ messages
+all_taken [] = refl
+all_taken (_ ∷ rest) = grind (all_taken rest)
+
+pub one_destination_each : (batch : Batch) (index : ℕ) (messages : List Message)
+    → length (destinations batch index messages) ≡ length messages
+one_destination_each batch index [] = refl
+one_destination_each batch index (_ ∷ rest) = grind (one_destination_each batch (index + 1) rest)

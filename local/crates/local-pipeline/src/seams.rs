@@ -1,18 +1,22 @@
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper, RawWriter};
+use decision_programs::ProgramClient;
+use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper};
 use parsers::{CompiledParsers, ParseWorker};
 use siem_contracts::decisions::{
-    BatchDisposition, BatchSplit, CommitPlanner, DecisionProgram, InboxCleanup, ParseAccounting,
-    RawRetention, RecordFraming,
+    BatchDisposition, Batching, CommitPlanner, DecisionProgram, InboxCleanup, Parsing,
+    RawRetention, StageProgram,
 };
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, Queue};
 use siem_contracts::testing::{
-    UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedDisposition, UnverifiedFraming,
-    UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
+    UnverifiedCommitPlanner, UnverifiedDisposition, UnverifiedInboxCleanup, UnverifiedRetention,
 };
 use siem_contracts::{StageStat, StagedFile, TableName};
 use storage::{AppendCommitter, EventCommitter, Tables};
+
+const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
 
 /// Everything through which the stages reach other processes. The chaos test disturbs each of
 /// them, so a stage must not get anything else from outside.
@@ -82,24 +86,23 @@ impl<Q> Queues<Q> {
 
 #[derive(Clone)]
 pub struct Programs {
+    pub batcher: Arc<dyn StageProgram<Batching>>,
+    pub parse_worker: Arc<dyn StageProgram<Parsing>>,
     pub retention: Arc<dyn DecisionProgram<RawRetention>>,
     pub cleanup: Arc<dyn DecisionProgram<InboxCleanup>>,
-    pub framing: Arc<dyn DecisionProgram<RecordFraming>>,
-    pub split: Arc<dyn DecisionProgram<BatchSplit>>,
-    pub accounting: Arc<dyn DecisionProgram<ParseAccounting>>,
     pub planner: Arc<dyn DecisionProgram<CommitPlanner>>,
     pub disposition: Arc<dyn DecisionProgram<BatchDisposition>>,
 }
 
 impl Programs {
-    /// Not the proved ones, so that the pipeline runs without the Rattle compiler.
-    pub fn stand_ins() -> Self {
+    /// The proved programs that run a stage, which have no second version in Rust, and stand-ins for those
+    /// that only decide. `folder` has what Bazel built.
+    pub fn with_stand_ins(folder: &Path) -> Self {
         Self {
+            batcher: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            parse_worker: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             retention: Arc::new(UnverifiedRetention),
             cleanup: Arc::new(UnverifiedInboxCleanup),
-            framing: Arc::new(UnverifiedFraming),
-            split: Arc::new(UnverifiedSplit),
-            accounting: Arc::new(UnverifiedAccounting),
             planner: Arc::new(UnverifiedCommitPlanner),
             disposition: Arc::new(UnverifiedDisposition),
         }
@@ -118,15 +121,11 @@ impl Seams {
 
     pub fn batcher(&self) -> Batcher {
         Batcher {
-            writer: RawWriter {
-                kv: self.kv.clone(),
-                blobs: self.blobs.clone(),
-                announcements: self.queues.announced.clone(),
-                stats: self.queues.stats.clone(),
-                framing: self.programs.framing.clone(),
-            },
-            split: self.programs.split.clone(),
-            disposition: self.programs.disposition.clone(),
+            kv: self.kv.clone(),
+            blobs: self.blobs.clone(),
+            announcements: self.queues.announced.clone(),
+            stats: self.queues.stats.clone(),
+            program: self.programs.batcher.clone(),
         }
     }
 
@@ -137,9 +136,7 @@ impl Seams {
             parsed: self.queues.parsed.clone(),
             staged_files: self.queues.staged_files.clone(),
             stats: self.queues.stats.clone(),
-            framing: self.programs.framing.clone(),
-            accounting: self.programs.accounting.clone(),
-            disposition: self.programs.disposition.clone(),
+            program: self.programs.parse_worker.clone(),
             compiled: CompiledParsers::default(),
         }
     }

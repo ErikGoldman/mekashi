@@ -1,0 +1,53 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, all_bytes, text_bytes
+from RattleOwnership.References use RefValue
+
+pub record Record : Type 0 where
+  pub header : List ℕ
+  pub body : List ℕ
+
+abbrev pub record_bytes : Record → List ℕ
+record_bytes item = text_bytes item.header ++ text_bytes item.body
+
+abbrev pub RecordFits : Record → Type 0
+RecordFits item = (length item.header < 2 ^ 32) × (length item.body < 2 ^ 32)
+
+abbrev pub list_bytes : List Record → List ℕ
+list_bytes records = little_endian 4 (length records) ++ all_bytes record_bytes records
+
+-- The numbers in the list fit their fields.
+abbrev pub ListFits : List Record → Type 0
+ListFits records = (length records < 2 ^ 32) × All RecordFits records
+
+-- "SIEMRAW1"
+abbrev pub magic : List ℕ
+magic = [ 83, 73, 69, 77, 82, 65, 87, 49 ]
+
+-- The bytes of a raw object.
+abbrev pub packed : List Record → List ℕ
+packed records = magic ++ list_bytes records
+
+-- ---- What reading promises
+
+abbrev pub SkipsRecord : List ℕ → Option (RefValue (List ℕ)) → Type 0
+SkipsRecord bytes (Some rest) = (item : Record) × RecordFits item × (bytes ≡ record_bytes item ++ rest.now)
+SkipsRecord bytes None = (item : Record) (rest : List ℕ) → RecordFits item → bytes ≢ record_bytes item ++ rest
+
+abbrev pub TellsList : List ℕ → Bool → Type 0
+TellsList bytes true = (records : List Record) × ListFits records × (bytes ≡ list_bytes records)
+TellsList bytes false = (records : List Record) → ListFits records → bytes ≢ list_bytes records

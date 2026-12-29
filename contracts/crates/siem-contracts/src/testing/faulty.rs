@@ -3,7 +3,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::Faults;
-use crate::decisions::{Decision, DecisionProgram, ProgramFailure};
+use crate::decisions::{
+    BatchPlan, BatchStart, Decision, DecisionProgram, ProgramFailure, Services, StageLogic,
+    StageProgram,
+};
 use crate::interfaces::{
     BlobPage, BlobStore, Kv, KvKey, KvPage, KvRecord, Queue, Secrets, SendFailure,
 };
@@ -134,6 +137,22 @@ impl<D: Decision, T: DecisionProgram<D>> DecisionProgram<D> for Faulty<T> {
         let work = async { Ok(self.inner.ask(question).await) };
         self.faults
             .around(D::PROGRAM, work)
+            .await
+            .unwrap_or(Err(ProgramFailure::Stopped))
+    }
+}
+
+/// Disturbs a run as a whole. The services disturb each call.
+#[async_trait]
+impl<S: StageLogic, T: StageProgram<S>> StageProgram<S> for Faulty<T> {
+    async fn run(
+        &self,
+        start: &BatchStart,
+        services: &mut dyn Services<S>,
+    ) -> std::result::Result<BatchPlan, ProgramFailure> {
+        let work = async { Ok(self.inner.run(start, services).await) };
+        self.faults
+            .around(S::PROGRAM, work)
             .await
             .unwrap_or(Err(ProgramFailure::Stopped))
     }

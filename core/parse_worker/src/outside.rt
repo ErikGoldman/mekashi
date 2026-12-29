@@ -1,0 +1,238 @@
+//! Everything that the parse worker does to the world. The service carries it out and says whether it is
+//! done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. A step without
+//! a confirmation may have happened or not, so nothing may count on it. The `requires` of each function
+//! says what must be confirmed before.
+
+use crate::calls::{
+    ANNOUNCE_EVENTS, ANNOUNCE_FAILURES, COUNT_RECORDS, LOAD, OUTPUT, PARSE, RAW_FILE, SAVE_EVENTS, SAVE_FAILURES,
+};
+use crate::output::{Output, read_output};
+use messages::{split_text, split_u8, split_u64};
+use raw_files::MAGIC;
+use stages::{UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// Messages of the queue, and what is confirmed so far. They are handled in order, so the first one that has
+/// not ended is the current one. Each names one raw file.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    /// How often the queue has delivered each message, this time included.
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    /// How far the current message is. 0 is not loaded, 1 loaded, 2 parsed, 3 failures saved, 4 failures
+    /// announced, 5 events saved, 6 events announced.
+    step: u8,
+    /// Of the current message, from step 1 on.
+    file: RawFile,
+    /// Of the current message, from step 2 on.
+    output: Output,
+    ghost few: { length attempts < 2 ^ 32 },
+}
+
+#[derive(Clone, Copy)]
+pub enum End {
+    /// Every step is confirmed.
+    HandedOn,
+    /// Some step is not.
+    Failed,
+    /// Nobody can ever read the message.
+    Unusable,
+}
+
+#[derive(Drop)]
+pub struct RawFile {
+    /// As the batcher announced it.
+    pub record_count: u64,
+    /// Before compression.
+    pub bytes: Vec<u8>,
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+
+    pub fn file(&self) -> &RawFile
+        ensures { result.now ≡ self.now.file }
+    {
+        &self.file
+    }
+
+    pub fn output(&self) -> &Output
+        ensures { result.now ≡ self.now.output }
+    {
+        &self.output
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch {
+        request_id,
+        attempts,
+        ended: Vec::new(),
+        step: 0,
+        file: RawFile { record_count: 0, bytes: Vec::new() },
+        output: Output { event_count: 0, parsed: Vec::new(), failed: Vec::new() },
+    })
+}
+
+/// Loads the raw file that the current message names. If that fails, the message ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> bool
+    requires { length batch.old.ended < length batch.old.attempts }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&(batch.ended.len() as u32).to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((RAW_FILE, bytes)) => match read_file(bytes) {
+                Some(file) => {
+                    batch.file = file;
+                    batch.step = 1;
+                    return true;
+                }
+                None => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    batch.ended.push(end);
+    batch.step = 0;
+    false
+}
+
+fn read_file(bytes: &[u8]) -> Option<RawFile> {
+    let (record_count, bytes) = split_u64(bytes)?;
+    match split_text(bytes)? {
+        (file, []) => Some(RawFile { record_count, bytes: file.to_vec() }),
+        _ => None,
+    }
+}
+
+/// Gives all records of the file to the parser of their source.
+#[partial]
+#[unconfined]
+pub fn parse(batch: &mut Batch) -> bool
+    requires { specs.AwaitsParser batch.old }
+    ensures { specs.Parses batch.old result batch.new }
+{
+    let mut call = begin_call(batch.request_id, PARSE);
+    call.extend_from_slice(&batch.file.bytes[MAGIC.len()..]);
+    let Some(reply) = exchange(&call) else {
+        return false;
+    };
+    let Some((OUTPUT, bytes)) = split_u8(&reply) else {
+        return false;
+    };
+    let Some(output) = read_output(bytes) else {
+        return false;
+    };
+    batch.output = output;
+    batch.step = 2;
+    true
+}
+
+/// Writes the failures to a file for Storage. Without failures there is nothing to do.
+#[partial]
+#[unconfined]
+pub fn save_failures(batch: &mut Batch) -> bool
+    requires { specs.AwaitsFailures batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, SAVE_FAILURES)
+}
+
+/// Tells Storage of that file.
+#[partial]
+#[unconfined]
+pub fn announce_failures(batch: &mut Batch) -> bool
+    requires { specs.AwaitsFailureNotice batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, ANNOUNCE_FAILURES)
+}
+
+/// Writes the events to a file for Storage.
+#[partial]
+#[unconfined]
+pub fn save_events(batch: &mut Batch) -> bool
+    requires { specs.AwaitsEvents batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, SAVE_EVENTS)
+}
+
+/// Tells Storage of that file. Storage takes it that the failures are there already.
+#[partial]
+#[unconfined]
+pub fn announce_events(batch: &mut Batch) -> bool
+    requires { specs.AwaitsEventNotice batch.old }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    advance(batch, ANNOUNCE_EVENTS)
+}
+
+/// Reports how much was parsed. This is the last step of a message.
+#[partial]
+#[unconfined]
+pub fn count_records(batch: &mut Batch) -> bool
+    requires { specs.AwaitsCount batch.old }
+    ensures { batch.new ≡ specs.after_counting result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, COUNT_RECORDS));
+    if is_done {
+        batch.ended.push(End::HandedOn);
+        batch.step = 0;
+    }
+    is_done
+}
+
+/// Ends the current message without success.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    batch.ended.push(End::Failed);
+    batch.step = 0;
+}
+
+/// Tells the queue what to do with each message. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}
+
+#[partial]
+#[unconfined]
+fn advance(batch: &mut Batch, call: u8) -> bool
+    requires { batch.old.step < 6 }
+    ensures { batch.new ≡ specs.after_step result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, call));
+    if is_done {
+        batch.step += 1;
+    }
+    is_done
+}

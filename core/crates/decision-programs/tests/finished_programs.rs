@@ -9,11 +9,9 @@ use decision_programs::ProgramClient;
 use serde::Deserialize;
 use siem_contracts::decisions::*;
 use siem_contracts::identity::sha256;
-use siem_contracts::raw_object::{MAGIC, RawRecord};
 use siem_contracts::testing::{
-    UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition,
-    UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedIngestTrace, UnverifiedRetention,
-    UnverifiedSplit,
+    UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition, UnverifiedInboxCleanup,
+    UnverifiedIngestTrace, UnverifiedRetention,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
@@ -161,11 +159,8 @@ where
 #[tokio::test]
 async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<RawRetention>().await;
-    gives_the_known_answers::<RecordFraming>().await;
     gives_the_known_answers::<BatchDisposition>().await;
     gives_the_known_answers::<InboxCleanup>().await;
-    gives_the_known_answers::<BatchSplit>().await;
-    gives_the_known_answers::<ParseAccounting>().await;
     gives_the_known_answers::<CommitPlanner>().await;
     gives_the_known_answers::<CommitTrace>().await;
     gives_the_known_answers::<IngestTrace>().await;
@@ -174,11 +169,8 @@ async fn every_program_gives_the_known_answers() {
 #[tokio::test]
 async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<RawRetention>().await;
-    refuses_damaged_requests_and_goes_on::<RecordFraming>().await;
     refuses_damaged_requests_and_goes_on::<BatchDisposition>().await;
     refuses_damaged_requests_and_goes_on::<InboxCleanup>().await;
-    refuses_damaged_requests_and_goes_on::<BatchSplit>().await;
-    refuses_damaged_requests_and_goes_on::<ParseAccounting>().await;
     refuses_damaged_requests_and_goes_on::<CommitPlanner>().await;
     refuses_damaged_requests_and_goes_on::<CommitTrace>().await;
     refuses_damaged_requests_and_goes_on::<IngestTrace>().await;
@@ -277,58 +269,6 @@ async fn ingest_trace_agrees_with_the_stand_in_on_many_cases() {
     let answers = agrees_with_the_stand_in(UnverifiedIngestTrace, random_log, 400_000).await;
     let following = count(&answers, |answer| *answer == TraceVerdict::Follows);
     assert!((40_000..360_000).contains(&following), "{following}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn batch_split_agrees_with_the_stand_in_on_many_cases() {
-    let plans = agrees_with_the_stand_in(UnverifiedSplit, random_sizes, 400_000).await;
-    let with_a_longer_group = count(&plans, |plan| {
-        plan.group_lengths.len() > 1 && plan.group_lengths.iter().any(|length| *length > 1)
-    });
-    assert!(with_a_longer_group > 100_000, "{with_a_longer_group}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn parse_accounting_agrees_with_the_stand_in_on_many_cases() {
-    let answers = agrees_with_the_stand_in(UnverifiedAccounting, random_output, 400_000).await;
-    let complete = count(&answers, |answer| *answer == Accounting::Complete);
-    assert!((40_000..360_000).contains(&complete), "{complete}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn record_framing_agrees_with_the_stand_in_on_many_cases() {
-    let answers = agrees_with_the_stand_in(UnverifiedFraming, random_framing, 400_000).await;
-    let decoded = count(&answers, |answer| {
-        matches!(answer, FramingAnswer::Decoded(_))
-    });
-    let damaged = count(&answers, |answer| *answer == FramingAnswer::Damaged);
-    assert!(decoded > 40_000 && damaged > 40_000, "{decoded} {damaged}");
-}
-
-#[tokio::test]
-async fn record_framing_is_fast_enough_for_the_largest_object() {
-    const RECORDS: usize = 200_000;
-    let records: Vec<RawRecord> = (0..RECORDS)
-        .map(|number| RawRecord {
-            header: vec![b'h'; 200],
-            body: vec![number as u8; 120],
-        })
-        .collect();
-    let program = client::<RecordFraming>();
-    let started = std::time::Instant::now();
-    let question = FramingQuestion::Encode(records.clone());
-    let FramingAnswer::Encoded(framed) = program.ask(&question).await.unwrap() else {
-        panic!("it did not encode");
-    };
-    println!(
-        "packing {} bytes took {:?}",
-        framed.len(),
-        started.elapsed()
-    );
-    let started = std::time::Instant::now();
-    let answer = program.ask(&FramingQuestion::Decode(framed)).await.unwrap();
-    println!("unpacking took {:?}", started.elapsed());
-    assert!(answer == FramingAnswer::Decoded(records));
 }
 
 fn client<D: Decision>() -> ProgramClient<D> {
@@ -459,88 +399,6 @@ fn random_log(random: &mut fastrand::Rng) -> IngestTraceFacts {
     }
     steps.truncate(random.usize(0..=steps.len()));
     IngestTraceFacts { steps }
-}
-
-fn random_sizes(random: &mut fastrand::Rng) -> SplitFacts {
-    let record_bytes = (0..random.usize(0..=12))
-        .map(|_| match random.u8(0..20) {
-            0 => random.u64(..),
-            _ => random.u64(0..=40),
-        })
-        .collect();
-    SplitFacts {
-        max_bytes: random.u64(0..=100),
-        group_overhead: random.u64(0..=12),
-        record_bytes,
-    }
-}
-
-/// Complete output, with at most one mistake in it.
-fn random_output(random: &mut fastrand::Rng) -> ParseOutput {
-    let record_count = random.u64(0..=8);
-    let mut output = ParseOutput {
-        record_count,
-        event_count: 0,
-        parsed: vec![],
-        failed: vec![],
-    };
-    for record_index in 0..record_count {
-        if random.bool() {
-            let events = random.u32(1..=3);
-            output.event_count += u64::from(events);
-            output.parsed.push(ParsedRecord {
-                record_index,
-                events,
-            });
-        } else {
-            output.failed.push(record_index);
-        }
-    }
-    match random.u8(0..12) {
-        0 => output.record_count += 1,
-        1 => output.event_count += 1,
-        2 => drop(output.parsed.pop()),
-        3 => drop(output.failed.pop()),
-        4 => output.failed.push(random.u64(0..=8)),
-        5 => output.failed.reverse(),
-        6 => output.parsed.reverse(),
-        _ => {}
-    }
-    if let Some(parsed) = random.choice(&mut output.parsed) {
-        match random.u8(0..12) {
-            0 => parsed.record_index = random.u64(0..=8),
-            1 => {
-                output.event_count -= u64::from(parsed.events);
-                parsed.events = 0;
-            }
-            _ => {}
-        }
-    }
-    output
-}
-
-/// Packs a few records, or unpacks an object that may be damaged.
-fn random_framing(random: &mut fastrand::Rng) -> FramingQuestion {
-    let bytes = |random: &mut fastrand::Rng| -> Vec<u8> {
-        (0..random.usize(0..=4)).map(|_| random.u8(0..3)).collect()
-    };
-    let records: Vec<RawRecord> = (0..random.usize(0..=4))
-        .map(|_| RawRecord {
-            header: bytes(random),
-            body: bytes(random),
-        })
-        .collect();
-    if random.u8(0..4) == 0 {
-        return FramingQuestion::Encode(records);
-    }
-    let mut framed = [&MAGIC[..], &borsh::to_vec(&records).unwrap()].concat();
-    match random.u8(0..6) {
-        0 => framed.truncate(random.usize(0..framed.len())),
-        1 => framed.push(0),
-        2 => *random.choice(&mut framed).unwrap() ^= 1,
-        _ => {}
-    }
-    FramingQuestion::Decode(framed)
 }
 
 /// Items are short and similar, so that many are equal, or begin alike.

@@ -1,4 +1,4 @@
-//! Questions and answers of V1 to V7 and V17 to V19. The order of fields and of enum variants is
+//! Questions and answers of the programs that only decide. The order of fields and of enum variants is
 //! part of the format, so a change to either needs a new protocol version.
 //!
 //! Times are Unix milliseconds. Money is in millionths of a US dollar.
@@ -6,7 +6,6 @@
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use super::Decision;
-use crate::raw_object::RawRecord;
 
 macro_rules! decision {
     ($(#[$doc:meta])* $name:ident, $program:literal, $question:ty => $answer:ty) => {
@@ -110,28 +109,6 @@ message! {
 
 message! {
     pub enum RetentionDecision { Keep, Delete }
-}
-
-decision! {
-    /// V3. If the program fails to encode, the caller keeps the messages in the queue. If it fails
-    /// to decode, the caller retries and never skips the object.
-    RecordFraming, "record_framing", FramingQuestion => FramingAnswer
-}
-
-message! {
-    pub enum FramingQuestion {
-        Encode(Vec<RawRecord>),
-        Decode(Vec<u8>),
-    }
-}
-
-message! {
-    pub enum FramingAnswer {
-        Encoded(Vec<u8>),
-        Decoded(Vec<RawRecord>),
-        /// The framed bytes are not exactly what encoding some list of records gives.
-        Damaged,
-    }
 }
 
 decision! {
@@ -315,69 +292,6 @@ message! {
 message! {
     #[derive(Copy)]
     pub enum InboxDecision { Keep, Delete }
-}
-
-decision! {
-    /// V18. If the program fails, the caller stores nothing and retries the messages.
-    ///
-    /// Splits a list of records into groups that follow each other.
-    BatchSplit, "batch_split", SplitFacts => SplitPlan
-}
-
-message! {
-    pub struct SplitFacts {
-        /// Largest group.
-        pub max_bytes: u64,
-        /// What every group takes, besides its records.
-        pub group_overhead: u64,
-        /// What each record takes in its group.
-        pub record_bytes: Vec<u64>,
-    }
-}
-
-message! {
-    pub struct SplitPlan {
-        /// The number of records in each group, in order. Each group is as long as `max_bytes`
-        /// allows. A record that is too large by itself gets a group of its own.
-        pub group_lengths: Vec<u32>,
-    }
-}
-
-decision! {
-    /// V19. If the program fails, the caller hands on nothing and retries the raw object.
-    ///
-    /// Decides whether the output of a parser accounts for every record of a raw object.
-    ParseAccounting, "parse_accounting", ParseOutput => Accounting
-}
-
-message! {
-    pub struct ParseOutput {
-        /// How many records the raw object has.
-        pub record_count: u64,
-        /// How many events will be handed on.
-        pub event_count: u64,
-        /// The records that gave events, with the lowest index first.
-        pub parsed: Vec<ParsedRecord>,
-        /// Index of each record whose failure will be handed on, with the lowest first.
-        pub failed: Vec<u64>,
-    }
-}
-
-message! {
-    pub struct ParsedRecord {
-        pub record_index: u64,
-        pub events: u32,
-    }
-}
-
-message! {
-    #[derive(Copy)]
-    pub enum Accounting {
-        /// Every record gave at least one event or exactly one failure, and not both. The events add
-        /// up to `event_count`.
-        Complete,
-        Incomplete,
-    }
 }
 
 decision! {
