@@ -31,3 +31,21 @@ jobs:
           key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - run: make setup
       - run: make ${{ matrix.target }}
+
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SIEM_CORE_CACHE: ${{ github.workspace }}/.core-cache
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            .core-cache
+          key: core-${{ hashFiles('core/setup.sh') }}-${{ hashFiles('Cargo.lock', 'core/**') }}
+          restore-keys: core-${{ hashFiles('core/setup.sh') }}-
+      - run: make setup-core
+      - run: make check-core

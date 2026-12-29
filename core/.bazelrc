@@ -1,0 +1,6 @@
+build --incompatible_strict_action_env
+build --sandbox_default_allow_network=false
+# A hidden folder, because Python tools would search the usual links.
+build --symlink_prefix=.bazel/
+common --lockfile_mode=off
+try-import %workspace%/user.bazelrc

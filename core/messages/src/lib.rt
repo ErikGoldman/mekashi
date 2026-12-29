@@ -1,0 +1,36 @@
+//! The message format that every program shares. `contracts/DECISION_MESSAGES.md` describes it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod stream;
+
+pub use stream::{read_message, write_message};
+
+pub fn split_u8(bytes: &[u8]) -> Option<(u8, &[u8])>
+    ensures { specs.Splits 1 bytes.now result }
+{
+    let (front, rest) = bytes.split_first_chunk::<1>()?;
+    Some((u8::from_le_bytes(*front), rest))
+}
+
+pub fn split_u16(bytes: &[u8]) -> Option<(u16, &[u8])>
+    ensures { specs.Splits 2 bytes.now result }
+{
+    let (front, rest) = bytes.split_first_chunk::<2>()?;
+    Some((u16::from_le_bytes(*front), rest))
+}
+
+pub fn split_u32(bytes: &[u8]) -> Option<(u32, &[u8])>
+    ensures { specs.Splits 4 bytes.now result }
+{
+    let (front, rest) = bytes.split_first_chunk::<4>()?;
+    Some((u32::from_le_bytes(*front), rest))
+}
+
+pub fn split_u64(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures { specs.Splits 8 bytes.now result }
+{
+    let (front, rest) = bytes.split_first_chunk::<8>()?;
+    Some((u64::from_le_bytes(*front), rest))
+}

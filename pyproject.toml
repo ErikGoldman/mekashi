@@ -19,7 +19,7 @@ dev = [
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"
-norecursedirs = ["node_modules", "target", ".venv"]
+norecursedirs = [".*", "node_modules", "target", ".venv"]
 
 [tool.ruff]
 line-length = 100

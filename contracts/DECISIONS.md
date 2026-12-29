@@ -41,6 +41,9 @@ depth) were dropped.
 | V14 | Query routing | H | A file that is not in the value index is always scanned |
 | V16 | Math score | J | The score stays between 0 and 100, and never overflows |
 
+`core/PROPERTIES.md` has the exact promises for the code that exists, including V17 to V19, which were
+found while writing it.
+
 These cannot be in Rattle:
 
 | Part | Reason |

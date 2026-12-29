@@ -1,0 +1,25 @@
+-- A message has one meaning. So `IsRight` cannot allow both a deletion and its opposite.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.raw_retention.specs use IsRequest, IsRight, MayDelete
+from Rattle.raw_retention.types use Delete, Keep, facts-Facts as Facts
+
+pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
+    → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)
+same_facts _ _ _ _ _ left right = grind (left, right, append_assoc)
+
+pub never_both : (message : List ℕ) (first second : ℕ)
+    → IsRight message (Delete first) → ¬ (IsRight message (Keep second))
+never_both message first second (a, is_a, may) (b, is_b, may_not) =
+    may_not (subst MayDelete (same_facts message first second a b is_a is_b).1 may)

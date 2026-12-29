@@ -1,8 +1,8 @@
-# `make -j check` runs everything CI runs.
+# `make -j check check-core` runs everything CI runs.
 # rustup installs cargo here, which is not always on the PATH.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: local setup check generate check-generated check-rust check-python check-typescript check-cloud-imports
+.PHONY: local setup setup-core check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports
 
 local:
 	cargo run --release -p local-pipeline
@@ -10,6 +10,10 @@ local:
 setup:
 	uv sync --all-packages --locked
 	npm ci
+
+# Gets the Rattle compiler, about 1 GB.
+setup-core:
+	core/setup.sh
 
 check: check-generated check-rust check-python check-typescript check-cloud-imports
 
@@ -36,3 +40,9 @@ check-typescript:
 
 check-cloud-imports:
 	uv run check-cloud-imports
+
+# Proves the decision programs, and tests the finished ones. Needs `make setup-core` once.
+check-core:
+	! grep -rnE 'proved|axioms' core --include=BUILD.bazel
+	cd core && bazel build //...
+	cargo test --locked -p decision-programs --features finished-programs

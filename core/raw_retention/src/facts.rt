@@ -1,0 +1,51 @@
+use messages::{split_u8, split_u32, split_u64};
+
+/// The question. `RetentionFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts<'a> {
+    pub now: u64,
+    pub written_at: u64,
+    pub ttl_days: Option<u32>,
+    pub record_count: u64,
+    /// One byte for each record: 0 is pending, 1 is parsed, 2 is discarded.
+    pub states: &'a [u8],
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (written_at, bytes) = split_u64(bytes)?;
+    let (ttl_days, bytes) = read_ttl(bytes)?;
+    let (record_count, bytes) = split_u64(bytes)?;
+    let (length, states) = split_u32(bytes)?;
+    if states.len() != length as usize || !are_known(states) {
+        return None;
+    }
+    Some(Facts { now, written_at, ttl_days, record_count, states })
+}
+
+fn read_ttl(bytes: &[u8]) -> Option<(Option<u32>, &[u8])>
+    ensures { specs.ReadsTtl bytes.now result }
+{
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (days, bytes) = split_u32(bytes)?;
+            Some((Some(days), bytes))
+        }
+        _ => None,
+    }
+}
+
+fn are_known(states: &[u8]) -> bool
+    ensures { result ≡ specs.are_known states.now }
+{
+    for &state in states {
+        if state > 2 {
+            return false;
+        }
+    }
+    true
+}

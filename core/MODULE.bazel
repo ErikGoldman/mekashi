@@ -1,0 +1,4 @@
+module(name = "siem_core")
+
+# Rattle is in no registry. setup.sh writes the path of its checkout to user.bazelrc.
+bazel_dep(name = "rattle")

@@ -1,0 +1,93 @@
+//! V2. Decides whether a raw object may be deleted. `specs/Lib.antt` says when.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+mod reply;
+
+use facts::{Facts, read_facts};
+use messages::{read_message, split_u16, split_u64, write_message};
+use reply::{Answer, reply_bytes};
+
+const PROTOCOL_VERSION: u16 = 1;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { (answer : types.reply-Answer) × specs.IsRight message.now answer × (result ≡ specs.reply answer) }
+{
+    reply_bytes(answer(message))
+}
+
+fn answer(message: &[u8]) -> Answer
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            if may_delete(facts) {
+                Answer::Delete(request_id)
+            } else {
+                Answer::Keep(request_id)
+            }
+        }
+        None => Answer::Refused(request_id(message)),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (version, message) = split_u16(message)?;
+    if version != PROTOCOL_VERSION {
+        return None;
+    }
+    let (request_id, question) = split_u64(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+/// Tells the service which request was refused, if that much can be read.
+fn request_id(message: &[u8]) -> u64 {
+    let Some((_, message)) = split_u16(message) else {
+        return 0;
+    };
+    let Some((request_id, _)) = split_u64(message) else {
+        return 0;
+    };
+    request_id
+}
+
+fn may_delete(facts: Facts) -> bool
+    ensures { result ≡ true ↔ specs.MayDelete facts }
+{
+    let Some(ttl_days) = facts.ttl_days else {
+        return false;
+    };
+    if facts.now < facts.written_at {
+        return false;
+    }
+    let is_expired = facts.now - facts.written_at >= ttl_days as u64 * DAY_MS;
+    let is_complete = facts.states.len() as u64 == facts.record_count && are_finished(facts.states);
+    is_expired && is_complete
+}
+
+fn are_finished(states: &[u8]) -> bool
+    ensures { result ≡ specs.are_finished states.now }
+{
+    for &state in states {
+        if state != 1 && state != 2 {
+            return false;
+        }
+    }
+    true
+}

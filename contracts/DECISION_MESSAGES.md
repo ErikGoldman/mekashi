@@ -54,7 +54,7 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V6 | `escalation` | Leaves the group unreviewed, and retries |
 | V7 | `batch_disposition` | Retries every message |
 
-V8, V10 to V14 and V16 have no messages yet. There is no V9 or V15. Their workstream proposes them with Workstream D.
+V8, V10 to V14 and V16 to V19 have no messages yet. There is no V9 or V15. Their workstream proposes them with Workstream D.
 
 ## Known answers
 

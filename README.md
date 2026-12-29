@@ -10,7 +10,15 @@ You need rustup, uv and Node 24.
 
 ```sh
 make setup
-make -j check   # everything CI runs
+make -j check   # everything but the proofs
+```
+
+The decision programs in `core/` are written and proved in Rattle, which needs x86-64 Linux with AVX2,
+16 GB of memory and Bazelisk under the name `bazel`:
+
+```sh
+make setup-core   # once
+make check-core
 ```
 
 ## Run the pipeline on your machine

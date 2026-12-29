@@ -1,0 +1,36 @@
+//! Messages on standard input and output. Proofs cover only that this code is safe. Tests of the
+//! finished programs cover the rest.
+
+use std::io::{self, Read, Write};
+
+/// `MAX_MESSAGE_BYTES` of the Rust crate `siem-contracts`.
+const MAX_MESSAGE_BYTES: u32 = 80 * 1024 * 1024;
+
+/// None at the end of the input, or if what follows cannot be a message.
+#[partial]
+#[unconfined]
+pub fn read_message() -> Option<Vec<u8>> {
+    let mut input = io::stdin().lock();
+    let mut length = [0; 4];
+    input.read_exact(&mut length).ok()?;
+    let length = u32::from_le_bytes(length);
+    if length > MAX_MESSAGE_BYTES {
+        return None;
+    }
+    let mut message = vec![0; length as usize];
+    input.read_exact(&mut message).ok()?;
+    Some(message)
+}
+
+/// False if nobody reads the output any more.
+#[partial]
+#[unconfined]
+pub fn write_message(message: &[u8]) -> bool {
+    let Ok(length) = u32::try_from(message.len()) else {
+        return false;
+    };
+    let mut output = io::stdout().lock();
+    output.write_all(&length.to_le_bytes()).is_ok()
+        && output.write_all(message).is_ok()
+        && output.flush().is_ok()
+}
