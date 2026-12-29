@@ -1,0 +1,62 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_trace.crate.needs use
+    seen_at-returns-goal, trace-read_steps-loop-_i-preserved-goal, trace-read_steps-returns-in_err-step-goal,
+    trace-read_trace-returns-in_err-steps-goal, trace-read_trace-returns-then-len-gt0-goal
+from Rattle.commit_trace.crate.proofs.Bytes use step_shows_end
+from Rattle.commit_trace.specs use StepFits, ReadsList, ReadsOne, step_bytes
+from Rattle.messages.specs use Splits
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more, same_list
+
+pub trace-read_steps-loop-_i-preserved {𝓁} : trace-read_steps-loop-_i-preserved-goal {𝓁}
+trace-read_steps-loop-_i-preserved known =
+    let read = subst (ReadsOne step_bytes StepFits _) known.in_ok-step.is known.read_step-step.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more step_bytes StepFits step_shows_end _ _ _ _ _ before.1 read.0 before.2 read.1 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub trace-read_steps-returns-in_err-step {𝓁} : trace-read_steps-returns-in_err-step-goal {𝓁}
+trace-read_steps-returns-in_err-step known =
+    let none = subst (ReadsOne step_bytes StepFits _) known.in_err-step.is known.read_step-step.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left step_bytes StepFits step_shows_end _ _ _ _ before.1 (grind (before.0, known.loop-_i-test.is)) before.2 none
+
+pub trace-read_trace-returns-in_err-steps {𝓁} : trace-read_trace-returns-in_err-steps-goal {𝓁}
+trace-read_trace-returns-in_err-steps known trace valid same =
+    let count = subst (Splits 4 _) known.in_ok-count.is known.split_u32-count.ensures.value in
+    let none = subst (ReadsList step_bytes StepFits _ _) known.in_err-steps.is known.read_steps-steps.ensures.value in
+    let left = same_u32 _ _ _ _ count.1.1 valid.0 (sym count.1.0 ∙ same) in
+    none trace.steps [] (sym left.0) valid.1 (grind (left.1, append-nil))
+
+pub trace-read_trace-returns-then-len-gt0 {𝓁} : trace-read_trace-returns-then-len-gt0-goal {𝓁}
+trace-read_trace-returns-then-len-gt0 known trace valid same =
+    let count = subst (Splits 4 _) known.in_ok-count.is known.split_u32-count.ensures.value in
+    let steps = subst (ReadsList step_bytes StepFits _ _) known.in_ok-steps.is known.read_steps-steps.ensures.value in
+    let left = same_u32 _ _ _ _ count.1.1 valid.0 (sym count.1.0 ∙ same) in
+    let list = same_list step_bytes StepFits step_shows_end _ trace.steps known.in_ok-steps.field-0.1.now []
+      steps.1 valid.1 (steps.0 ∙ left.0) (grind (steps.2, left.1, append-nil)) in
+    grind (list.1, known.if-len-gt0.is, known.len.ensures.value)
+
+pub seen_at-returns {𝓁} : seen_at-returns-goal {𝓁}
+seen_at-returns known = elim known.match-get.branch [
+    inl way ↦ grind (way.value-is, way.in-Some.is, known.get.ensures.value, get_elem?-eq-get_or)
+    | inr way ↦ grind (way.value-is, way.in-None.is, known.get.ensures.value, get_elem?-eq-none) ]

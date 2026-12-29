@@ -6,10 +6,10 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::decisions::{
     Accounting, BatchDisposition, BatchFacts, BatchPlan, BatchSplit, CommitFacts, CommitPlan,
-    CommitPlanner, Decision, DecisionProgram, Destination, FramingAnswer, FramingQuestion,
-    InboxCleanup, InboxDecision, InboxFacts, ParseAccounting, ParseOutput, ProgramFailure,
-    Progress, RawRetention, RecordFraming, RecordState, RetentionDecision, RetentionFacts,
-    SplitFacts, SplitPlan,
+    CommitPlanner, CommitTrace, Decision, DecisionProgram, Destination, FramingAnswer,
+    FramingQuestion, InboxCleanup, InboxDecision, InboxFacts, ParseAccounting, ParseOutput,
+    ParserVersion, ProgramFailure, Progress, RawRetention, RecordFraming, RecordState,
+    RetentionDecision, RetentionFacts, SplitFacts, SplitPlan, StepKind, TraceFacts, TraceVerdict,
 };
 use crate::raw_object::{MAGIC, RawRecord};
 
@@ -221,5 +221,51 @@ impl DecisionProgram<CommitPlanner> for UnverifiedCommitPlanner {
             Some(active) if incoming.parser_id == active.parser_id => CommitPlan::Skip,
             Some(_) => CommitPlan::Inconsistent,
         })
+    }
+}
+
+/// Really checks records of what Storage did, so the chaos test can run without V20.
+#[derive(Clone, Copy)]
+pub struct UnverifiedCommitTrace;
+
+#[async_trait]
+impl DecisionProgram<CommitTrace> for UnverifiedCommitTrace {
+    async fn ask(&self, trace: &TraceFacts) -> Result<TraceVerdict, ProgramFailure> {
+        let mut sent = Vec::new();
+        let mut announced = Vec::new();
+        let mut past: Vec<Option<&ParserVersion>> = vec![None];
+        for step in &trace.steps {
+            let version = &step.version;
+            let seen = usize::try_from(step.snapshot)
+                .ok()
+                .and_then(|snapshot| past.get(snapshot));
+            let active = seen.copied().flatten();
+            let is_allowed = match step.kind {
+                StepKind::Sent | StepKind::OthersCommitted => true,
+                StepKind::CommitTried => {
+                    let is_newer = active.is_none_or(|a| a.promotion_seq < version.promotion_seq);
+                    sent.contains(&version) && seen.is_some() && is_newer
+                }
+                StepKind::Announced => active == Some(version),
+                StepKind::Finished => {
+                    let is_older = active.is_some_and(|a| version.promotion_seq < a.promotion_seq);
+                    let is_heard_of = active == Some(version) && announced.contains(&version);
+                    sent.contains(&version) && (is_older || is_heard_of)
+                }
+            };
+            if !is_allowed {
+                return Ok(TraceVerdict::Breaks);
+            }
+            match step.kind {
+                StepKind::Sent => sent.push(version),
+                StepKind::Announced => announced.push(version),
+                StepKind::OthersCommitted => past.push(past[past.len() - 1]),
+                StepKind::CommitTried if step.snapshot == past.len() as u64 - 1 => {
+                    past.push(Some(version));
+                }
+                StepKind::CommitTried | StepKind::Finished => {}
+            }
+        }
+        Ok(TraceVerdict::Follows)
     }
 }

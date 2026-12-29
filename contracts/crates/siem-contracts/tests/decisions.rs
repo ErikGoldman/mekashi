@@ -680,6 +680,113 @@ fn parse_accounting() -> Vec<KnownAnswer> {
     ]
 }
 
+fn commit_trace() -> Vec<KnownAnswer> {
+    use StepKind::{Announced, CommitTried, Finished, OthersCommitted, Sent};
+    use TraceVerdict::{Breaks, Follows};
+    let case = |name, steps: &[(StepKind, u64, u64)], verdict| {
+        let steps = steps
+            .iter()
+            .map(|&(kind, snapshot, promotion_seq)| TraceStep {
+                kind,
+                snapshot,
+                version: ParserVersion {
+                    parser_id: format!("parser-{promotion_seq}"),
+                    promotion_seq,
+                },
+            });
+        let facts = TraceFacts {
+            steps: steps.collect(),
+        };
+        known::<CommitTrace>(name, facts, verdict)
+    };
+    let stored = [(Sent, 0, 1), (CommitTried, 0, 1)];
+    let after_storing = |steps: &[(StepKind, u64, u64)]| [&stored, steps].concat();
+    vec![
+        case("nothing happened", &[], Follows),
+        case(
+            "stored, announced and finished",
+            &after_storing(&[(Announced, 1, 1), (Finished, 1, 1)]),
+            Follows,
+        ),
+        case(
+            "a crash after the commit, and a second delivery",
+            &after_storing(&[(Sent, 0, 1), (Announced, 1, 1), (Finished, 1, 1)]),
+            Follows,
+        ),
+        case(
+            "two workers, of which one is late",
+            &[
+                (Sent, 0, 1),
+                (Sent, 0, 2),
+                (CommitTried, 0, 2),
+                (CommitTried, 0, 1),
+                (Finished, 1, 1),
+                (Announced, 1, 2),
+                (Finished, 1, 2),
+            ],
+            Follows,
+        ),
+        case(
+            "a commit for others comes in between",
+            &[
+                (Sent, 0, 1),
+                (OthersCommitted, 0, 0),
+                (CommitTried, 0, 1),
+                (CommitTried, 1, 1),
+                (Announced, 2, 1),
+                (Finished, 2, 1),
+            ],
+            Follows,
+        ),
+        case(
+            "finished without a commit",
+            &[(Sent, 0, 1), (Finished, 0, 1)],
+            Breaks,
+        ),
+        case(
+            "finished after a commit that was refused",
+            &[
+                (Sent, 0, 1),
+                (OthersCommitted, 0, 0),
+                (CommitTried, 0, 1),
+                (Finished, 1, 1),
+            ],
+            Breaks,
+        ),
+        case(
+            "finished before it was announced",
+            &after_storing(&[(Finished, 1, 1), (Announced, 1, 1)]),
+            Breaks,
+        ),
+        case(
+            "announced before it was stored",
+            &[(Sent, 0, 1), (Announced, 0, 1)],
+            Breaks,
+        ),
+        case(
+            "stored twice",
+            &after_storing(&[(CommitTried, 1, 1)]),
+            Breaks,
+        ),
+        case(
+            "an older parser replaces a newer one",
+            &[
+                (Sent, 0, 1),
+                (Sent, 0, 2),
+                (CommitTried, 0, 2),
+                (CommitTried, 1, 1),
+            ],
+            Breaks,
+        ),
+        case("stored without a message", &[(CommitTried, 0, 1)], Breaks),
+        case(
+            "a snapshot that does not exist",
+            &[(Sent, 0, 1), (CommitTried, 1, 1)],
+            Breaks,
+        ),
+    ]
+}
+
 #[test]
 fn known_answers_match_the_shared_file() {
     let answers: Vec<KnownAnswer> = [
@@ -693,6 +800,7 @@ fn known_answers_match_the_shared_file() {
         inbox_cleanup(),
         batch_split(),
         parse_accounting(),
+        commit_trace(),
     ]
     .into_iter()
     .flatten()
@@ -759,6 +867,7 @@ async fn the_stand_ins_give_the_known_answers() {
     check_stand_in(&UnverifiedInboxCleanup, inbox_cleanup()).await;
     check_stand_in(&UnverifiedSplit, batch_split()).await;
     check_stand_in(&UnverifiedAccounting, parse_accounting()).await;
+    check_stand_in(&UnverifiedCommitTrace, commit_trace()).await;
 }
 
 async fn check_stand_in<D: Decision>(program: &impl DecisionProgram<D>, known: Vec<KnownAnswer>) {

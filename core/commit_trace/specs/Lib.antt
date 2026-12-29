@@ -1,0 +1,127 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.commit_trace.types use trace-Step as Step, trace-Trace as Trace
+pub from Rattle.commits.specs use Version, VersionFits, plan, version_bytes
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes, are_equal
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+
+-- ---- The protocol
+--
+-- It is about one raw object in one table. The state holds what survives a crash, and nothing is ever
+-- taken out of it:
+--
+--   sent       every parsed version that Storage was asked to commit
+--   past       which version the table had at each snapshot. Snapshot 0 is the empty table
+--   announced  every version that later stages heard of
+--
+-- A worker may decide from any snapshot, however old, and may stop anywhere. So a crash, a late message,
+-- a repeated message and two workers at once need no steps of their own.
+
+abbrev pub are_same : (a b : Version) → Bool
+are_same a b = eqb a.promotion_seq b.promotion_seq && are_equal a.parser_id.now b.parser_id.now
+
+abbrev pub contains : List Version → Version → Bool
+contains [] _ = false
+contains (known ∷ rest) version = are_same known version || contains rest version
+
+abbrev pub is_version : (seen : Option Version) → Version → Bool
+is_version None _ = false
+is_version (Some active) version = are_same active version
+
+abbrev pub or_empty : Option (Option Version) → Option Version
+or_empty None = None
+or_empty (Some seen) = seen
+
+abbrev pub seen_at : (past : List (Option Version)) → (snapshot : ℕ) → Option Version
+seen_at past snapshot = or_empty (get_elem? past snapshot)
+
+abbrev pub newest : (past : List (Option Version)) → Option Version
+newest past = seen_at past (length past - 1)
+
+abbrev pub is_newest : (past : List (Option Version)) → (snapshot : ℕ) → Bool
+is_newest past snapshot = ltb snapshot (length past) && eqb (length past - snapshot) 1
+
+-- The table has this version or a newer one. If it has this one, later stages heard of it.
+abbrev pub is_settled : (announced : List Version) → (seen : Option Version) → Version → Bool
+is_settled _ None _ = false
+is_settled announced (Some active) version =
+    eqb (plan (Some active) version) 2
+    && (ltb version.promotion_seq active.promotion_seq || contains announced version)
+
+-- What a worker may do. The kinds are 0 sent, 1 a commit was tried, 2 a commit for other raw objects,
+-- 3 announced and 4 finished, after which the message is gone.
+abbrev pub is_allowed : (sent announced : List Version) → (past : List (Option Version)) → Step → Bool
+is_allowed sent announced past step =
+    cond (eqb step.kind 1)
+      (contains sent step.version
+        && (ltb step.snapshot (length past) && ltb (plan (seen_at past step.snapshot) step.version) 2))
+      (cond (eqb step.kind 3) (is_version (seen_at past step.snapshot) step.version)
+        (cond (eqb step.kind 4)
+          (contains sent step.version && is_settled announced (seen_at past step.snapshot) step.version)
+          true))
+
+abbrev pub sent_after : Step → List Version → List Version
+sent_after step sent = cond (eqb step.kind 0) (sent ++ [ step.version ]) sent
+
+abbrev pub announced_after : Step → List Version → List Version
+announced_after step announced = cond (eqb step.kind 3) (announced ++ [ step.version ]) announced
+
+-- The table refuses a commit that is not based on its newest snapshot.
+abbrev pub past_after : Step → List (Option Version) → List (Option Version)
+past_after step past =
+    cond (eqb step.kind 2) (past ++ [ newest past ])
+      (cond (eqb step.kind 1 && is_newest past step.snapshot) (past ++ [ Some step.version ]) past)
+
+abbrev pub follows_from : (sent announced : List Version) → (past : List (Option Version)) → List Step → Bool
+follows_from _ _ _ [] = true
+follows_from sent announced past (step ∷ rest) =
+    is_allowed sent announced past step
+    && follows_from (sent_after step sent) (announced_after step announced) (past_after step past) rest
+
+abbrev pub follows : List Step → Bool
+follows steps = follows_from [] [] [ None ] steps
+
+-- ---- The bytes of a request
+
+abbrev pub step_bytes : Step → List ℕ
+step_bytes step = step.kind ∷ (little_endian 8 step.snapshot ++ version_bytes step.version)
+
+abbrev pub StepFits : Step → Type 0
+StepFits step = (step.kind < 5) × (step.snapshot < 2 ^ 64) × VersionFits step.version
+
+abbrev pub trace_bytes : Trace → List ℕ
+trace_bytes trace = little_endian 4 (length trace.steps) ++ all_bytes step_bytes trace.steps
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Trace → Type 0
+IsValid trace = (length trace.steps < 2 ^ 32) × All StepFits trace.steps
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Trace → Type 0
+IsRequest = IsRequestFor trace_bytes IsValid
+
+-- ---- What the program answers. 0 follows the protocol, and 1 breaks it.
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor trace_bytes IsValid λ trace. λ answer. answer ≡ [ cond (follows trace.steps) 0 1 ]
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsTrace : List ℕ → Option Trace → Type 0
+ReadsTrace bytes (Some trace) = IsValid trace × (bytes ≡ trace_bytes trace)
+ReadsTrace bytes None = (trace : Trace) → IsValid trace → bytes ≢ trace_bytes trace
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Trace) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (trace : Trace) → ¬ (IsRequest message request_id trace)

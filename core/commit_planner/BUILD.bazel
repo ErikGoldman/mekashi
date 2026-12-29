@@ -4,6 +4,7 @@ rattle_binary(
     name = "commit_planner",
     visibility = ["//visibility:public"],
     deps = [
+        "//commits",
         "//messages",
         "@rattle//library/std",
     ],

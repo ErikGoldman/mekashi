@@ -11,8 +11,8 @@ use siem_contracts::decisions::*;
 use siem_contracts::identity::sha256;
 use siem_contracts::raw_object::{MAGIC, RawRecord};
 use siem_contracts::testing::{
-    UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedDisposition, UnverifiedFraming,
-    UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
+    UnverifiedAccounting, UnverifiedCommitPlanner, UnverifiedCommitTrace, UnverifiedDisposition,
+    UnverifiedFraming, UnverifiedInboxCleanup, UnverifiedRetention, UnverifiedSplit,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
@@ -166,6 +166,7 @@ async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<BatchSplit>().await;
     gives_the_known_answers::<ParseAccounting>().await;
     gives_the_known_answers::<CommitPlanner>().await;
+    gives_the_known_answers::<CommitTrace>().await;
 }
 
 #[tokio::test]
@@ -177,6 +178,7 @@ async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<BatchSplit>().await;
     refuses_damaged_requests_and_goes_on::<ParseAccounting>().await;
     refuses_damaged_requests_and_goes_on::<CommitPlanner>().await;
+    refuses_damaged_requests_and_goes_on::<CommitTrace>().await;
 }
 
 #[tokio::test]
@@ -258,6 +260,13 @@ async fn commit_planner_agrees_with_the_stand_in_on_many_cases() {
         let found = count(&answers, |answer| *answer == plan);
         assert!(found > 40_000, "{found} {plan:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_trace_agrees_with_the_stand_in_on_many_cases() {
+    let answers = agrees_with_the_stand_in(UnverifiedCommitTrace, random_trace, 400_000).await;
+    let following = count(&answers, |answer| *answer == TraceVerdict::Follows);
+    assert!((40_000..360_000).contains(&following), "{following}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,6 +365,61 @@ fn random_versions(random: &mut fastrand::Rng) -> CommitFacts {
         active: (random.u8(0..5) > 0).then(|| version(random)),
         incoming: version(random),
     }
+}
+
+/// Mostly follows the protocol for a while, because each step is based on what really happened.
+fn random_trace(random: &mut fastrand::Rng) -> TraceFacts {
+    let versions = [("a", 1), ("b", 2), ("a", 3)].map(|(parser_id, promotion_seq)| ParserVersion {
+        parser_id: parser_id.into(),
+        promotion_seq,
+    });
+    let mut steps: Vec<TraceStep> = versions
+        .iter()
+        .map(|version| TraceStep {
+            kind: StepKind::Sent,
+            snapshot: random.u64(..),
+            version: version.clone(),
+        })
+        .collect();
+    let mut past: Vec<Option<ParserVersion>> = vec![None];
+    for _ in 0..random.usize(0..=8) {
+        let newest = past.len() - 1;
+        let snapshot = match random.u8(0..12) {
+            0 => past.len(),
+            1..=3 => random.usize(0..=newest),
+            _ => newest,
+        };
+        let kind = *random
+            .choice(&[
+                StepKind::CommitTried,
+                StepKind::OthersCommitted,
+                StepKind::Announced,
+                StepKind::Finished,
+            ])
+            .unwrap();
+        let active = past.get(snapshot).cloned().flatten();
+        let next = versions.iter().find(|version| {
+            let is_newer = |active: &ParserVersion| active.promotion_seq < version.promotion_seq;
+            active.as_ref().is_none_or(is_newer)
+        });
+        let fitting = match kind {
+            StepKind::CommitTried => next,
+            _ => active.as_ref(),
+        };
+        let any = random.choice(&versions).unwrap();
+        let version = fitting.filter(|_| random.u8(0..20) > 0).unwrap_or(any);
+        match kind {
+            StepKind::OthersCommitted => past.push(past[newest].clone()),
+            StepKind::CommitTried if snapshot == newest => past.push(Some(version.clone())),
+            _ => {}
+        }
+        steps.push(TraceStep {
+            kind,
+            snapshot: snapshot as u64,
+            version: version.clone(),
+        });
+    }
+    TraceFacts { steps }
 }
 
 fn random_sizes(random: &mut fastrand::Rng) -> SplitFacts {

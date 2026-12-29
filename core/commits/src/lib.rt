@@ -1,0 +1,42 @@
+//! What V4 and V20 share: a parser version, and the rule for its rows. `specs/Lib.antt` has the rule.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use messages::{are_equal, split_text, split_u64};
+
+pub const APPEND: u8 = 0;
+pub const REPLACE: u8 = 1;
+pub const SKIP: u8 = 2;
+pub const INCONSISTENT: u8 = 3;
+
+#[derive(Clone, Copy)]
+pub struct Version<'a> {
+    pub parser_id: &'a [u8],
+    pub promotion_seq: u64,
+}
+
+pub fn plan(active: Option<Version>, incoming: Version) -> u8
+    ensures { result ≡ specs.plan active incoming }
+{
+    let Some(active) = active else {
+        return APPEND;
+    };
+    if active.promotion_seq < incoming.promotion_seq {
+        REPLACE
+    } else if incoming.promotion_seq < active.promotion_seq {
+        SKIP
+    } else if are_equal(active.parser_id, incoming.parser_id) {
+        SKIP
+    } else {
+        INCONSISTENT
+    }
+}
+
+pub fn read_version(bytes: &[u8]) -> Option<(Version, &[u8])>
+    ensures { specs.ReadsOne specs.version_bytes specs.VersionFits bytes.now result }
+{
+    let (parser_id, bytes) = split_text(bytes)?;
+    let (promotion_seq, bytes) = split_u64(bytes)?;
+    Some((Version { parser_id, promotion_seq }, bytes))
+}

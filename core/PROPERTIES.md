@@ -123,13 +123,49 @@ words that do not follow the program. Names are compared as bytes.
 
 The proof trusts Storage on two points: it asks about the version that is in the table now, and "replace"
 takes away the old rows in the same step. The table refuses a commit that is based on an older state, and
-`local/crates/local-pipeline/tests/chaos.rs` tests both.
+`local/crates/local-pipeline/tests/chaos/` tests both.
+
+## Between the queue, Storage and the events table (V20): proved
+
+This proof is about a protocol, and not about the Rust code. The protocol says what a worker may do with a
+parsed raw file:
+
+- Commit it, if a message asked for it and the table snapshot that the worker looked at has nothing as new.
+- Announce it to later stages, if a snapshot has it.
+- Finish its message, if a snapshot has something newer, or has this version and it was announced.
+
+A worker may look at any snapshot, however old, and may stop anywhere. So the promises hold for any number
+of workers, any crash, and messages that are late, repeated or out of order.
+
+| Promise | Without it |
+| --- | --- |
+| A message is finished only if the table has its version or a newer one, now and from then on | Events are lost without a trace |
+| If nothing newer is there, later stages heard of it before the message was finished | Detections would never look at some events |
+| Later stages hear only of versions that the table had | Detections would look for events that are not there |
+| The table never goes back to an older version, and never loses a raw file again | An old parser's events could come back |
+| The table has only versions that a message asked for | Events could appear from nowhere |
+| Once no message is left, the table has the newest version, and later stages heard of it | Storage could stop too early |
+| What the table ends with depends only on what was sent, if no two parsers have the same number | Chance would decide what people see |
+
+The protocol is in `commit_trace/specs/Lib.antt`, and the promises are the theorems with `pub` at the end of
+`commit_trace/proofs/Meaning.antt`.
+
+It assumes three things of other systems: the queue keeps a message until it is finished, a commit happens
+completely or not at all, and the table refuses a commit that is not based on its newest snapshot.
+
+**The Rust code is tested against the protocol, not proved.** The chaos test writes down every message,
+commit and finish that took effect, and V20 checks that the protocol allows each step. The proof covers V20
+itself: it accepts exactly the records that follow the protocol. The chaos test asks a stand-in for V20, and
+`make check-core` compares that stand-in with the proved program.
+
+The protocol does not promise that a message is ever finished. The chaos test checks that. It also does not
+cover the tables for parse failures and counts.
 
 ## What no proof here covers
 
-- **The order of steps in a crash or between two processes**, such as a parser that updates an object
-  while the sweeper deletes it. `make chaos` tests
-  it with random errors, crashes, repeats and other orders at every call between two processes.
+- **The other hand-overs between processes**: from a request to a raw file, from a raw file to its parsed
+  events, and a sweeper that deletes while others work. `make chaos` tests them with random errors, crashes,
+  repeats and other orders at every call between two processes.
 - **Whether the facts are true.** Rust collects them. If it says that a pending record is parsed, a
   proved program allows the deletion.
 - **Foreign code**: the database, compression, SHA-256 and the parser language.

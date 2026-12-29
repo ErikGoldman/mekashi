@@ -1,0 +1,25 @@
+-- The bytes of a version can be taken apart in only one way.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commits.specs use Version, VersionFits, version_bytes
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_text
+from Rattle.messages.specs.Lemmas.Numbers use same_u64
+
+pub version_shows_end : ShowsEnd version_bytes VersionFits
+version_shows_end a b r s fit_a fit_b same =
+    let parser = same_text a.parser_id.now b.parser_id.now (little_endian 8 a.promotion_seq ++ r)
+          (little_endian 8 b.promotion_seq ++ s) fit_a.0 fit_b.0 (grind (same, append_assoc)) in
+    let number = same_u64 a.promotion_seq b.promotion_seq r s fit_a.1 fit_b.1 parser.1 in
+    (grind (parser.0, number.0), number.1)

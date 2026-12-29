@@ -11,30 +11,12 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-pub from Rattle.commit_planner.types use facts-Facts as Facts, facts-Version as Version
-from Rattle.core.specs.Numbers.Bits use little_endian
-from Rattle.messages.specs use IsRequestFor, IsRightFor, are_equal, text_bytes
+pub from Rattle.commit_planner.types use facts-Facts as Facts
+pub from Rattle.commits.specs use Version, VersionFits, plan, version_bytes
+from Rattle.messages.specs use IsRequestFor, IsRightFor
 pub from Rattle.messages.specs use ReadsOne
 
--- ---- The rule
-
--- What to do with the incoming rows. 0 appends them, 1 replaces the active ones, 2 skips them, and 3 says
--- that two parsers have the same number.
-abbrev pub plan : (active : Option Version) → (incoming : Version) → ℕ
-plan None _ = 0
-plan (Some active) incoming =
-    cond (ltb active.promotion_seq incoming.promotion_seq) 1
-      (cond (ltb incoming.promotion_seq active.promotion_seq) 2
-        (cond (are_equal active.parser_id.now incoming.parser_id.now) 2 3))
-
 -- ---- The bytes of a request
-
--- A parser ID is text. The program compares its bytes and does not check that they are UTF-8.
-abbrev pub version_bytes : Version → List ℕ
-version_bytes version = text_bytes version.parser_id.now ++ little_endian 8 version.promotion_seq
-
-abbrev pub VersionFits : Version → Type 0
-VersionFits version = (length version.parser_id.now < 2 ^ 32) × (version.promotion_seq < 2 ^ 64)
 
 abbrev pub active_bytes : Option Version → List ℕ
 active_bytes None = [ 0 ]

@@ -56,6 +56,7 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V17 | `inbox_cleanup` | Keeps the copy |
 | V18 | `batch_split` | Stores nothing, and retries the messages |
 | V19 | `parse_accounting` | Hands on nothing, and retries the raw object |
+| V20 | `commit_trace` | Fails the test. No service asks it |
 
 V8, V10 to V14 and V16 have no messages yet. There is no V9 or V15. Their workstream proposes them with Workstream D.
 

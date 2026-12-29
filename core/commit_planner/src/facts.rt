@@ -1,16 +1,11 @@
-use messages::{split_text, split_u8, split_u64};
+use commits::{Version, read_version};
+use messages::split_u8;
 
 /// The question. `CommitFacts` in the Rust crate `siem-contracts` describes the fields.
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
     pub active: Option<Version<'a>>,
     pub incoming: Version<'a>,
-}
-
-#[derive(Clone, Copy)]
-pub struct Version<'a> {
-    pub parser_id: &'a [u8],
-    pub promotion_seq: u64,
 }
 
 pub fn read_facts(bytes: &[u8]) -> Option<Facts>
@@ -36,12 +31,4 @@ fn read_active(bytes: &[u8]) -> Option<(Option<Version>, &[u8])>
         }
         _ => None,
     }
-}
-
-fn read_version(bytes: &[u8]) -> Option<(Version, &[u8])>
-    ensures { specs.ReadsOne specs.version_bytes specs.VersionFits bytes.now result }
-{
-    let (parser_id, bytes) = split_text(bytes)?;
-    let (promotion_seq, bytes) = split_u64(bytes)?;
-    Some((Version { parser_id, promotion_seq }, bytes))
 }

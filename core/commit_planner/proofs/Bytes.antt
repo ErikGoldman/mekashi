@@ -13,16 +13,8 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.commit_planner.specs use ActiveFits, Version, VersionFits, active_bytes, version_bytes
-from Rattle.core.specs.Numbers.Bits use little_endian
-from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_text
-from Rattle.messages.specs.Lemmas.Numbers use same_u64
-
-pub version_shows_end : ShowsEnd version_bytes VersionFits
-version_shows_end a b r s fit_a fit_b same =
-    let parser = same_text a.parser_id.now b.parser_id.now (little_endian 8 a.promotion_seq ++ r)
-          (little_endian 8 b.promotion_seq ++ s) fit_a.0 fit_b.0 (grind (same, append_assoc)) in
-    let number = same_u64 a.promotion_seq b.promotion_seq r s fit_a.1 fit_b.1 parser.1 in
-    (grind (parser.0, number.0), number.1)
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd
+from Rattle.commits.specs.Lemmas.Versions use version_shows_end
 
 pub active_shows_end : ShowsEnd active_bytes ActiveFits
 active_shows_end None None r s _ _ same = (refl, grind (same))

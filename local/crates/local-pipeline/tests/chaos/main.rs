@@ -8,6 +8,8 @@
 //! more of them, and starts at `CHAOS_FIRST_SEED`. A seed repeats almost everything: the parser runs on
 //! a thread of its own, so its timing can differ.
 
+mod journal;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -37,6 +39,8 @@ use siem_contracts::{
 use storage::Tables;
 use storage::testing::MemoryTables;
 
+use journal::{Journal, Meaning, RecordedCommitter, RecordedQueue, RecordedTables};
+
 const RUNS: u64 = 100;
 const STEPS: u32 = 120;
 const TROUBLE_IN: u32 = 20;
@@ -52,6 +56,7 @@ struct World {
     blobs: Arc<MemoryBlobStore>,
     tables: Arc<MemoryTables>,
     queues: Queues<Arc<MemoryQueue>>,
+    journal: Arc<Journal>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +106,7 @@ impl World {
             blobs: Arc::default(),
             tables: Arc::default(),
             queues: Queues::new(|_| Arc::default()),
+            journal: Arc::default(),
             clock,
         }
     }
@@ -110,9 +116,9 @@ impl World {
             kv: disturbed(&self.kv, &chaos, role, "kv"),
             blobs: disturbed(&self.blobs, &chaos, role, "blobs"),
             clock: self.clock.clone(),
-            tables: disturbed(&self.tables, &chaos, role, "tables"),
+            tables: disturbed(&self.recorded_tables(), &chaos, role, "tables"),
             queues: self
-                .queues
+                .recorded_queues()
                 .map(|name, queue| disturbed(queue, &chaos, role, name) as Arc<dyn Queue>),
             programs: disturbed_programs(&chaos, role),
         };
@@ -125,6 +131,28 @@ impl World {
             role,
             program,
             chaos,
+        }
+    }
+
+    fn recorded_tables(&self) -> Arc<RecordedTables<MemoryTables>> {
+        Arc::new(RecordedTables {
+            inner: self.tables.clone(),
+            journal: self.journal.clone(),
+        })
+    }
+
+    fn recorded_queues(&self) -> Queues<Arc<RecordedQueue<MemoryQueue>>> {
+        let recorded = |queue: &Arc<MemoryQueue>, meaning| {
+            Arc::new(RecordedQueue {
+                inner: queue.clone(),
+                journal: self.journal.clone(),
+                meaning,
+            })
+        };
+        Queues {
+            parsed: recorded(&self.queues.parsed, Meaning::AsksForCommit),
+            committed: recorded(&self.queues.committed, Meaning::Announces),
+            ..self.queues.map(|_, queue| recorded(queue, Meaning::Other))
         }
     }
 
@@ -246,11 +274,16 @@ impl Process {
                     chaos: &self.chaos,
                     stage: *stage,
                 };
+                let recorded = RecordedCommitter {
+                    inner: &delivery,
+                    journal: &world.journal,
+                };
+                let handler: &dyn Handler = match stage {
+                    LocalStage::EventCommitter => &recorded,
+                    _ => &delivery,
+                };
                 // It fails if there was no disposition, and the batch is then waiting again.
-                let _ = stage
-                    .input(&world.queues)
-                    .deliver(&delivery, max_batch)
-                    .await;
+                let _ = stage.input(&world.queues).deliver(handler, max_batch).await;
             }
             Program::Sweepers(raw, inbox) => {
                 let _ = raw.sweep().await;
@@ -446,6 +479,7 @@ impl Run {
         self.check_stats().await;
         self.check_announcements().await;
         self.check_raw_files_are_kept().await;
+        self.world.journal.check().await;
     }
 
     async fn check_every_log_arrived(&self, events: &[Event]) {

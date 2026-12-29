@@ -12,7 +12,8 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.commit_planner.crate.proofs.Bytes use active_shows_end, version_shows_end
+from Rattle.commit_planner.crate.proofs.Bytes use active_shows_end
+from Rattle.commits.specs.Lemmas.Versions use version_shows_end
 from Rattle.commit_planner.specs use Facts, IsRequest, Version, facts_bytes, plan, version_bytes
 from Rattle.messages.specs.Lemmas.Numbers use same_u64
 

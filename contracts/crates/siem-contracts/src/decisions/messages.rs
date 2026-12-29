@@ -379,3 +379,49 @@ message! {
         Incomplete,
     }
 }
+
+decision! {
+    /// V20. For tests, not for services. Checks a record of what Storage did with one raw object in
+    /// one table against the protocol that is proved to lose nothing.
+    CommitTrace, "commit_trace", TraceFacts => TraceVerdict
+}
+
+message! {
+    pub struct TraceFacts {
+        /// In the order in which they took effect.
+        pub steps: Vec<TraceStep>,
+    }
+}
+
+message! {
+    pub struct TraceStep {
+        pub kind: StepKind,
+        /// The snapshot that the step is based on. 0 is the empty table, and each commit to the
+        /// table adds 1, also one for other raw objects. [`StepKind::Sent`] and
+        /// [`StepKind::OthersCommitted`] do not use it.
+        pub snapshot: u64,
+        /// [`StepKind::OthersCommitted`] does not use it.
+        pub version: ParserVersion,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum StepKind {
+        /// The queue has a message that asks to commit this version.
+        Sent,
+        /// The table was asked to commit this version. It refuses if `snapshot` is not its newest.
+        CommitTried,
+        /// The table has a new snapshot in which this raw object did not change.
+        OthersCommitted,
+        /// Later stages have a message that this version is in `snapshot`.
+        Announced,
+        /// The message that asks for this version is gone from the queue.
+        Finished,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum TraceVerdict { Follows, Breaks }
+}

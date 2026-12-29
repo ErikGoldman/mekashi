@@ -1,0 +1,473 @@
+-- What the protocol guarantees, for any number of workers, crashes, late messages and repeated messages.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_trace.specs use
+    Step, Version, announced_after, are_same, contains, follows, follows_from, is_allowed, is_newest, is_settled,
+    is_version, newest, past_after, plan, seen_at, sent_after
+from Rattle.messages.specs.Lemmas.Texts use only_equal
+
+-- ---- The state after a record
+
+abbrev pub all_sent : List Version → List Step → List Version
+all_sent sent [] = sent
+all_sent sent (step ∷ rest) = all_sent (sent_after step sent) rest
+
+abbrev pub all_announced : List Version → List Step → List Version
+all_announced announced [] = announced
+all_announced announced (step ∷ rest) = all_announced (announced_after step announced) rest
+
+abbrev pub all_past : List (Option Version) → List Step → List (Option Version)
+all_past past [] = past
+all_past past (step ∷ rest) = all_past (past_after step past) rest
+
+-- The versions whose message is gone from the queue.
+abbrev pub is_finished : List Step → Version → Bool
+is_finished [] _ = false
+is_finished (step ∷ rest) version =
+    (eqb step.kind 4 && are_same step.version version) || is_finished rest version
+
+-- ---- Versions and lists
+
+same_version : (a b : Version) → are_same a b ≡ true → a ≡ b
+same_version a b same =
+    let parser = only_equal a.parser_id.now b.parser_id.now (grind (same)) in
+    grind (parser, same)
+
+equal_bytes : (text : List ℕ) → Rattle.messages.specs.are_equal text text ≡ true
+equal_bytes [] = refl
+equal_bytes (first ∷ rest) = grind (equal_bytes rest)
+
+same_as_itself : (version : Version) → are_same version version ≡ true
+same_as_itself version = grind (equal_bytes version.parser_id.now)
+
+still_contains : (versions : List Version) (more version : Version)
+    → contains versions version ≡ true → contains (versions ++ [ more ]) version ≡ true
+still_contains [] more version empty = grind (empty)
+still_contains (first ∷ rest) more version there =
+    by_first (are_same first version) refl (still_contains rest more version)
+  where
+    by_first : (is_first : Bool) → are_same first version ≡ is_first
+        → (contains rest version ≡ true → contains (rest ++ [ more ]) version ≡ true)
+        → contains ((first ∷ rest) ++ [ more ]) version ≡ true
+    by_first true is _ = grind (is)
+    by_first false is in_rest = grind (is, in_rest (grind (is, there)))
+
+contains_new : (versions : List Version) (version : Version) → contains (versions ++ [ version ]) version ≡ true
+contains_new [] version = grind (same_as_itself version)
+contains_new (first ∷ rest) version = grind (contains_new rest version)
+
+old_or_new : (versions : List Version) (more version : Version) → contains (versions ++ [ more ]) version ≡ true
+    → (contains versions version ≡ true) ⊎ (more ≡ version)
+old_or_new [] more version there = inr (same_version more version (grind (there)))
+old_or_new (first ∷ rest) more version there =
+    by_first (are_same first version) refl (old_or_new rest more version)
+  where
+    add_first : (contains rest version ≡ true) ⊎ (more ≡ version)
+        → (contains (first ∷ rest) version ≡ true) ⊎ (more ≡ version)
+    add_first (inl old) = inl (grind (old))
+    add_first (inr new) = inr new
+    by_first : (is_first : Bool) → are_same first version ≡ is_first
+        → (contains (rest ++ [ more ]) version ≡ true → (contains rest version ≡ true) ⊎ (more ≡ version))
+        → (contains (first ∷ rest) version ≡ true) ⊎ (more ≡ version)
+    by_first true is _ = inl (grind (is))
+    by_first false is in_rest = add_first (in_rest (grind (is, there)))
+
+seen_before : (past : List (Option Version)) (more : Option Version) (snapshot : ℕ)
+    → snapshot < length past → seen_at (past ++ [ more ]) snapshot ≡ seen_at past snapshot
+seen_before [] more snapshot short = grind (short)
+seen_before (first ∷ rest) more zero short = refl
+seen_before (first ∷ rest) more (suc snapshot) short = seen_before rest more snapshot (grind (short))
+
+seen_last : (past : List (Option Version)) (more : Option Version) → seen_at (past ++ [ more ]) (length past) ≡ more
+seen_last [] more = refl
+seen_last (first ∷ rest) more = seen_last rest more
+
+seen_is_inside : (past : List (Option Version)) (snapshot : ℕ) (version : Version)
+    → seen_at past snapshot ≡ Some version → snapshot < length past
+seen_is_inside [] snapshot version is = grind (is)
+seen_is_inside (first ∷ rest) zero version is = grind
+seen_is_inside (first ∷ rest) (suc snapshot) version is = grind (seen_is_inside rest snapshot version is)
+
+-- ---- What always holds
+
+-- Nothing in the table is replaced by something older, and the table never becomes empty again.
+abbrev pub at_most : (a b : Option Version) → Type 0
+at_most None _ = ⊤
+at_most (Some _) None = ⊥
+at_most (Some a) (Some b) = a.promotion_seq ≤ b.promotion_seq
+
+abbrev pub NeverGoesBack : List (Option Version) → Type 0
+NeverGoesBack past =
+    (earlier later : ℕ) → earlier ≤ later → later < length past → at_most (seen_at past earlier) (seen_at past later)
+
+abbrev pub Holds : (sent announced : List Version) → (past : List (Option Version)) → Type 0
+Holds sent announced past =
+    (0 < length past)
+    × NeverGoesBack past
+    × ((snapshot : ℕ) (version : Version) → seen_at past snapshot ≡ Some version → contains sent version ≡ true)
+    × ((version : Version) → contains announced version ≡ true
+        → (snapshot : ℕ) × (seen_at past snapshot ≡ Some version))
+
+at_most_itself : (seen : Option Version) → at_most seen seen
+at_most_itself None = tt
+at_most_itself (Some _) = grind
+
+at_most_all : (a b c : Option Version) → at_most a b → at_most b c → at_most a c
+at_most_all None _ _ _ _ = tt
+at_most_all (Some _) None _ none _ = absurd none
+at_most_all (Some _) (Some _) None _ none = absurd none
+at_most_all (Some a) (Some b) (Some c) low high = omega (low, high)
+
+still_never_goes_back : (past : List (Option Version)) (more : Option Version) → 0 < length past
+    → NeverGoesBack past → at_most (newest past) more → NeverGoesBack (past ++ [ more ])
+still_never_goes_back past more some rising above earlier later order inside =
+    by_later (ltb later (length past)) refl
+  where
+    from_earlier : (is_old : Bool) → ltb earlier (length past) ≡ is_old → later ≡ length past
+        → at_most (seen_at (past ++ [ more ]) earlier) more
+    from_earlier true is last =
+        subst (λ seen. at_most seen more) (sym (seen_before past more earlier (grind (is))))
+          (at_most_all (seen_at past earlier) (newest past) more
+            (rising earlier (length past - 1) (grind (is)) (grind (some))) above)
+    from_earlier false is last =
+        let same : earlier ≡ length past = grind (is, order, last) in
+        subst (λ seen. at_most seen more) (sym (ap (seen_at (past ++ [ more ])) same ∙ seen_last past more))
+          (at_most_itself more)
+    by_later : (is_old : Bool) → ltb later (length past) ≡ is_old
+        → at_most (seen_at (past ++ [ more ]) earlier) (seen_at (past ++ [ more ]) later)
+    by_later true is =
+        subst (λ seen. at_most seen (seen_at (past ++ [ more ]) later))
+          (sym (seen_before past more earlier (grind (is, order))))
+          (subst (at_most (seen_at past earlier)) (sym (seen_before past more later (grind (is))))
+            (rising earlier later order (grind (is))))
+    by_later false is =
+        let last : later ≡ length past = grind (is, inside, lengths) in
+        subst (at_most (seen_at (past ++ [ more ]) earlier))
+          (sym (ap (seen_at (past ++ [ more ])) last ∙ seen_last past more))
+          (from_earlier (ltb earlier (length past)) refl last)
+
+after_sent : (sent announced : List Version) (past : List (Option Version)) (more : Version)
+    → Holds sent announced past → Holds (sent ++ [ more ]) announced past
+after_sent sent announced past more (some, rising, came, stored) =
+    (some, rising, (λ snapshot version is. still_contains sent more version (came snapshot version is)), stored)
+
+after_announced : (sent announced : List Version) (past : List (Option Version)) (more : Version) (snapshot : ℕ)
+    → seen_at past snapshot ≡ Some more → Holds sent announced past → Holds sent (announced ++ [ more ]) past
+after_announced sent announced past more snapshot is (some, rising, came, stored) =
+    (some, rising, came, λ version there. found version (old_or_new announced more version there))
+  where
+    found : (version : Version) → (contains announced version ≡ true) ⊎ (more ≡ version)
+        → (at : ℕ) × (seen_at past at ≡ Some version)
+    found version (inl old) = stored version old
+    found version (inr new) = (snapshot, is ∙ ap Some new)
+
+after_commit : (sent announced : List Version) (past : List (Option Version)) (more : Option Version)
+    → at_most (newest past) more
+    → ((version : Version) → more ≡ Some version → contains sent version ≡ true)
+    → Holds sent announced past → Holds sent announced (past ++ [ more ])
+after_commit sent announced past more above more_came (some, rising, came, stored) =
+    ( grind (lengths), still_never_goes_back past more some rising above
+    , (λ snapshot version is. by_snapshot snapshot version is (ltb snapshot (length past)) refl)
+    , λ version there. keep version (stored version there) )
+  where
+    by_snapshot : (snapshot : ℕ) (version : Version) → seen_at (past ++ [ more ]) snapshot ≡ Some version
+        → (is_old : Bool) → ltb snapshot (length past) ≡ is_old → contains sent version ≡ true
+    by_snapshot snapshot version is true old =
+        came snapshot version (sym (seen_before past more snapshot (grind (old))) ∙ is)
+    by_snapshot snapshot version is false new =
+        let inside = seen_is_inside (past ++ [ more ]) snapshot version is in
+        let last : snapshot ≡ length past = grind (inside, new, lengths) in
+        more_came version (sym (seen_last past more) ∙ (ap (seen_at (past ++ [ more ])) (sym last) ∙ is))
+    keep : (version : Version) → (at : ℕ) × (seen_at past at ≡ Some version)
+        → (at : ℕ) × (seen_at (past ++ [ more ]) at ≡ Some version)
+    keep version (at, is) = (at, seen_before past more at (seen_is_inside past at version is) ∙ is)
+
+same_state : (sent sent_now announced announced_now : List Version) (past past_now : List (Option Version))
+    → sent_now ≡ sent → announced_now ≡ announced → past_now ≡ past
+    → Holds sent announced past → Holds sent_now announced_now past_now
+same_state sent sent_now announced announced_now past past_now is_sent is_announced is_past holds =
+    subst (λ now. Holds now announced_now past_now) (sym is_sent)
+      (subst (λ now. Holds sent now past_now) (sym is_announced)
+        (subst (Holds sent announced) (sym is_past) holds))
+
+goes_forward : (seen : Option Version) (version : Version)
+    → ltb (plan seen version) 2 ≡ true → at_most seen (Some version)
+goes_forward None version _ = tt
+goes_forward (Some active) version low = grind (low)
+
+shows_version : (seen : Option Version) (version : Version) → is_version seen version ≡ true → seen ≡ Some version
+shows_version None version no_version = grind (no_version)
+shows_version (Some active) version same = ap Some (same_version active version same)
+
+-- Every step that the protocol allows keeps this true.
+after_step : (sent announced : List Version) (past : List (Option Version)) (step : Step)
+    → is_allowed sent announced past step ≡ true → Holds sent announced past
+    → Holds (sent_after step sent) (announced_after step announced) (past_after step past)
+after_step sent announced past step allowed holds =
+    by_kind (eqb step.kind 0) (eqb step.kind 1) (eqb step.kind 2) (eqb step.kind 3) refl refl refl refl
+  where
+    by_commit : (lands : Bool) → is_newest past step.snapshot ≡ lands → eqb step.kind 1 ≡ true
+        → Holds (sent_after step sent) (announced_after step announced) (past_after step past)
+    by_commit true lands is =
+        let snapshot : step.snapshot ≡ length past - 1 = grind (lands) in
+        let above = goes_forward (newest past) step.version (grind (allowed, is, snapshot)) in
+        let was_sent : contains sent step.version ≡ true = grind (allowed, is) in
+        same_state sent _ announced _ (past ++ [ Some step.version ]) _ (grind (is)) (grind (is)) (grind (is, lands))
+          (after_commit sent announced past (Some step.version) above (λ version same. grind (same, was_sent)) holds)
+    by_commit false lost is =
+        same_state sent _ announced _ past _ (grind (is)) (grind (is)) (grind (is, lost)) holds
+    by_kind : (is_sent is_commit is_other is_announced : Bool)
+        → eqb step.kind 0 ≡ is_sent → eqb step.kind 1 ≡ is_commit
+        → eqb step.kind 2 ≡ is_other → eqb step.kind 3 ≡ is_announced
+        → Holds (sent_after step sent) (announced_after step announced) (past_after step past)
+    by_kind true _ _ _ is _ _ _ =
+        same_state (sent ++ [ step.version ]) _ announced _ past _ (grind (is)) (grind (is)) (grind (is))
+          (after_sent sent announced past step.version holds)
+    by_kind false true _ _ _ is _ _ = by_commit (is_newest past step.snapshot) refl is
+    by_kind false false true _ _ _ is _ =
+        same_state sent _ announced _ (past ++ [ newest past ]) _ (grind (is)) (grind (is)) (grind (is))
+          (after_commit sent announced past (newest past) (at_most_itself (newest past))
+            (holds.2 (length past - 1)) holds)
+    by_kind false false false true _ _ _ is =
+        let seen = shows_version (seen_at past step.snapshot) step.version (grind (allowed, is)) in
+        same_state sent _ (announced ++ [ step.version ]) _ past _ (grind (is)) (grind (is)) (grind (is))
+          (after_announced sent announced past step.version step.snapshot seen holds)
+    by_kind false false false false not_sent not_commit not_other not_announced =
+        same_state sent _ announced _ past _ (grind (not_sent))
+          (grind (not_announced)) (grind (not_commit, not_other)) holds
+
+allowed_first : (sent announced : List Version) (past : List (Option Version)) (step : Step) (rest : List Step)
+    → follows_from sent announced past (step ∷ rest) ≡ true
+    → (is_allowed sent announced past step ≡ true)
+      × (follows_from (sent_after step sent) (announced_after step announced) (past_after step past) rest ≡ true)
+allowed_first sent announced past step rest follows_so = (grind (follows_so), grind (follows_so))
+
+holds_after : (sent announced : List Version) (past : List (Option Version)) (steps : List Step)
+    → follows_from sent announced past steps ≡ true → Holds sent announced past
+    → Holds (all_sent sent steps) (all_announced announced steps) (all_past past steps)
+holds_after sent announced past [] _ holds = holds
+holds_after sent announced past (step ∷ rest) follows_so holds =
+    let both = allowed_first sent announced past step rest follows_so in
+    holds_after (sent_after step sent) (announced_after step announced) (past_after step past) rest both.1
+      (after_step sent announced past step both.0 holds)
+
+at_start : Holds [] [] [ None ]
+at_start = (grind, at_first, (λ snapshot version is. nothing snapshot version is), λ version there. grind (there))
+  where
+    at_first : NeverGoesBack [ None ]
+    at_first zero _ _ _ = tt
+    at_first (suc earlier) later order inside = grind (order, inside)
+    nothing : (snapshot : ℕ) (version : Version) → seen_at [ None ] snapshot ≡ Some version
+        → contains [] version ≡ true
+    nothing zero version is = grind (is)
+    nothing (suc snapshot) version is = grind (is)
+
+-- ---- What a finished message means
+
+-- At some snapshot the table had this version or a newer one. If it had this one, later stages heard of it.
+abbrev pub Settled : List Version → List (Option Version) → Version → Type 0
+Settled announced past version =
+    (snapshot : ℕ) × (active : Version) × (seen_at past snapshot ≡ Some active)
+    × ((version.promotion_seq < active.promotion_seq) ⊎ ((active ≡ version) × (contains announced version ≡ true)))
+
+is_settled_so : (announced : List Version) (past : List (Option Version)) (snapshot : ℕ) (version : Version)
+    → is_settled announced (seen_at past snapshot) version ≡ true → Settled announced past version
+is_settled_so announced past snapshot version settled = by_seen (seen_at past snapshot) refl settled
+  where
+    by_age : (active : Version) → seen_at past snapshot ≡ Some active
+        → is_settled announced (Some active) version ≡ true
+        → (is_older : Bool) → ltb version.promotion_seq active.promotion_seq ≡ is_older → Settled announced past version
+    by_age active is so true older = (snapshot, active, is, inl (grind (older)))
+    by_age active is so false same =
+        (snapshot, active, is, inr (same_version active version (grind (so, same)), grind (so, same)))
+    by_seen : (seen : Option Version) → seen_at past snapshot ≡ seen → is_settled announced seen version ≡ true
+        → Settled announced past version
+    by_seen None _ no_active = grind (no_active)
+    by_seen (Some active) is so = by_age active is so (ltb version.promotion_seq active.promotion_seq) refl
+
+contains_after : (announced : List Version) (step : Step) (version : Version)
+    → contains announced version ≡ true → contains (announced_after step announced) version ≡ true
+contains_after announced step version there = by_kind (eqb step.kind 3) refl
+  where
+    by_kind : (is_announced : Bool) → eqb step.kind 3 ≡ is_announced
+        → contains (announced_after step announced) version ≡ true
+    by_kind true is = grind (is, still_contains announced step.version version there)
+    by_kind false is = grind (is, there)
+
+seen_after : (past : List (Option Version)) (step : Step) (snapshot : ℕ) (active : Version)
+    → seen_at past snapshot ≡ Some active → seen_at (past_after step past) snapshot ≡ Some active
+seen_after past step snapshot active is =
+    by_kind (eqb step.kind 2) (eqb step.kind 1 && is_newest past step.snapshot) refl refl
+  where
+    grown : (more : Option Version) → seen_at (past ++ [ more ]) snapshot ≡ Some active
+    grown more = seen_before past more snapshot (seen_is_inside past snapshot active is) ∙ is
+    by_kind : (is_other lands : Bool) → eqb step.kind 2 ≡ is_other
+        → (eqb step.kind 1 && is_newest past step.snapshot) ≡ lands
+        → seen_at (past_after step past) snapshot ≡ Some active
+    by_kind true _ other _ = grind (other, grown (newest past))
+    by_kind false true other lands = grind (other, lands, grown (Some step.version))
+    by_kind false false other lost = grind (other, lost, is)
+
+still_settled : (announced : List Version) (past : List (Option Version)) (steps : List Step) (version : Version)
+    → Settled announced past version → Settled (all_announced announced steps) (all_past past steps) version
+still_settled announced past [] version settled = settled
+still_settled announced past (step ∷ rest) version (snapshot, active, is, why) =
+    still_settled (announced_after step announced) (past_after step past) rest version
+      (snapshot, active, seen_after past step snapshot active is, still why)
+  where
+    still : (version.promotion_seq < active.promotion_seq) ⊎ ((active ≡ version) × (contains announced version ≡ true))
+        → (version.promotion_seq < active.promotion_seq)
+          ⊎ ((active ≡ version) × (contains (announced_after step announced) version ≡ true))
+    still (inl older) = inl older
+    still (inr (same, there)) = inr (same, contains_after announced step version there)
+
+finished_is_settled : (sent announced : List Version) (past : List (Option Version)) (steps : List Step)
+    → (version : Version) → follows_from sent announced past steps ≡ true → is_finished steps version ≡ true
+    → Settled (all_announced announced steps) (all_past past steps) version
+finished_is_settled sent announced past [] version _ nothing = grind (nothing)
+finished_is_settled sent announced past (step ∷ rest) version follows_so finished =
+    let both = allowed_first sent announced past step rest follows_so in
+    by_first both.0 (finished_is_settled (sent_after step sent) (announced_after step announced) (past_after step past)
+        rest version both.1)
+      (eqb step.kind 4 && are_same step.version version) refl
+  where
+    by_first : is_allowed sent announced past step ≡ true
+        → (is_finished rest version ≡ true
+          → Settled (all_announced announced (step ∷ rest)) (all_past past (step ∷ rest)) version)
+        → (is_first : Bool) → (eqb step.kind 4 && are_same step.version version) ≡ is_first
+        → Settled (all_announced announced (step ∷ rest)) (all_past past (step ∷ rest)) version
+    by_first allowed in_rest true is =
+        let same = same_version step.version version (grind (is)) in
+        let settled = is_settled_so announced past step.snapshot step.version (grind (allowed, is)) in
+        still_settled announced past (step ∷ rest) version (subst (Settled announced past) same settled)
+    by_first allowed in_rest false is = in_rest (grind (finished, is))
+
+-- ---- The guarantees
+
+abbrev pub table_after : List Step → Option Version
+table_after steps = newest (all_past [ None ] steps)
+
+abbrev pub sent_in : List Step → List Version
+sent_in steps = all_sent [] steps
+
+abbrev pub announced_in : List Step → List Version
+announced_in steps = all_announced [] steps
+
+settled_in_newest : (sent announced : List Version) (past : List (Option Version)) (version : Version)
+    → Holds sent announced past → Settled announced past version
+    → (last : Version) × (newest past ≡ Some last) × (version.promotion_seq ≤ last.promotion_seq)
+      × ((version.promotion_seq < last.promotion_seq) ⊎ (contains announced version ≡ true))
+settled_in_newest sent announced past version (some, rising, _, _) (snapshot, active, is, why) =
+    let inside = seen_is_inside past snapshot active is in
+    by_newest (newest past) refl
+      (subst (λ seen. at_most seen (newest past)) is
+        (rising snapshot (length past - 1) (grind (inside)) (grind (some)))) why
+  where
+    by_newest : (seen : Option Version) → newest past ≡ seen → at_most (Some active) (newest past)
+        → (version.promotion_seq < active.promotion_seq) ⊎ ((active ≡ version) × (contains announced version ≡ true))
+        → (last : Version) × (newest past ≡ Some last) × (version.promotion_seq ≤ last.promotion_seq)
+          × ((version.promotion_seq < last.promotion_seq) ⊎ (contains announced version ≡ true))
+    by_newest None is_newest_so above _ = absurd (subst (at_most (Some active)) is_newest_so above)
+    by_newest (Some last) is_newest_so above (inl older) =
+        let order = subst (at_most (Some active)) is_newest_so above in
+        (last, is_newest_so, omega (order, older), inl (omega (order, older)))
+    by_newest (Some last) is_newest_so above (inr (same, there)) =
+        let order = subst (at_most (Some active)) is_newest_so above in
+        (last, is_newest_so, grind (order, same), inr there)
+
+-- A message is gone only if the table now has its version or a newer one. If nothing newer is there, later
+-- stages heard of it. So a message that does not have this yet is still in the queue, or was set aside for a person.
+pub no_message_is_lost : (steps : List Step) (version : Version)
+    → follows steps ≡ true → is_finished steps version ≡ true
+    → (last : Version) × (table_after steps ≡ Some last) × (version.promotion_seq ≤ last.promotion_seq)
+      × ((version.promotion_seq < last.promotion_seq) ⊎ (contains (announced_in steps) version ≡ true))
+no_message_is_lost steps version follows_so finished =
+    settled_in_newest (sent_in steps) (announced_in steps) (all_past [ None ] steps) version
+      (holds_after [] [] [ None ] steps follows_so at_start)
+      (finished_is_settled [] [] [ None ] steps version follows_so finished)
+
+-- The table has only versions that were sent.
+pub table_has_what_was_sent : (steps : List Step) (last : Version)
+    → follows steps ≡ true → table_after steps ≡ Some last → contains (sent_in steps) last ≡ true
+table_has_what_was_sent steps last follows_so is =
+    (holds_after [] [] [ None ] steps follows_so at_start).2 (length (all_past [ None ] steps) - 1) last is
+
+-- Later stages hear only of versions that the table had.
+pub announced_was_stored : (steps : List Step) (version : Version)
+    → follows steps ≡ true → contains (announced_in steps) version ≡ true
+    → (snapshot : ℕ) × (seen_at (all_past [ None ] steps) snapshot ≡ Some version)
+announced_was_stored steps version follows_so there =
+    (holds_after [] [] [ None ] steps follows_so at_start).3 version there
+
+-- Between two snapshots, the table never goes back to an older version.
+pub table_never_goes_back : (steps : List Step) → follows steps ≡ true → NeverGoesBack (all_past [ None ] steps)
+table_never_goes_back steps follows_so = (holds_after [] [] [ None ] steps follows_so at_start).1
+
+-- No message is left.
+abbrev pub AllFinished : List Step → Type 0
+AllFinished steps =
+    (version : Version) → contains (sent_in steps) version ≡ true → is_finished steps version ≡ true
+
+-- When no message is left, the table has the newest version that was sent, and later stages heard of it.
+pub newest_wins : (steps : List Step) (version : Version)
+    → follows steps ≡ true → AllFinished steps → contains (sent_in steps) version ≡ true
+    → (last : Version) × (table_after steps ≡ Some last) × (version.promotion_seq ≤ last.promotion_seq)
+      × (contains (announced_in steps) last ≡ true)
+newest_wins steps version follows_so all_finished was_sent =
+    let found = no_message_is_lost steps version follows_so (all_finished version was_sent) in
+    let last_sent = table_has_what_was_sent steps found.0 follows_so found.1 in
+    (found.0, found.1, found.2
+    , heard found.0 found.1 (no_message_is_lost steps found.0 follows_so (all_finished found.0 last_sent)))
+  where
+    heard : (last : Version) → table_after steps ≡ Some last
+        → (now : Version) × (table_after steps ≡ Some now) × (last.promotion_seq ≤ now.promotion_seq)
+          × ((last.promotion_seq < now.promotion_seq) ⊎ (contains (announced_in steps) last ≡ true))
+        → contains (announced_in steps) last ≡ true
+    heard last is (now, is_now, _, inl older) = grind (is, is_now, older)
+    heard last is (now, is_now, _, inr there) = there
+
+abbrev pub HaveSameMembers : (a b : List Version) → Type 0
+HaveSameMembers a b =
+    (version : Version) → (contains a version ≡ true → contains b version ≡ true)
+      × (contains b version ≡ true → contains a version ≡ true)
+
+abbrev pub OneParserPerNumber : List Version → Type 0
+OneParserPerNumber versions =
+    (a b : Version) → contains versions a ≡ true → contains versions b ≡ true
+      → a.promotion_seq ≡ b.promotion_seq → a ≡ b
+
+-- What the table ends with depends only on what was sent. Order, repeats, crashes and the number of workers
+-- change nothing.
+pub same_end : (a b : List Step) → follows a ≡ true → follows b ≡ true → AllFinished a → AllFinished b
+    → HaveSameMembers (sent_in a) (sent_in b) → OneParserPerNumber (sent_in a) → table_after a ≡ table_after b
+same_end a b follows_a follows_b done_a done_b same one = by_ends (table_after a) (table_after b) refl refl
+  where
+    by_ends : (last_a last_b : Option Version) → table_after a ≡ last_a → table_after b ≡ last_b
+        → table_after a ≡ table_after b
+    by_ends None None is_a is_b = is_a ∙ sym is_b
+    by_ends None (Some last) is_a is_b =
+        let was_sent = (same last).1 (table_has_what_was_sent b last follows_b is_b) in
+        let found = newest_wins a last follows_a done_a was_sent in
+        grind (found.1, is_a)
+    by_ends (Some last) None is_a is_b =
+        let was_sent = (same last).0 (table_has_what_was_sent a last follows_a is_a) in
+        let found = newest_wins b last follows_b done_b was_sent in
+        grind (found.1, is_b)
+    by_ends (Some last_a) (Some last_b) is_a is_b =
+        let a_sent = table_has_what_was_sent a last_a follows_a is_a in
+        let b_sent = (same last_b).1 (table_has_what_was_sent b last_b follows_b is_b) in
+        let up = newest_wins a last_b follows_a done_a b_sent in
+        let down = newest_wins b last_a follows_b done_b ((same last_a).0 a_sent) in
+        let numbers : last_a.promotion_seq ≡ last_b.promotion_seq = grind (up.1, up.2, down.1, down.2, is_a, is_b) in
+        is_a ∙ (ap Some (one last_a last_b a_sent b_sent numbers) ∙ sym is_b)

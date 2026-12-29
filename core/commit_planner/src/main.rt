@@ -5,13 +5,9 @@
 
 mod facts;
 
-use facts::{Facts, Version, read_facts};
-use messages::{are_equal, begin_answer, read_message, refuse, split_request, write_message};
-
-const APPEND: u8 = 0;
-const REPLACE: u8 = 1;
-const SKIP: u8 = 2;
-const INCONSISTENT: u8 = 3;
+use commits::plan;
+use facts::{Facts, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
 
 #[partial]
 #[unconfined]
@@ -42,21 +38,4 @@ fn read_request(message: &[u8]) -> Option<(u64, Facts)>
 {
     let (request_id, question) = split_request(message)?;
     Some((request_id, read_facts(question)?))
-}
-
-fn plan(active: Option<Version>, incoming: Version) -> u8
-    ensures { result ≡ specs.plan active incoming }
-{
-    let Some(active) = active else {
-        return APPEND;
-    };
-    if active.promotion_seq < incoming.promotion_seq {
-        REPLACE
-    } else if incoming.promotion_seq < active.promotion_seq {
-        SKIP
-    } else if are_equal(active.parser_id, incoming.parser_id) {
-        SKIP
-    } else {
-        INCONSISTENT
-    }
 }

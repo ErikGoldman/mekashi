@@ -1,0 +1,59 @@
+use commits::{Version, read_version};
+use messages::{split_u8, split_u32, split_u64};
+
+/// The question. `TraceFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Trace<'a> {
+    pub steps: Vec<Step<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Step<'a> {
+    pub kind: u8,
+    /// The snapshot that a worker decided from. Not used by every kind.
+    pub snapshot: u64,
+    /// Not used by every kind.
+    pub version: Version<'a>,
+}
+
+pub const SENT: u8 = 0;
+pub const COMMIT_TRIED: u8 = 1;
+pub const OTHERS_COMMITTED: u8 = 2;
+pub const ANNOUNCED: u8 = 3;
+pub const FINISHED: u8 = 4;
+
+pub fn read_trace(bytes: &[u8]) -> Option<Trace>
+    ensures { specs.ReadsTrace bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    let (steps, bytes) = read_steps(count, bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Trace { steps })
+}
+
+fn read_steps(count: u32, bytes: &[u8]) -> Option<(Vec<Step>, &[u8])>
+    ensures { specs.ReadsList specs.step_bytes specs.StepFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (step, after) = read_step(rest)?;
+        all.push(step);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_step(bytes: &[u8]) -> Option<(Step, &[u8])>
+    ensures { specs.ReadsOne specs.step_bytes specs.StepFits bytes.now result }
+{
+    let (kind, bytes) = split_u8(bytes)?;
+    if kind > FINISHED {
+        return None;
+    }
+    let (snapshot, bytes) = split_u64(bytes)?;
+    let (version, bytes) = read_version(bytes)?;
+    Some((Step { kind, snapshot, version }, bytes))
+}

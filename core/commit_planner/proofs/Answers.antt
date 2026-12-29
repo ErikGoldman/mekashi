@@ -18,7 +18,8 @@ use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.commit_planner.crate.needs use
     facts-read_facts-returns-in_err-incoming-goal, facts-read_facts-returns-then-len-gt0-goal
-from Rattle.commit_planner.crate.proofs.Bytes use active_shows_end, version_shows_end
+from Rattle.commit_planner.crate.proofs.Bytes use active_shows_end
+from Rattle.commits.specs.Lemmas.Versions use version_shows_end
 from Rattle.commit_planner.specs use ActiveFits, ReadsOne, VersionFits, active_bytes, version_bytes
 
 pub facts-read_facts-returns-in_err-incoming {𝓁} : facts-read_facts-returns-in_err-incoming-goal {𝓁}
