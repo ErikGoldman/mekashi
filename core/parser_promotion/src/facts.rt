@@ -1,0 +1,78 @@
+use messages::{split_text, split_u8, split_u32, split_u64};
+
+/// The question. `PromotionFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts<'a> {
+    pub last_promotion_seq: u64,
+    pub required: Vec<&'a [u8]>,
+    pub results: Vec<CheckResult<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct CheckResult<'a> {
+    pub check: &'a [u8],
+    pub passed: bool,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (last_promotion_seq, bytes) = split_u64(bytes)?;
+    let (required, bytes) = read_required(bytes)?;
+    let (results, bytes) = read_results(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { last_promotion_seq, required, results })
+}
+
+fn read_required(bytes: &[u8]) -> Option<(Vec<&[u8]>, &[u8])>
+    ensures { specs.ReadsOne specs.required_bytes specs.RequiredFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_names(count, bytes)
+}
+
+fn read_results(bytes: &[u8]) -> Option<(Vec<CheckResult>, &[u8])>
+    ensures { specs.ReadsOne specs.results_bytes specs.ResultsFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_each_result(count, bytes)
+}
+
+fn read_names(count: u32, bytes: &[u8]) -> Option<(Vec<&[u8]>, &[u8])>
+    ensures { specs.ReadsList specs.name_bytes specs.NameFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (name, after) = split_text(rest)?;
+        all.push(name);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_each_result(count: u32, bytes: &[u8]) -> Option<(Vec<CheckResult>, &[u8])>
+    ensures { specs.ReadsList specs.result_bytes specs.ResultFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (result, after) = read_result(rest)?;
+        all.push(result);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_result(bytes: &[u8]) -> Option<(CheckResult, &[u8])>
+    ensures { specs.ReadsOne specs.result_bytes specs.ResultFits bytes.now result }
+{
+    let (check, bytes) = split_text(bytes)?;
+    let (passed, rest) = split_u8(bytes)?;
+    if passed > 1 {
+        return None;
+    }
+    Some((CheckResult { check, passed: passed == 1 }, rest))
+}

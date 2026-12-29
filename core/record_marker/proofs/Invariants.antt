@@ -1,0 +1,30 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.marking.crate.given use facts-are_below-given, mark-given
+use Rattle.marking.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub mark {𝓁} : mark-given {𝓁, _}
+mark = record {
+  loop-state = λ now.
+    (now.marked ++ specs.mark now.state-iterator now.rest.now ≡ specs.mark now.states.now now.parsed.now)
+    × (length now.marked + length now.state-iterator ≤ length now.states.now);
+}
+
+abbrev pub facts-are_below {𝓁} : facts-are_below-given {𝓁, _}
+facts-are_below = record {
+  loop-byte = λ now. specs.are_below now.limit now.byte-iterator ≡ specs.are_below now.limit now.bytes.now;
+}

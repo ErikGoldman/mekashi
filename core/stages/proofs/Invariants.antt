@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 use Rattle.stages.specs as specs
-from Rattle.stages.crate.given use contains-given, read_request-given
+from Rattle.stages.crate.given use contains-given, destinations-given, read_request-given
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -25,4 +25,11 @@ read_request = record {
 abbrev pub contains {𝓁} : contains-given {𝓁, _}
 contains = record {
   loop-one = λ now. specs.contains now.wanted now.one-iterator ≡ specs.contains now.wanted now.all.now;
+}
+
+abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
+destinations = record {
+  loop-attempt = λ now.
+    now.destinations ++ specs.destinations now.attempt-iterator.left now.attempt-iterator.right
+    ≡ specs.destinations now.attempts.now now.ended.now;
 }

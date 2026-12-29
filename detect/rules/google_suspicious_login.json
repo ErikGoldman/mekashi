@@ -1,0 +1,14 @@
+{
+  "rule_id": "google_suspicious_login",
+  "rule_version": 1,
+  "title": "Google calls a login suspicious",
+  "source_id": "google_workspace",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "fields": {
+      "unmapped.name": "suspicious_login"
+    }
+  }
+}

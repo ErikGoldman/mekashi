@@ -1,0 +1,191 @@
+-- What the alerter promises. The queue drops an alert as succeeded only if every enabled channel has it.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.alerting.specs use
+    Batch, End, Failed, HandedOn, Loads, Receives, StillNeeds, Unusable, after_end, after_loading, after_telling, all,
+    destination, is_known_everywhere
+from Rattle.stages.specs.Lemmas.Ends use end_of, last_or_before
+
+-- What the service confirmed. An alert is named by its place in the batch, and a channel by its place among those that
+-- were enabled when the alert was loaded.
+pub data Effect : Type 0 where
+  Loaded : (index : ℕ) → (told : List Bool) → Effect
+  Told : (index channel : ℕ) → Effect
+
+-- The batch after some calls, each of which met its `requires`. The newest effect is first. A call without a
+-- confirmation adds no effect.
+pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
+  nothing : Happened start [] start
+  loaded : (past : List Effect) (batch after : Batch) (told : List Bool) → Happened start past batch
+      → batch.is_loaded ≡ false → after ≡ after_loading told batch
+      → Happened start (Loaded (length batch.ended) told ∷ past) after
+  ended_early : (past : List Effect) (batch after : Batch) (end : End) → Happened start past batch
+      → end ≢ HandedOn → after ≡ after_end end batch → Happened start past after
+  tells : (past : List Effect) (batch after : Batch) (channel : ℕ) → Happened start past batch
+      → StillNeeds batch channel → after ≡ after_telling true channel batch
+      → Happened start (Told (length batch.ended) channel ∷ past) after
+  finished : (past : List Effect) (batch after : Batch) → Happened start past batch → batch.is_loaded ≡ true
+      → is_known_everywhere batch.told ≡ true → after ≡ after_end HandedOn batch → Happened start past after
+
+abbrev pub Did : List Effect → Effect → Type 0
+Did [] _ = ⊥
+Did (newest ∷ past) effect = (newest ≡ effect) ⊎ Did past effect
+
+-- The channel got the alert, now or when the alert was delivered before.
+abbrev pub Has : (index : ℕ) → (before : List Bool) → List Effect → (channel : ℕ) → Type 0
+Has index before past channel = (get_elem? before channel ≡ Some true) ⊎ Did past (Told index channel)
+
+abbrev pub IsKnown : (index : ℕ) → List Effect → Type 0
+IsKnown index past =
+    (before : List Bool) × Did past (Loaded index before) × (0 < length before)
+    × ((channel : ℕ) → channel < length before → Has index before past channel)
+
+abbrev IsUnderWay : Batch → List Effect → Type 0
+IsUnderWay batch past =
+    batch.is_loaded ≡ true
+    → (before : List Bool) × Did past (Loaded (length batch.ended) before) × (length before ≡ length batch.told)
+      × ((channel : ℕ) → get_elem? batch.told channel ≡ Some true → Has (length batch.ended) before past channel)
+
+-- Nobody was told of an alert that is still to come. Of the current one, only those that the batch says.
+abbrev IsNoted : Batch → List Effect → Type 0
+IsNoted batch past =
+    (index channel : ℕ) → Did past (Told index channel)
+    → (index < length batch.ended)
+      ⊎ ((index ≡ length batch.ended) × (batch.is_loaded ≡ true) × (get_elem? batch.told channel ≡ Some true))
+
+abbrev IsSound : List Effect → Batch → Type 0
+IsSound past batch =
+    IsUnderWay batch past × ((index : ℕ) → end_of batch.ended index ≡ HandedOn → IsKnown index past)
+    × IsNoted batch past
+
+still_has : (index : ℕ) (before : List Bool) (effect : Effect) (past : List Effect) (channel : ℕ)
+    → Has index before past channel → Has index before (effect ∷ past) channel
+still_has index before effect past channel (inl was) = inl was
+still_has index before effect past channel (inr did) = inr (inr did)
+
+stays_known : (index : ℕ) (effect : Effect) (past : List Effect) → IsKnown index past → IsKnown index (effect ∷ past)
+stays_known index effect past (before, was_loaded, some, has) =
+    (before, inr was_loaded, some, λ channel inside. still_has index before effect past channel (has channel inside))
+
+each_is_told : (told : List Bool) (channel : ℕ) → all told ≡ true → channel < length told
+    → get_elem? told channel ≡ Some true
+each_is_told [] channel is inside = absurd (grind (inside))
+each_is_told (first ∷ rest) zero is inside = grind (is)
+each_is_told (first ∷ rest) (suc channel) is inside = grind (each_is_told rest channel (grind (is)) (grind (inside)))
+
+same_length : (told : List Bool) (channel : ℕ) → length (set told channel true) ≡ length told
+same_length [] channel = refl
+same_length (_ ∷ rest) zero = refl
+same_length (_ ∷ rest) (suc channel) = grind (same_length rest channel)
+
+is_set : (told : List Bool) (channel : ℕ) → get_elem? told channel ≡ Some false
+    → get_elem? (set told channel true) channel ≡ Some true
+is_set [] channel is = absurd (grind (is))
+is_set (_ ∷ rest) zero is = refl
+is_set (_ ∷ rest) (suc channel) is = grind (is_set rest channel (grind (is)))
+
+set_or_before : (told : List Bool) (new channel : ℕ) → get_elem? (set told new true) channel ≡ Some true
+    → (get_elem? told channel ≡ Some true) ⊎ (new ≡ channel)
+set_or_before [] new channel is = inl is
+set_or_before (_ ∷ rest) zero zero is = inr refl
+set_or_before (_ ∷ rest) zero (suc channel) is = inl is
+set_or_before (_ ∷ rest) (suc new) zero is = inl is
+set_or_before (_ ∷ rest) (suc new) (suc channel) is =
+    elim (set_or_before rest new channel is) [ inl was ↦ inl was | inr same ↦ inr (ap suc same) ]
+
+stays_set : (told : List Bool) (new channel : ℕ) → get_elem? told channel ≡ Some true
+    → get_elem? (set told new true) channel ≡ Some true
+stays_set [] new channel is = is
+stays_set (_ ∷ rest) zero zero is = refl
+stays_set (_ ∷ rest) zero (suc channel) is = is
+stays_set (_ ∷ rest) (suc new) zero is = is
+stays_set (_ ∷ rest) (suc new) (suc channel) is = stays_set rest new channel is
+
+pub is_sound : (start : Batch) → Receives (Some start) → (past : List Effect) (batch : Batch)
+    → Happened start past batch → IsSound past batch
+is_sound start fresh _ _ nothing =
+    (λ is_loaded. absurd (grind (is_loaded, fresh.1)), λ index has. absurd (grind (has, fresh.0)), λ _ _ did. absurd did)
+is_sound start fresh _ _ (loaded past batch after told before was_not is) =
+    let (_, known, noted) = is_sound start fresh past batch before in
+    subst (IsSound (Loaded (length batch.ended) told ∷ past)) (sym is)
+      ( λ _. (told, inl refl, refl, λ channel has. inl has)
+      , λ index has. stays_known index _ past (known index has)
+      , λ index channel did. elim did
+          [ inl other ↦ absurd (grind (other))
+          | inr was ↦ elim (noted index channel was)
+              [ inl earlier ↦ inl earlier | inr (_, now, _) ↦ absurd (grind (now, was_not)) ] ])
+is_sound start fresh _ _ (ended_early past batch after end before other is) =
+    let (_, known, noted) = is_sound start fresh past batch before in
+    subst (IsSound past) (sym is)
+      ( λ is_loaded. absurd (grind (is_loaded))
+      , λ index has. elim (last_or_before batch.ended end index HandedOn has)
+          [ inl was ↦ known index was | inr (_, same) ↦ absurd (other same) ]
+      , λ index channel did. inl (is_earlier batch end index (noted index channel did)))
+  where
+    is_earlier : (batch : Batch) (end : End) (index : ℕ) {channel : ℕ}
+        → (index < length batch.ended)
+          ⊎ ((index ≡ length batch.ended) × (batch.is_loaded ≡ true) × (get_elem? batch.told channel ≡ Some true))
+        → index < length (batch.ended ++ [ end ])
+    is_earlier batch end index (inl earlier) = grind (earlier, lengths)
+    is_earlier batch end index (inr (now, _, _)) = grind (now, lengths)
+is_sound start fresh _ _ (tells past batch after channel before (is_loaded, waits) is) =
+    let (under_way, known, noted) = is_sound start fresh past batch before in
+    let (told, was_loaded, as_long, has) = under_way is_loaded in
+    subst (IsSound (Told (length batch.ended) channel ∷ past)) (sym is)
+      ( λ _.
+        ( told, inr was_loaded, as_long ∙ sym (same_length batch.told channel)
+        , λ other is_told. elim (set_or_before batch.told channel other is_told)
+            [ inl was ↦ still_has (length batch.ended) told _ past other (has other was)
+            | inr same ↦ inr (inl (ap (Told (length batch.ended)) same)) ])
+      , λ index was. stays_known index _ past (known index was)
+      , λ index other did. elim did
+          [ inl same ↦ inr
+              ( grind (same), is_loaded
+              , subst (λ it. get_elem? (set batch.told channel true) it ≡ Some true) (grind (same))
+                  (is_set batch.told channel waits) )
+          | inr was ↦ elim (noted index other was)
+              [ inl earlier ↦ inl earlier
+              | inr (now, _, there) ↦ inr (now, is_loaded, stays_set batch.told channel other there) ] ])
+is_sound start fresh _ _ (finished past batch after before is_loaded everywhere is) =
+    let (under_way, known, noted) = is_sound start fresh past batch before in
+    let (told, was_loaded, as_long, has) = under_way is_loaded in
+    let is_known : IsKnown (length batch.ended) past
+      = ( told, was_loaded, grind (as_long, everywhere)
+        , λ channel inside.
+          has channel (each_is_told batch.told channel (grind (everywhere)) (grind (as_long, inside))) ) in
+    subst (IsSound past) (sym is)
+      ( λ now_loaded. absurd (grind (now_loaded))
+      , λ index was. elim (last_or_before batch.ended HandedOn index HandedOn was)
+          [ inl earlier ↦ known index earlier
+          | inr (here, _) ↦ subst (λ at. IsKnown at past) (sym here) is_known ]
+      , λ index channel did. elim (noted index channel did)
+          [ inl earlier ↦ inl (grind (earlier, lengths)) | inr (now, _, _) ↦ inl (grind (now, lengths)) ])
+
+pub succeeded_is_known_everywhere : (start batch : Batch) (past : List Effect) (index attempt : ℕ)
+    → Receives (Some start) → Happened start past batch → destination attempt (end_of batch.ended index) ≡ 0
+    → IsKnown index past
+succeeded_is_known_everywhere start batch past index attempt fresh happened succeeded =
+    (is_sound start fresh past batch happened).1 index (by_end (end_of batch.ended index) refl)
+  where
+    by_end : (end : End) → end_of batch.ended index ≡ end → end_of batch.ended index ≡ HandedOn
+    by_end HandedOn is = is
+    by_end Unusable is = absurd (grind (is, succeeded))
+    by_end Failed is = absurd (grind (is, succeeded))
+
+-- In one delivery no channel that confirmed an alert gets it again.
+pub nobody_is_told_twice : (start batch : Batch) (past : List Effect) (channel : ℕ) → Receives (Some start)
+    → Happened start past batch → StillNeeds batch channel → ¬ (Did past (Told (length batch.ended) channel))
+nobody_is_told_twice start batch past channel fresh happened (_, waits) did =
+    elim ((is_sound start fresh past batch happened).2 (length batch.ended) channel did)
+      [ inl earlier ↦ absurd (grind (earlier)) | inr (_, _, told) ↦ absurd (grind (told, waits)) ]

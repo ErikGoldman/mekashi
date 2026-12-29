@@ -1,0 +1,80 @@
+//! V37. Decides whether a source suddenly sends far fewer or far more logs than usual. `specs/Lib.antt` says when.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, read_facts};
+use findings::judge;
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            reply.push(decide(&facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+/// 0: nothing to say. 1: people must hear of what was found earlier. 2: a drop. 3: a surge.
+fn decide(facts: &Facts) -> u8
+    ensures { result ≡ specs.decide facts.now }
+{
+    let is_known = facts.usual.len() as u64 >= facts.least_days;
+    let is_drop = is_known && is_far_below_all(facts, &facts.usual);
+    let is_surge = is_known && facts.logs >= facts.least_logs && is_far_above_all(facts, &facts.usual);
+    let answer = judge(facts.finding, facts.now, facts.pause, is_drop || is_surge);
+    if answer == 2 && !is_drop { 3 } else { answer }
+}
+
+fn is_far_below_all(facts: &Facts, usual: &[u64]) -> bool
+    ensures { result ≡ specs.is_far_below_all facts.now usual.now }
+{
+    for &day in usual {
+        if day < facts.least_logs || !is_far_below(facts.logs, day, facts.factor) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_far_above_all(facts: &Facts, usual: &[u64]) -> bool
+    ensures { result ≡ specs.is_far_above_all facts.now usual.now }
+{
+    for &day in usual {
+        if !is_far_below(day, facts.logs, facts.factor) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_far_below(few: u64, many: u64, factor: u64) -> bool
+    ensures { result ≡ specs.is_far_below few many factor }
+{
+    (few as u128) * (factor as u128) < (many as u128)
+}

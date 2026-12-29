@@ -1,0 +1,5 @@
+//! Reviewers and investigators keep to the protocol of `waiting_list`, if the database keeps its one promise.
+//! `specs/Lib.antt` says which, and `lemmas/` has what follows.
+
+#![targets("x86_64-linux")]
+#![total]

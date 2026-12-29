@@ -10,7 +10,7 @@ from typing import Any
 import pyarrow.fs as pafs
 from pyiceberg.catalog import Catalog
 
-from storage_worker import commits, queries, tables
+from storage_worker import commits, merging, queries, tables, value_index
 
 # What the caller should do about an error. The names are those of `ErrorKind` in Rust.
 _ERROR_KINDS: dict[type[Exception], str] = {
@@ -30,9 +30,18 @@ def answer(catalog: Catalog, blobs: pafs.FileSystem, request: dict[str, Any]) ->
         case "commit":
             return commits.commit(catalog, blobs, commits.CommitRequest(**request))
         case "query":
-            return queries.run(catalog, request["sql"], request["max_rows"])
+            scope = queries.Scope(**request["scope"])
+            return queries.run(catalog, request["sql"], request["max_rows"], scope)
         case "scanned_bytes":
-            return queries.scanned_bytes(catalog)
+            return queries.scanned_bytes(catalog, queries.Scope(**request["scope"]))
+        case "merge_small_files":
+            return merging.merge_small_files(catalog)
+        case "table_sizes":
+            return tables.sizes(catalog)
+        case "update_value_index":
+            return value_index.update(catalog)
+        case "what_is_known":
+            return value_index.what_is_known(catalog, request["entity"])
         case other:
             raise ValueError(f"unknown operation {other}")
 

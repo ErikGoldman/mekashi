@@ -1,0 +1,61 @@
+//! For checks that look again and again, and tell people once about what they find. `specs/Lib.antt` has the rule.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use messages::{split_u8, split_u64};
+
+/// What an earlier look noted. `NotedFinding` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Finding {
+    pub found_at: u64,
+    pub is_told: bool,
+}
+
+/// 0: nothing to say. 1: people must hear of what was found earlier. 2: a new finding.
+pub fn judge(finding: Option<Finding>, now: u64, pause: u64, is_there: bool) -> u8
+    ensures { result ≡ specs.judge finding now pause is_there }
+{
+    if let Some(finding) = finding {
+        if !finding.is_told {
+            return 1;
+        }
+        if !is_long_ago(finding.found_at, now, pause) {
+            return 0;
+        }
+    }
+    if is_there { 2 } else { 0 }
+}
+
+/// A clock that went back does not count as a long time.
+fn is_long_ago(found_at: u64, now: u64, pause: u64) -> bool
+    ensures { result ≡ specs.is_long_ago found_at now pause }
+{
+    now >= found_at && now - found_at >= pause
+}
+
+pub fn split_bool(bytes: &[u8]) -> Option<(bool, &[u8])>
+    ensures { specs.ReadsOne specs.bool_bytes specs.AnyBool bytes.now result }
+{
+    match split_u8(bytes)? {
+        (0, rest) => Some((false, rest)),
+        (1, rest) => Some((true, rest)),
+        _ => None,
+    }
+}
+
+/// The last part of a question.
+pub fn read_finding(bytes: &[u8]) -> Option<Option<Finding>>
+    ensures { specs.ReadsFinding bytes.now result }
+{
+    let (is_there, bytes) = split_bool(bytes)?;
+    if !is_there {
+        return if bytes.len() == 0 { Some(None) } else { None };
+    }
+    let (found_at, bytes) = split_u64(bytes)?;
+    let (is_told, bytes) = split_bool(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Some(Finding { found_at, is_told }))
+}

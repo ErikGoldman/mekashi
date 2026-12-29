@@ -42,12 +42,13 @@ class CommitRequest:
 def commit(catalog: Catalog, blobs: pafs.FileSystem, request: CommitRequest) -> str:
     """Returns the new snapshot. All of the request becomes visible at once, or nothing."""
     table = tables.load_or_create(catalog, request.table)
+    tables.refuse_retries(table)
     if _head(table) != request.base:
         raise Conflict(f"{request.table} is at snapshot {_head(table)}, not {request.base}")
     schema = table.schema().as_arrow()
     added = pa.concat_tables(
         [
-            pa.Table.from_pylist([_to_row(row) for row in request.rows], schema=schema),
+            pa.Table.from_pylist([_to_row(row, schema) for row in request.rows], schema=schema),
             *(_read(blobs, file, schema) for file in request.files),
         ]
     )
@@ -109,11 +110,12 @@ def _read(blobs: pafs.FileSystem, file: dict[str, Any], schema: pa.Schema) -> pa
     return rows
 
 
-def _to_row(stat: dict[str, Any]) -> dict[str, Any]:
-    """`stage_stats` has the two ends of the window as columns."""
-    window = stat["window"]
-    return {
-        **stat,
-        "window_start": pa.scalar(window["start"]).cast(pa.timestamp("us", "UTC")).as_py(),
-        "window_end": pa.scalar(window["end"]).cast(pa.timestamp("us", "UTC")).as_py(),
-    }
+def _to_row(record: dict[str, Any], schema: pa.Schema) -> dict[str, Any]:
+    """A table has the two ends of a window as columns, and real times instead of texts."""
+    row = dict(record)
+    if window := row.pop("window", None):
+        row |= {"window_start": window["start"], "window_end": window["end"]}
+    for field in schema:
+        if pa.types.is_timestamp(field.type):
+            row[field.name] = pa.scalar(row[field.name]).cast(field.type).as_py()
+    return row

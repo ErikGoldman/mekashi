@@ -1,67 +1,8 @@
-//! V2. Decides whether a raw object may be deleted. `specs/Lib.antt` says when.
-
 #![targets("x86_64-linux")]
 #![total]
-
-mod facts;
-
-use facts::{Facts, read_facts};
-use messages::{begin_answer, read_message, refuse, split_request, write_message};
-
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[partial]
 #[unconfined]
 fn main() {
-    while let Some(message) = read_message() {
-        if !write_message(&respond(&message)) {
-            return;
-        }
-    }
-}
-
-/// The whole program between reading a message and writing its reply.
-fn respond(message: &[u8]) -> Vec<u8>
-    ensures { specs.IsRight message.now result }
-{
-    match read_request(message) {
-        Some((request_id, facts)) => {
-            let mut reply = begin_answer(request_id);
-            reply.push(if may_delete(facts) { 1 } else { 0 });
-            reply
-        }
-        None => refuse(message),
-    }
-}
-
-fn read_request(message: &[u8]) -> Option<(u64, Facts)>
-    ensures { specs.ReadsRequest message.now result }
-{
-    let (request_id, question) = split_request(message)?;
-    Some((request_id, read_facts(question)?))
-}
-
-fn may_delete(facts: Facts) -> bool
-    ensures { result ≡ true ↔ specs.MayDelete facts }
-{
-    let Some(ttl_days) = facts.ttl_days else {
-        return false;
-    };
-    if facts.now < facts.written_at {
-        return false;
-    }
-    let is_expired = facts.now - facts.written_at >= ttl_days as u64 * DAY_MS;
-    let is_complete = facts.states.len() as u64 == facts.record_count && are_finished(facts.states);
-    is_expired && is_complete
-}
-
-fn are_finished(states: &[u8]) -> bool
-    ensures { result ≡ specs.are_finished states.now }
-{
-    for &state in states {
-        if state != 1 && state != 2 {
-            return false;
-        }
-    }
-    true
+    retention::run();
 }

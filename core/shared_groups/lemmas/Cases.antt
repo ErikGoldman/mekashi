@@ -1,0 +1,157 @@
+-- When no message is left, every signal of a group with a case is in that case, and groups that share a signal are in
+-- one case.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.shared_groups.specs use
+    Added, AreOneCase, Connected, Earlier, Finished, Follows, Granted, HasCase, Happened, IsAllowed, Joined, Leads, Merged,
+    Opened, Settled, Step, World, here, next, onward, start
+from Rattle.shared_groups.specs.Lemmas.Counting use was_added_before
+from Rattle.shared_groups.specs.Lemmas.Past use
+    either_first, follows_earlier, further, still_happened, still_has_case, still_one_case, was_allowed
+
+-- No message is left.
+abbrev pub IsAllFinished : (past : List Step) → Type 0
+IsAllFinished past =
+    ((signal group : ℕ) (forgets : List ℕ) (opens : Bool) → Happened (Added signal group forgets opens) past
+      → Happened (Finished signal) past)
+    × ((group : ℕ) → Happened (Opened group) past → Happened (Granted group) past)
+
+abbrev AreSettled : (past : List Step) → Type 0
+AreSettled past = (group : ℕ) → HasCase group past → Happened (Settled group) past
+
+-- The scorer that opens a case looks at the group again before it finishes its message.
+all_are_settled : (world : World) (past : List Step) → Follows world past → IsAllFinished past → AreSettled past
+all_are_settled world past so all_finished group (inr opened) =
+    let (before, then, settled) = was_allowed world (Granted group) past so (all_finished.1 group opened) in
+    still_happened (Settled group) before past then settled
+all_are_settled world past so all_finished group (inl (signal, forgets, opened)) =
+    let added = was_allowed world (Added signal group forgets true) past so opened in
+    let (before, then, rule) =
+          was_allowed world (Finished signal) past so (all_finished.0 signal group forgets true opened) in
+    let (_, (look, first, joined, way)) = rule group added.2.0 in
+    let look_first = further look before past first then in
+    let look_so = follows_earlier world look past look_first so in
+    let (listing, listed_first, was_counted) = was_allowed world (Joined signal group) look look_so (joined group added.2.0) in
+    let opened_then = was_added_before world listing past signal group forgets true so
+          (further listing look past listed_first look_first) was_counted opened in
+    elim way
+      [ inl had_none ↦ absurd (had_none
+          (inl (signal, forgets, still_happened (Added signal group forgets true) listing look listed_first opened_then)))
+      | inr done ↦ still_happened (Settled group) before past then done.1 ]
+
+-- The other cases were searched when the group had one, and all that were found are one case now.
+abbrev IsJoinedUp : World → (past : List Step) → (signal group : ℕ) → Type 0
+IsJoinedUp world past signal group =
+    (search : List Step) × Earlier search past × HasCase group search
+    × ((other : ℕ) → world.IsIn signal other → HasCase other search
+      → AreOneCase past (world.case_of group) (world.case_of other))
+
+is_joined_up : (world : World) (past : List Step) (signal group : ℕ) → Follows world past
+    → Happened (Connected signal group) past → IsJoinedUp world past signal group
+is_joined_up world past signal group so was =
+    let (before, then, (search, first, had_case, are_one)) = was_allowed world (Connected signal group) past so was in
+    ( search, further search before past first then, had_case
+    , λ other is_in found. still_one_case before past (world.case_of group) (world.case_of other) then
+        (are_one other is_in found) )
+
+-- No signal is lost.
+pub every_signal_is_in_the_case : (world : World) (past : List Step) (signal group : ℕ) → Follows world past
+    → IsAllFinished past → Happened (Finished signal) past → world.IsIn signal group → HasCase group past
+    → Happened (Connected signal group) past
+every_signal_is_in_the_case world past signal group so all_finished finished is_in has_case =
+    let (before, then, rule) = was_allowed world (Finished signal) past so finished in
+    let (_, (look, first, joined, way)) = rule group is_in in
+    let look_first = further look before past first then in
+    elim way
+      [ inl had_none ↦ by_list look look_first joined had_none
+          (was_allowed world (Settled group) past so (all_are_settled world past so all_finished group has_case))
+      | inr done ↦ still_happened (Connected signal group) before past then done.0 ]
+  where
+    -- The case came after the look, so its members were listed after the signal had joined.
+    by_list : (look : List Step) → Earlier look past
+        → ((other : ℕ) → world.IsIn signal other → Happened (Joined signal other) look) → (HasCase group look → ⊥)
+        → (before : List Step) × Earlier before past × IsAllowed world before (Settled group)
+        → Happened (Connected signal group) past
+    by_list look look_first joined had_none (before, then, (list, first, case_then, connected)) =
+        elim (either_first list look past (further list before past first then) look_first)
+          [ inl list_first ↦ absurd (had_none (still_has_case group list look list_first case_then))
+          | inr look_before ↦ still_happened (Connected signal group) before past then
+              (connected signal (still_happened (Joined signal group) look list look_before (joined group is_in))) ]
+
+pub shared_signal_gives_one_case : (world : World) (past : List Step) (signal a b : ℕ) → Follows world past
+    → IsAllFinished past → Happened (Finished signal) past → world.IsIn signal a → world.IsIn signal b
+    → HasCase a past → HasCase b past → AreOneCase past (world.case_of a) (world.case_of b)
+shared_signal_gives_one_case world past signal a b so all_finished finished in_a in_b case_a case_b =
+    let (search_a, first_a, had_a, one_a) = is_joined_up world past signal a so
+          (every_signal_is_in_the_case world past signal a so all_finished finished in_a case_a) in
+    let (search_b, first_b, had_b, one_b) = is_joined_up world past signal b so
+          (every_signal_is_in_the_case world past signal b so all_finished finished in_b case_b) in
+    elim (either_first search_a search_b past first_a first_b)
+      [ inl a_first ↦
+          let (root, from_b, from_a) = one_b a in_a (still_has_case a search_a search_b a_first had_a) in
+          (root, from_a, from_b)
+      | inr b_first ↦ one_a b in_b (still_has_case b search_b search_a b_first had_b) ]
+
+-- ---- A case has one last parent
+
+abbrev pub IsLast : (past : List Step) → (case : ℕ) → Type 0
+IsLast past case = (parent : ℕ) → Happened (Merged case parent) past → ⊥
+
+one_parent : (world : World) (past : List Step) (case a b : ℕ) → Follows world past
+    → Happened (Merged case a) past → Happened (Merged case b) past → a ≡ b
+one_parent world _ case a b start none _ = absurd none
+one_parent world _ case a b (next past step so allowed) (inl is_a) (inl is_b) =
+    grind (is_a, is_b)
+one_parent world _ case a b (next past step so allowed) (inl is_a) (inr was_b) =
+    absurd ((subst (IsAllowed world past) is_a allowed).1 b was_b)
+one_parent world _ case a b (next past step so allowed) (inr was_a) (inl is_b) =
+    absurd ((subst (IsAllowed world past) is_b allowed).1 a was_a)
+one_parent world _ case a b (next past step so allowed) (inr was_a) (inr was_b) =
+    one_parent world past case a b so was_a was_b
+
+one_last : (world : World) (past : List Step) (case a b : ℕ) → Follows world past → IsLast past a → IsLast past b
+    → Leads past case a → Leads past case b → a ≡ b
+one_last world past case _ _ so last_a last_b (here _) (here _) = refl
+one_last world past case _ b so last_a last_b (here _) (onward _ parent _ was _) = absurd (last_a parent was)
+one_last world past case a _ so last_a last_b (onward _ parent _ was _) (here _) = absurd (last_b parent was)
+one_last world past case a b so last_a last_b (onward _ one _ was_one from_one) (onward _ two _ was_two from_two) =
+    one_last world past one a b so last_a last_b from_one
+      (subst (λ it. Leads past it b) (sym (one_parent world past case one two so was_one was_two)) from_two)
+
+-- One case can be given out for both: whoever follows the parents from either one ends at the same case.
+pub one_case_ends_at_one : (world : World) (past : List Step) (a b last_a last_b : ℕ) → Follows world past
+    → AreOneCase past a b → IsLast past last_a → IsLast past last_b → Leads past a last_a → Leads past b last_b
+    → last_a ≡ last_b
+one_case_ends_at_one world past a b last_a last_b so (root, a_root, b_root) is_last_a is_last_b a_last b_last =
+    meet root a_root b_root
+  where
+    -- A case on the way leads to the same end.
+    rest_of : (case root last : ℕ) → IsLast past last → Leads past case root → Leads past case last → Leads past root last
+    rest_of case _ last _ (here _) onto = onto
+    rest_of case root _ is_last (onward _ parent _ was _) (here _) = absurd (is_last parent was)
+    rest_of case root last is_last (onward _ one _ was_one from_one) (onward _ two _ was_two from_two) =
+        rest_of one root last is_last from_one
+          (subst (λ it. Leads past it last) (sym (one_parent world past case one two so was_one was_two)) from_two)
+    meet : (root : ℕ) → Leads past a root → Leads past b root → last_a ≡ last_b
+    meet root a_root b_root =
+        one_last world past root last_a last_b so is_last_a is_last_b (rest_of a root last_a is_last_a a_root a_last)
+          (rest_of b root last_b is_last_b b_root b_last)
+
+-- Cases are never merged in a circle.
+pub parents_are_older : (world : World) (past : List Step) (case root : ℕ) → Follows world past
+    → Leads past case root → root ≤ case
+parents_are_older world past case _ so (here _) = omega
+parents_are_older world past case root so (onward _ parent _ was rest) =
+    let (_, _, (is_older, _)) = was_allowed world (Merged case parent) past so was in
+    omega (is_older, parents_are_older world past parent root so rest)

@@ -1,8 +1,8 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.raw_retention.crate.given use are_finished-given, facts-are_known-given
-from Rattle.raw_retention.specs use are_finished as finished, are_known as known
+from Rattle.retention.crate.given use are_finished-given, facts-are_known-given
+from Rattle.retention.specs use are_finished as finished, are_known as known
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,

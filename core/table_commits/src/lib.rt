@@ -1,0 +1,5 @@
+//! How a commit to a table can be refused if the table has changed. `specs/Lib.antt` says what the workers and the
+//! catalog do, and `lemmas/Meaning.antt` proves what follows for the table. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

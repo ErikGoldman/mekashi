@@ -17,7 +17,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use decision_programs::built_programs;
-use local_pipeline::{Inspector, LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings};
+use local_pipeline::{
+    Inspector, LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings, model_providers,
+    parser_sandbox,
+};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Kv, QueryEngine};
 use siem_contracts::{QueryStatus, RawObjectRef, RawObjectStatus, kv_keys};
@@ -144,8 +147,11 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
     let settings = PipelineSettings {
         data: folder.path().to_owned(),
         batch_interval: Duration::ZERO,
+        wait_for_more: Duration::ZERO,
         storage_worker: storage_worker(),
         programs: built_programs(),
+        parser_sandbox: parser_sandbox(env!("CARGO_BIN_EXE_local-pipeline").into()),
+        model_providers: model_providers(),
     };
     let pipeline = Arc::new(LocalPipeline::open(settings).await.unwrap());
     finish(&pipeline).await;

@@ -5,6 +5,12 @@
       "type": "integer",
       "minimum": 0
     },
+    "TokenCount": {
+      "description": "Tokens of a model.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
     "ErrorKind": {
       "description": "Every error from a portable interface is one of these. retryable: try again later, and the write may or may not have happened. conflict: another writer won. not_found: no such object. denied: missing permission. permanent: the same call will never work.",
       "type": "string",
@@ -52,7 +58,7 @@
     },
     "ModelRequest": {
       "type": "object",
-      "required": ["context", "purpose", "input", "output_schema", "max_cost_microusd"],
+      "required": ["context", "purpose", "input", "output_schema", "max_output_tokens", "max_cost_microusd"],
       "properties": {
         "context": { "$ref": "gateways.json#/$defs/SpendContext" },
         "purpose": { "$ref": "settings.json#/$defs/ModelTask" },
@@ -62,6 +68,10 @@
           "type": "object",
           "additionalProperties": true
         },
+        "max_output_tokens": {
+          "description": "The model stops here, and its reasoning counts too. An answer that is cut off is a failed one, so leave room.",
+          "$ref": "gateways.json#/$defs/TokenCount"
+        },
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "gateways.json#/$defs/Microusd"
@@ -69,7 +79,7 @@
       }
     },
     "ModelOutcome": {
-      "description": "no_usable_model means the work was skipped, and the caller records that.",
+      "description": "failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.",
       "oneOf": [
         {
           "title": "ModelCompleted",
@@ -81,6 +91,17 @@
               "type": "object",
               "additionalProperties": true
             },
+            "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
+          }
+        },
+        {
+          "title": "ModelFailed",
+          "description": "The model was asked and paid, but refused, was cut off, or gave something that does not match output_schema.",
+          "type": "object",
+          "required": ["outcome", "reason", "cost_microusd"],
+          "properties": {
+            "outcome": { "type": "string", "const": "failed" },
+            "reason": { "$ref": "common.json#/$defs/NonEmptyText" },
             "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
           }
         },
@@ -104,6 +125,10 @@
         "sql": {
           "description": "One read-only statement in DuckDB's dialect. Storage translates it for the large engines.",
           "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "about": {
+          "description": "If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.",
+          "$ref": "common.json#/$defs/Entity"
         },
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",

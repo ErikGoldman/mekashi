@@ -3,10 +3,11 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use siem_contracts::{ErrorKind, InterfaceError, QueryPage, Result, SnapshotId, TableName};
+use siem_contracts::decisions::FileFacts;
+use siem_contracts::{Entity, ErrorKind, InterfaceError, QueryPage, Result, SnapshotId, TableName};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
@@ -24,6 +25,42 @@ pub struct WorkerSettings {
     pub blobs: PathBuf,
     /// For one request. It includes the start of the program.
     pub time_limit: Duration,
+}
+
+/// Which events a query sees.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct QueryScope {
+    /// None for all events.
+    pub about: Option<Entity>,
+    /// They have no such event.
+    pub skipped_files: Vec<String>,
+}
+
+/// A file of events.
+#[derive(Debug, Deserialize)]
+pub(crate) struct KnownFile {
+    pub path: String,
+    pub facts: FileFacts,
+}
+
+/// How many files became fewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct MergeReport {
+    pub merged: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableSize {
+    pub table: TableName,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// How many files came into the value index and left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub struct IndexUpdate {
+    pub added: u64,
+    pub removed: u64,
 }
 
 /// Runs the Python program. It starts at the first request, and again at the next request after it
@@ -57,14 +94,42 @@ impl StorageWorker {
     }
 
     /// Refuses a statement that is not one `SELECT`.
-    pub(crate) async fn query(&self, sql: &str, max_rows: usize) -> Result<QueryPage> {
-        self.ask(&json!({ "operation": "query", "sql": sql, "max_rows": max_rows }))
+    pub(crate) async fn query(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        scope: &QueryScope,
+    ) -> Result<QueryPage> {
+        self.ask(&json!({ "operation": "query", "sql": sql, "max_rows": max_rows, "scope": scope }))
             .await
     }
 
     /// The most that a query can read.
-    pub(crate) async fn scanned_bytes(&self) -> Result<u64> {
-        self.ask(&json!({ "operation": "scanned_bytes" })).await
+    pub(crate) async fn scanned_bytes(&self, scope: &QueryScope) -> Result<u64> {
+        self.ask(&json!({ "operation": "scanned_bytes", "scope": scope }))
+            .await
+    }
+
+    /// What the value index says about each file of events.
+    pub(crate) async fn what_is_known(&self, entity: &Entity) -> Result<Vec<KnownFile>> {
+        self.ask(&json!({ "operation": "what_is_known", "entity": entity }))
+            .await
+    }
+
+    /// Makes one file of many small ones, for some of them. Something must call it again and again.
+    pub async fn merge_small_files(&self) -> Result<MergeReport> {
+        self.ask(&json!({ "operation": "merge_small_files" })).await
+    }
+
+    /// Only of the tables that have rows.
+    pub async fn table_sizes(&self) -> Result<Vec<TableSize>> {
+        self.ask(&json!({ "operation": "table_sizes" })).await
+    }
+
+    /// Adds some of the files that the value index lacks. Something must call it again and again.
+    pub async fn update_value_index(&self) -> Result<IndexUpdate> {
+        self.ask(&json!({ "operation": "update_value_index" }))
+            .await
     }
 
     async fn ask<T: DeserializeOwned>(&self, request: &Value) -> Result<T> {

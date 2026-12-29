@@ -1,0 +1,139 @@
+//! Finds what the detection rules look for, and tells people, Scoring and Storage. `specs/Lib.antt` has the
+//! rules, and `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod outside;
+
+use calls::COMPLETES;
+use outside::{Batch, alert, count, finish_batch, load, receive_batch, score, set_aside, store};
+use stages::{contains, destinations};
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        while batch.ended().len() < batch.attempts().len() {
+            handle_next(&mut batch);
+        }
+        let destinations = destinations(batch.attempts(), batch.ended());
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// A raw file that fails does not hold back the next one.
+#[partial]
+#[unconfined]
+fn handle_next(batch: &mut Batch)
+    requires { length batch.old.ended < length batch.old.attempts }
+{
+    if load(batch) && !hand_on(batch) {
+        set_aside(batch);
+    }
+}
+
+/// Every step can be repeated, so after a failure all of them are done again.
+#[partial]
+#[unconfined]
+fn hand_on(batch: &mut Batch) -> bool
+    requires { batch.old.is_loaded ≡ true }
+{
+    alert_people(batch);
+    tell_other_stages(batch);
+    is_all_handed_over(batch) && count(batch)
+}
+
+/// Before anything else, so that nothing can hold them up. If one fails, the others are still sent.
+#[partial]
+#[unconfined]
+fn alert_people(batch: &mut Batch)
+    requires { batch.old.is_loaded ≡ true }
+    ensures { batch.new.is_loaded ≡ true }
+{
+    for candidate in 0..batch.candidates().len() as u32 {
+        if let Some(last) = find_match(batch, candidate) {
+            if is_mandatory(batch, candidate) {
+                alert(batch, candidate, last);
+            }
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+fn tell_other_stages(batch: &mut Batch)
+    requires { batch.old.is_loaded ≡ true }
+    ensures { batch.new.is_loaded ≡ true }
+{
+    for candidate in 0..batch.candidates().len() as u32 {
+        if let Some(last) = find_match(batch, candidate) {
+            if store(batch, candidate, last) {
+                score(batch, candidate, last);
+            }
+        }
+    }
+}
+
+fn is_all_handed_over(batch: &Batch) -> bool
+    ensures { specs.TellsAllHandedOver batch.now result }
+{
+    for candidate in 0..batch.candidates().len() as u32 {
+        if !is_handed_over(batch, candidate) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether there is no signal, or everybody who has to know of it does.
+fn is_handed_over(batch: &Batch, candidate: u32) -> bool
+    ensures { result ≡ specs.is_handed_over batch.now candidate }
+{
+    match find_match(batch, candidate) {
+        Some(_) => {
+            (!is_mandatory(batch, candidate) || contains(batch.alerted(), candidate))
+                && contains(batch.scored(), candidate)
+                && contains(batch.stored(), candidate)
+        }
+        None => true,
+    }
+}
+
+fn is_mandatory(batch: &Batch, candidate: u32) -> bool
+    ensures { result ≡ specs.is_mandatory_at batch.now.candidates candidate }
+{
+    if candidate as usize >= batch.candidates().len() {
+        return false;
+    }
+    batch.candidates()[candidate as usize].is_mandatory
+}
+
+/// The event that completes the match, if there is one.
+fn find_match(batch: &Batch, candidate: u32) -> Option<usize>
+    ensures { result ≡ specs.match_at batch.now.candidates candidate }
+{
+    if candidate as usize >= batch.candidates().len() {
+        return None;
+    }
+    let candidate = &batch.candidates()[candidate as usize];
+    first_match(candidate.at_least, &candidate.events)
+}
+
+/// The first event that completes a match after at least so many others.
+fn first_match(at_least: u32, events: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.first_match at_least 0 0 events.now }
+{
+    let mut others = 0usize;
+    for place in 0..events.len() {
+        if events[place] != COMPLETES {
+            others += 1;
+        } else if others >= at_least as usize {
+            return Some(place);
+        }
+    }
+    None
+}

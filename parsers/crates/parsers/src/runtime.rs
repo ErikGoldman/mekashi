@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::{OcsfFields, Timestamp};
@@ -56,7 +56,7 @@ pub struct Parser {
 }
 
 /// What a program returns for one event.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParsedEvent {
     pub event_time: Timestamp,
@@ -134,8 +134,12 @@ fn utc() -> TimeZone {
     TimeZone::parse("UTC").expect("UTC exists")
 }
 
+pub(crate) fn forbidden_functions() -> Vec<&'static str> {
+    FORBIDDEN_FUNCTIONS.concat()
+}
+
 fn allowed_functions() -> Vec<Box<dyn Function>> {
-    let forbidden = FORBIDDEN_FUNCTIONS.concat();
+    let forbidden = forbidden_functions();
     vrl::stdlib::all()
         .into_iter()
         .filter(|function| !forbidden.contains(&function.identifier()))

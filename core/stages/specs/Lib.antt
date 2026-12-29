@@ -1,3 +1,5 @@
+pub mod Lemmas
+
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
@@ -11,6 +13,7 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.stages.types use End, Failed, HandedOn, Unusable
 
 abbrev pub HasFew : Option (ℕ × List ℕ) → Type 0
 HasFew None = ⊤
@@ -19,3 +22,16 @@ HasFew (Some it) = length it.1 < 2 ^ 32
 abbrev pub contains : (wanted : ℕ) → List ℕ → Bool
 contains _ [] = false
 contains wanted (one ∷ rest) = eqb one wanted || contains wanted rest
+
+-- ---- What the queue does with a message
+
+-- 0 is succeeded, 1 is retry and 2 is dead letter.
+abbrev pub destination : (attempt : ℕ) → End → ℕ
+destination _ HandedOn = 0
+destination _ Unusable = 2
+destination attempt Failed = cond (leb 20 attempt) 2 1
+
+abbrev pub destinations : (attempts : List ℕ) → List End → List ℕ
+destinations [] _ = []
+destinations (_ ∷ _) [] = []
+destinations (attempt ∷ attempts) (end ∷ ended) = destination attempt end ∷ destinations attempts ended

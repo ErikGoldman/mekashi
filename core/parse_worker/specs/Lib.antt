@@ -17,9 +17,10 @@ from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.messages.specs use all_bytes
 from Rattle.raw_files.specs use ListFits, Record, packed
 from RattleOwnership.References use RefValue
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
 pub from Rattle.parsing.types use
-    outside-Batch as Batch, outside-End as End, Failed, HandedOn, output-Output as Output,
-    output-ParsedRecord as ParsedRecord, outside-RawFile as RawFile, Unusable
+    outside-Batch as Batch, output-Output as Output,
+    output-ParsedRecord as ParsedRecord, outside-RawFile as RawFile
 
 -- ---- Raw files
 
@@ -143,8 +144,8 @@ AwaitsParser batch = (batch.step ≡ 1) × IsWhole batch.file
 abbrev pub AwaitsFailures : Batch → Type 0
 AwaitsFailures batch = (batch.step ≡ 2) × (is_complete batch.file.record_count batch.output ≡ true)
 
-abbrev pub AwaitsFailureNotice : Batch → Type 0
-AwaitsFailureNotice batch = batch.step ≡ 3
+abbrev pub AwaitsFailureNote : Batch → Type 0
+AwaitsFailureNote batch = batch.step ≡ 3
 
 abbrev pub AwaitsEvents : Batch → Type 0
 AwaitsEvents batch = batch.step ≡ 4
@@ -154,16 +155,3 @@ AwaitsEventNotice batch = batch.step ≡ 5
 
 abbrev pub AwaitsCount : Batch → Type 0
 AwaitsCount batch = batch.step ≡ 6
-
--- ---- What the queue does with a message
-
--- 0 is succeeded, 1 is retry and 2 is dead letter.
-abbrev pub destination : (attempt : ℕ) → End → ℕ
-destination _ HandedOn = 0
-destination _ Unusable = 2
-destination attempt Failed = cond (leb 20 attempt) 2 1
-
-abbrev pub destinations : (attempts : List ℕ) → List End → List ℕ
-destinations [] _ = []
-destinations (_ ∷ _) [] = []
-destinations (attempt ∷ attempts) (end ∷ ended) = destination attempt end ∷ destinations attempts ended

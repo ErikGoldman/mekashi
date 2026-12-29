@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It proves the way in which Storage's Python worker commits.
+rattle_library(
+    name = "table_commits",
+    deps = [
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

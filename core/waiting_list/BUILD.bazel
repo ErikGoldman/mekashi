@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It proves what follows if something changes and waits again while workers handle it.
+rattle_library(
+    name = "waiting_list",
+    deps = ["@rattle//library/std"],
+)

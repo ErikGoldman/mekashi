@@ -1,0 +1,49 @@
+-- The rules can be met. Two workers write a commit for the empty table, and only one of them gets it in.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.catalog_seam.specs use
+    AtCatalog, Commit, Follows, IsRight, Said, Step, TableStep, Version, life, next, start
+from Rattle.commit_protocol.specs.Lemmas.Meaning use table_after
+from Rattle.table_commits.specs use AskedToSwitch, Wrote
+
+abbrev version : Version
+version = record { parser_id = record { now = []; }; promotion_seq = 1; }
+
+abbrev said : (kind snapshot : ℕ) → Step
+said kind snapshot = Said (record { kind = kind; snapshot = snapshot; version = version; })
+
+-- One has the raw file 5, and the other has nothing for it.
+abbrev with_file : Commit
+with_file = (7, [ (5, version) ])
+
+abbrev without_file : Commit
+without_file = (8, [])
+
+abbrev pub race : List Step
+race =
+    said 4 1 ∷ said 3 1 ∷ AtCatalog (AskedToSwitch 1) ∷ AtCatalog (AskedToSwitch 2)
+    ∷ AtCatalog (Wrote 0 None with_file) ∷ AtCatalog (Wrote 0 None without_file) ∷ said 0 0 ∷ []
+
+-- The switch to file 2 came first. So the one to file 1 is refused, and the raw file never hears of it.
+pub it_follows : Follows 5 race
+it_follows =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start (other refl, other refl, refl))
+      ((grind, refl, grind), (0, grind, refl, nothing))) ((grind, refl, grind), (0, grind, refl, right)))
+      (grind, tt)) (grind, tt)) (other refl, other refl, refl)) (other refl, other refl, refl)
+  where
+    other : {kind wrong : ℕ} → eqb kind wrong ≡ false → kind ≢ wrong
+    other is_not is = absurd (grind (is, is_not))
+    nothing : IsRight 5 [ version ] [] without_file
+    nothing _ none = absurd (grind (none))
+    right : IsRight 5 [ version ] [] with_file
+    right _ is = (grind (is), grind (is))
+
+pub it_is_there : table_after (life 5 race) ≡ Some version
+it_is_there = refl
+
+pub one_commit_took_effect : length (life 5 race) ≡ 4
+one_commit_took_effect = refl

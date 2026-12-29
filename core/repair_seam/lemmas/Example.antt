@@ -1,0 +1,103 @@
+-- The rules can be followed, also in the order that would lose a log without them. Otherwise the promise would be empty.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+from Rattle.repair_seam.specs use
+    Claimed, HandedOn, IsNoted, Noted, Promoted, Reached, Read, Replayed, Settled, Step, claims, hands_on, notes,
+    promotes, reads, replays, settles, start, state
+
+-- Two workers read the file with parser 1, and one hands on that it cannot. Then parser 2 goes live and the repairer
+-- asks to read the file again. The other worker comes too late, so it hands on nothing. Parser 2 cannot read the file
+-- either, and says so before the repairer is done.
+abbrev past_0 : List Step
+past_0 = []
+
+at_0 : Reached past_0 (state 1 0 0 false 0 0)
+at_0 = start 1
+
+abbrev past_1 : List Step
+past_1 = Read 1 ∷ past_0
+
+at_1 : Reached past_1 (state 1 1 0 false 0 0)
+at_1 = reads past_0 (state 1 0 0 false 0 0) 1 at_0 (grind)
+
+abbrev past_2 : List Step
+past_2 = Read 1 ∷ past_1
+
+at_2 : Reached past_2 (state 1 1 0 false 0 0)
+at_2 = reads past_1 (state 1 1 0 false 0 0) 1 at_1 (grind)
+
+abbrev past_3 : List Step
+past_3 = Noted 1 ∷ past_2
+
+at_3 : Reached past_3 (state 1 1 0 true 1 1)
+at_3 = notes past_2 (state 1 1 0 false 0 0) 1 at_2 (inl refl)
+
+abbrev past_4 : List Step
+past_4 = HandedOn 1 ∷ past_3
+
+at_4 : Reached past_4 (state 1 1 0 true 1 1)
+at_4 = hands_on past_3 (state 1 1 0 true 1 1) at_3 (inl refl)
+
+abbrev past_5 : List Step
+past_5 = Claimed 1 ∷ past_4
+
+at_5 : Reached past_5 (state 1 1 0 true 1 1)
+at_5 = claims past_4 (state 1 1 0 true 1 1) at_4 refl
+
+abbrev past_6 : List Step
+past_6 = Promoted 2 ∷ past_5
+
+at_6 : Reached past_6 (state 2 1 0 true 1 1)
+at_6 = promotes past_5 (state 1 1 0 true 1 1) 2 at_5 (grind)
+
+abbrev past_7 : List Step
+past_7 = Replayed 1 2 ∷ past_6
+
+at_7 : Reached past_7 (state 2 1 2 true 1 1)
+at_7 = replays past_6 (state 2 1 0 true 1 1) 1 2 at_6 (inr (inl refl)) (grind)
+
+abbrev past_8 : List Step
+past_8 = Noted 1 ∷ past_7
+
+at_8 : Reached past_8 (state 2 1 2 true 1 1)
+at_8 = notes past_7 (state 2 1 2 true 1 1) 1 at_7 (inr (inr (inr (inr (inr (inl refl))))))
+
+abbrev past_9 : List Step
+past_9 = Read 2 ∷ past_8
+
+at_9 : Reached past_9 (state 2 2 2 true 1 1)
+at_9 = reads past_8 (state 2 1 2 true 1 1) 2 at_8 (grind)
+
+abbrev past_10 : List Step
+past_10 = Noted 2 ∷ past_9
+
+at_10 : Reached past_10 (state 2 2 2 true 1 2)
+at_10 = notes past_9 (state 2 2 2 true 1 1) 2 at_9 (inl refl)
+
+abbrev past_11 : List Step
+past_11 = HandedOn 2 ∷ past_10
+
+at_11 : Reached past_11 (state 2 2 2 true 1 2)
+at_11 = hands_on past_10 (state 2 2 2 true 1 2) at_10 (inl refl)
+
+abbrev past_12 : List Step
+past_12 = Settled 2 ∷ past_11
+
+at_12 : Reached past_12 (state 2 2 2 true 2 2)
+at_12 = settles past_11 (state 2 2 2 true 1 2) 1 2 at_11 (inr (inr (inr (inr (inl refl)))))
+
+-- So the repairer leaves a note about parser 2.
+pub the_newer_failure_is_noted : Reached past_12 (state 2 2 2 true 2 2) × IsNoted 2 (state 2 2 2 true 2 2)
+the_newer_failure_is_noted = (at_12, grind)

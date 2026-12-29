@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.investigating.specs as specs
+from Rattle.investigating.crate.given use investigate-given, report-are_backed-given, report-are_saved-given
+
+abbrev pub investigate {𝓁} : investigate-given {𝓁, _}
+investigate = record {
+  loop-question = λ now. now.case.old.phase ≡ specs.Open;
+}
+
+abbrev pub report-are_backed {𝓁} : report-are_backed-given {𝓁, _}
+report-are_backed = record {
+  loop-claim = λ now. specs.are_backed now.claim-iterator now.saved ≡ specs.are_backed now.claims.now now.saved;
+}
+
+abbrev pub report-are_saved {𝓁} : report-are_saved-given {𝓁, _}
+report-are_saved = record {
+  loop-query = λ now. specs.are_saved now.query-iterator now.saved ≡ specs.are_saved now.queries.now now.saved;
+}

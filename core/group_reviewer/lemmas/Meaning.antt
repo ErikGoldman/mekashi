@@ -1,0 +1,133 @@
+-- What the rules of the reviewer mean.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.reviewing.specs use
+    Batch, CanAsk, CanClaim, CanClose, CanEscalate, CanLook, CanWrite, Dismiss, Escalate, Group, Investigate, IsNew,
+    LeaveUnreviewed, NextStep, Nothing, Review, Verdict, asked, claimed, escalated, has_verdict, is_decided, looked,
+    next_step, score_of, written
+
+-- ---- V6
+
+pub only_a_model_can_dismiss : (score investigate_at : ℕ) (verdict : Option Verdict)
+    → next_step score investigate_at verdict ≡ Dismiss → verdict ≡ Some Dismiss
+only_a_model_can_dismiss score investigate_at None is = absurd (by_score (leb investigate_at score) refl)
+  where
+    by_score : (is_high : Bool) → leb investigate_at score ≡ is_high → ⊥
+    by_score true high = grind (is, high)
+    by_score false low = grind (is, low)
+only_a_model_can_dismiss score investigate_at (Some Nothing) is = absurd (by_score (leb investigate_at score) refl)
+  where
+    by_score : (is_high : Bool) → leb investigate_at score ≡ is_high → ⊥
+    by_score true high = grind (is, high)
+    by_score false low = grind (is, low)
+only_a_model_can_dismiss score investigate_at (Some Escalate) is = absurd (grind (is))
+only_a_model_can_dismiss score investigate_at (Some Dismiss) is = refl
+
+pub a_high_score_is_never_left : (score investigate_at : ℕ) (verdict : Option Verdict) → investigate_at ≤ score
+    → next_step score investigate_at verdict ≢ LeaveUnreviewed
+a_high_score_is_never_left score investigate_at None high is = grind (is, high)
+a_high_score_is_never_left score investigate_at (Some Nothing) high is = grind (is, high)
+a_high_score_is_never_left score investigate_at (Some Escalate) high is = grind (is)
+a_high_score_is_never_left score investigate_at (Some Dismiss) high is = grind (is)
+
+-- ---- What was confirmed when a review is over
+
+pub data Effect : Type 0 where
+  Claims : Effect
+  Looks : Effect
+  Asks : Effect
+  Writes : Effect
+  Escalates : Effect
+
+-- The review after some steps, each of which met its `requires`. The newest is first.
+pub data Reached : List Effect → Review → Type 0 where
+  fresh : (review : Review) → IsNew review → Reached [] review
+  claims : (past : List Effect) (batch : Batch) (review : Review) → Reached past review
+      → batch.review ≡ Some review → CanClaim batch → Reached (Claims ∷ past) (claimed review)
+  looks : (past : List Effect) (batch : Batch) (review : Review) (group : Group) → Reached past review
+      → batch.review ≡ Some review → CanLook batch → Reached (Looks ∷ past) (looked group review)
+  asks : (past : List Effect) (batch : Batch) (review : Review) (verdict : Option Verdict) → Reached past review
+      → batch.review ≡ Some review → CanAsk batch → Reached (Asks ∷ past) (asked verdict review)
+  writes : (past : List Effect) (batch : Batch) (review : Review) (score : ℕ) → Reached past review
+      → batch.review ≡ Some review → CanWrite batch score → Reached (Writes ∷ past) (written review)
+  escalates : (past : List Effect) (batch : Batch) (review : Review) → Reached past review
+      → batch.review ≡ Some review → CanEscalate batch → Reached (Escalates ∷ past) (escalated review)
+
+abbrev pub questions : List Effect → ℕ
+questions [] = 0
+questions (Asks ∷ past) = suc (questions past)
+questions (_ ∷ past) = questions past
+
+abbrev pub Did : Effect → List Effect → Type 0
+Did _ [] = ⊥
+Did effect (newest ∷ past) = (newest ≡ effect) ⊎ Did effect past
+
+abbrev IsSound : List Effect → Review → Type 0
+IsSound past review =
+    (questions past ≤ cond review.is_asked 1 0) × (review.is_written ≡ true → Did Writes past)
+    × (review.is_escalated ≡ true → Did Escalates past) × (review.is_claimed ≡ true → Did Claims past)
+
+is_sound : (past : List Effect) (review : Review) → Reached past review → IsSound past review
+is_sound _ review (fresh _ new) =
+    (omega, λ is. absurd (grind (is, new)), λ is. absurd (grind (is, new)), λ is. absurd (grind (is, new)))
+is_sound _ _ (claims past batch review before is can) =
+    let (few, wrote, sent, claim) = is_sound past review before in
+    (few, λ was. inr (wrote was), λ was. inr (sent was), λ _. inl refl)
+is_sound _ _ (looks past batch review group before is can) =
+    let (few, wrote, sent, claim) = is_sound past review before in
+    (few, λ was. inr (wrote was), λ was. inr (sent was), λ was. inr (claim was))
+is_sound _ _ (asks past batch review verdict before is can) =
+    let (few, wrote, sent, claim) = is_sound past review before in
+    let (same, _, is_it, _, _, not_asked, _, _) = can in
+    (grind (few, is, is_it, not_asked), λ was. inr (wrote was), λ was. inr (sent was), λ was. inr (claim was))
+is_sound _ _ (writes past batch review score before is can) =
+    let (few, wrote, sent, claim) = is_sound past review before in
+    (few, λ _. inl refl, λ was. inr (sent was), λ was. inr (claim was))
+is_sound _ _ (escalates past batch review before is can) =
+    let (few, wrote, sent, claim) = is_sound past review before in
+    (few, λ was. inr (wrote was), λ _. inl refl, λ was. inr (claim was))
+
+-- However many steps fail or are repeated, one claim pays for one question.
+pub asks_at_most_once : (past : List Effect) (review : Review) → Reached past review → questions past ≤ 1
+asks_at_most_once past review reached = by_flag review.is_asked refl (is_sound past review reached).0
+  where
+    by_flag : (is_asked : Bool) → review.is_asked ≡ is_asked → questions past ≤ cond review.is_asked 1 0
+        → questions past ≤ 1
+    by_flag true is few = grind (is, few)
+    by_flag false is few = grind (is, few)
+
+-- What it means that a group is done: a case exists, or people see the result and Scoring knows of an escalation.
+abbrev pub IsOver : List Effect → Review → Group → Type 0
+IsOver past review group =
+    (group.has_case ≡ true)
+    ⊎ (Did Writes past × (is_decided review (score_of group) ≡ true)
+      × ((next_step (score_of group) review.investigate_at review.verdict ≡ Investigate) → Did Escalates past))
+
+pub closed_is_over : (past : List Effect) (batch : Batch) (review : Review) → Reached past review
+    → batch.review ≡ Some review → CanClose batch
+    → Did Claims past × ((group : Group) × (review.group ≡ Some group) × IsOver past review group)
+closed_is_over past batch review reached is (same, group, is_it, its_group, was_claimed, way) =
+    let (_, wrote, sent, claim) = is_sound past review reached in
+    let same_review : same ≡ review = grind (is, is_it) in
+    ( claim (subst (λ it. it.is_claimed ≡ true) same_review was_claimed)
+    , ( group
+      , subst (λ it. it.group ≡ Some group) same_review its_group
+      , elim way
+          [ inl has ↦ inl has
+          | inr (decided, was_written, then) ↦ inr
+              ( wrote (subst (λ it. it.is_written ≡ true) same_review was_written)
+              , subst (λ it. is_decided it (score_of group) ≡ true) same_review decided
+              , λ next. sent (subst (λ it. it.is_escalated ≡ true) same_review
+                  (then (subst (λ it. next_step (score_of group) it.investigate_at it.verdict ≡ Investigate)
+                    (sym same_review) next))) ) ] ) )

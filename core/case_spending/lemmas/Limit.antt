@@ -1,0 +1,76 @@
+-- However many investigations run and stop, a case never costs more than its limit.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.case_spending.specs use Run, State, looks, loses, pays, start, sum, writes
+
+abbrev held : Run → ℕ
+held run = run.written - run.found
+
+abbrev IsSane : Run → Type 0
+IsSane run = run.found + run.paid ≤ run.written
+
+abbrev Each : (Run → Type 0) → List Run → Type 0
+Each _ [] = ⊤
+Each holds (run ∷ rest) = holds run × Each holds rest
+
+middle : (of : Run → ℕ) (before after : List Run) (run : Run)
+    → sum of (before ++ run ∷ after) ≡ sum of before + (of run + sum of after)
+middle of [] after run = omega
+middle of (first ∷ before) after run = grind (middle of before after run)
+
+its_own : (holds : Run → Type 0) (before after : List Run) (run : Run) → Each holds (before ++ run ∷ after) → holds run
+its_own holds [] after run (own, _) = own
+its_own holds (first ∷ before) after run (_, rest) = its_own holds before after run rest
+
+replaced : (holds : Run → Type 0) (before after : List Run) (run new : Run) → Each holds (before ++ run ∷ after)
+    → holds new → Each holds (before ++ new ∷ after)
+replaced holds [] after run new (_, rest) own = (own, rest)
+replaced holds (first ∷ before) after run new (this, rest) own = (this, replaced holds before after run new rest own)
+
+-- The number in the database is never less than the sum of what the investigations hold.
+abbrev IsSound : (limit total : ℕ) → List Run → Type 0
+IsSound limit total runs = (sum held runs ≤ total) × Each IsSane runs × (total ≤ limit)
+
+is_sound : (limit total : ℕ) (runs : List Run) → State limit total runs → IsSound limit total runs
+is_sound limit _ _ start = (omega, tt, omega)
+is_sound limit _ _ (looks total runs state) =
+    let (all, sane, few) = is_sound limit total runs state in
+    (grind (all), (grind (all), sane), few)
+is_sound limit _ _ (writes total new before after run state same enough few) =
+    let (all, sane, _) = is_sound limit total (before ++ run ∷ after) state in
+    let own = its_own IsSane before after run sane in
+    let now : Run = record { found = run.found; written = new; paid = run.paid; } in
+    ( grind (all, own, same, enough, middle held before after run, middle held before after now)
+    , replaced IsSane before after run now sane enough, few )
+is_sound limit _ _ (loses total new before after run state same enough few) =
+    let (all, sane, _) = is_sound limit total (before ++ run ∷ after) state in
+    let own = its_own IsSane before after run sane in
+    let now : Run = record { found = run.found; written = min run.written new; paid = run.paid; } in
+    ( grind (all, own, same, enough, middle held before after run, middle held before after now)
+    , replaced IsSane before after run now sane (grind (own, enough)), few )
+is_sound limit _ _ (pays total cost before after run state enough) =
+    let (all, sane, few) = is_sound limit total (before ++ run ∷ after) state in
+    let now : Run = record { found = run.found; written = run.written; paid = run.paid + cost; } in
+    ( grind (all, middle held before after run, middle held before after now)
+    , replaced IsSane before after run now sane (grind (enough)), few )
+
+paid_is_held : (runs : List Run) → Each IsSane runs → sum (λ run. run.paid) runs ≤ sum held runs
+paid_is_held [] _ = omega
+paid_is_held (run ∷ rest) (own, others) = grind (own, paid_is_held rest others)
+
+pub a_case_never_costs_more : (limit total : ℕ) (runs : List Run) → State limit total runs
+    → sum (λ run. run.paid) runs ≤ limit
+a_case_never_costs_more limit total runs state =
+    let (all, sane, few) = is_sound limit total runs state in
+    grind (all, few, paid_is_held runs sane)

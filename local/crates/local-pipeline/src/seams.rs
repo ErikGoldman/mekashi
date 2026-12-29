@@ -1,19 +1,34 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use budget::{CostCounter, CostRecorder};
+use console::AlertSender;
 use decision_programs::ProgramClient;
-use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper};
-use parsers::{CompiledParsers, ParseWorker};
-use siem_contracts::decisions::{
-    Batching, Committing, DecisionProgram, InboxCleanup, Parsing, RawRetention, StageProgram,
+use detect::{
+    Arrivals, Detector, Rule, RuleBook, SignalOutlet, SilenceChecker, SlowAttackFinder,
+    StoredEvents, VolumeChecker, Volumes, WeakSignals,
 };
-use siem_contracts::interfaces::{BlobStore, Clock, Kv, Queue};
-use siem_contracts::testing::{UnverifiedInboxCleanup, UnverifiedRetention};
-use siem_contracts::{StageStat, StagedFile, TableName};
-use storage::{AppendCommitter, EventCommitter, Tables};
+use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper};
+use investigate::{CASE_LIMIT, CaseIntake, Investigator};
+use model_gateway::{ModelProvider, RegisteredModels};
+use parsers::{
+    CompiledParsers, ParseWorker, ParserPromoter, ParserRepairer, RecordMarker, Sandbox,
+};
+use score::{CaseOpener, CaseStatuses, GroupReviewer, INVESTIGATE_AT, Scorer, VerdictRecorder};
+use siem_contracts::decisions::{
+    Alerting, Batching, CaseStatusRule, Committing, DecisionProgram, Detecting, InboxCleanup,
+    Investigating, ModelSelection, ParserPromotion, Parsing, RawRetention, RecordMarking,
+    Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule, SpendCounter, StageProgram,
+    VolumeCheck,
+};
+use siem_contracts::interfaces::{BlobStore, Clock, Kv, QueryEngine, Queue, Secrets, Webhooks};
+use siem_contracts::{CaseHistory, CostLogEntry, GroupReview, Signal, SignalEntity, StageStat};
+use storage::{AppendCommitter, EventCommitter, FailureCommitter, Tables};
 
-const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
+const QUERY_TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// Everything through which the stages reach other processes. The chaos test disturbs each of
 /// them, so a stage must not get anything else from outside.
@@ -23,8 +38,24 @@ pub struct Seams {
     pub blobs: Arc<dyn BlobStore>,
     pub clock: Arc<dyn Clock>,
     pub tables: Arc<dyn Tables>,
+    /// What the tables have, as a query sees it.
+    pub events: Arc<dyn StoredEvents>,
+    pub arrivals: Arc<dyn Arrivals>,
+    pub weak_signals: Arc<dyn WeakSignals>,
+    pub volumes: Arc<dyn Volumes>,
+    /// For the queries that a model writes.
+    pub queries: Arc<dyn QueryEngine>,
     pub queues: Queues<Arc<dyn Queue>>,
+    pub secrets: Arc<dyn Secrets>,
+    pub webhooks: Arc<dyn Webhooks>,
+    /// Whoever runs AI models, by the name that a registered model has for it.
+    pub model_providers: BTreeMap<String, Arc<dyn ModelProvider>>,
     pub programs: Programs,
+    /// Where parsers run.
+    pub sandbox: Sandbox,
+    pub starter_rules: Vec<Rule>,
+    /// How long a new case waits for more signals before it is investigated.
+    pub wait_for_more: Duration,
 }
 
 /// One queue for each hand-over between two stages.
@@ -37,11 +68,35 @@ pub struct Queues<Q> {
     /// From the parse worker to the event committer.
     pub parsed: Q,
     /// From the parse worker to the failure committer.
-    pub staged_files: Q,
+    pub failures: Q,
     /// From every stage to the stat committer.
     pub stats: Q,
-    /// From the event committer to Detections, which does not exist yet.
+    /// From the event committer to the detector.
     pub committed: Q,
+    /// From the event committer to the record marker.
+    pub stored: Q,
+    /// From the detector, the cost counter, the investigator, the parser repairer and the model gateway to the alert sender.
+    pub alerts: Q,
+    /// From the detector to the scorer.
+    pub signals: Q,
+    /// From the detector to the signal committer.
+    pub signal_rows: Q,
+    /// From the detector to the entity committer.
+    pub entity_rows: Q,
+    /// From the scorer and the group reviewer to the review committer.
+    pub group_reviews: Q,
+    /// From the group reviewer to the case opener.
+    pub escalations: Q,
+    /// From the scorer, the case intake, the verdict recorder and the investigator to the case committer.
+    pub case_history: Q,
+    /// From the scorer to the case intake.
+    pub case_requests: Q,
+    /// From people to the verdict recorder.
+    pub verdicts: Q,
+    /// From whoever paid for something to the cost counter.
+    pub costs: Q,
+    /// From the cost counter to the cost committer.
+    pub cost_rows: Q,
 }
 
 impl<Q> Queues<Q> {
@@ -50,9 +105,21 @@ impl<Q> Queues<Q> {
             accepted: create("accepted"),
             announced: create("parse"),
             parsed: create("parsed"),
-            staged_files: create("staged_files"),
+            failures: create("failures"),
             stats: create("stats"),
             committed: create("committed"),
+            stored: create("stored"),
+            alerts: create("alerts"),
+            signals: create("signals"),
+            signal_rows: create("signal_rows"),
+            entity_rows: create("entity_rows"),
+            group_reviews: create("group_reviews"),
+            escalations: create("escalations"),
+            case_history: create("case_history"),
+            case_requests: create("case_requests"),
+            verdicts: create("verdicts"),
+            costs: create("costs"),
+            cost_rows: create("cost_rows"),
         }
     }
 
@@ -62,45 +129,117 @@ impl<Q> Queues<Q> {
             accepted: convert("accepted", &self.accepted),
             announced: convert("parse", &self.announced),
             parsed: convert("parsed", &self.parsed),
-            staged_files: convert("staged_files", &self.staged_files),
+            failures: convert("failures", &self.failures),
             stats: convert("stats", &self.stats),
             committed: convert("committed", &self.committed),
+            stored: convert("stored", &self.stored),
+            alerts: convert("alerts", &self.alerts),
+            signals: convert("signals", &self.signals),
+            signal_rows: convert("signal_rows", &self.signal_rows),
+            entity_rows: convert("entity_rows", &self.entity_rows),
+            group_reviews: convert("group_reviews", &self.group_reviews),
+            escalations: convert("escalations", &self.escalations),
+            case_history: convert("case_history", &self.case_history),
+            case_requests: convert("case_requests", &self.case_requests),
+            verdicts: convert("verdicts", &self.verdicts),
+            costs: convert("costs", &self.costs),
+            cost_rows: convert("cost_rows", &self.cost_rows),
         }
     }
 
-    pub fn all(&self) -> [&Q; 6] {
+    pub fn all(&self) -> [&Q; 18] {
         let Self {
             accepted,
             announced,
             parsed,
-            staged_files,
+            failures,
             stats,
             committed,
+            stored,
+            alerts,
+            signals,
+            signal_rows,
+            entity_rows,
+            group_reviews,
+            escalations,
+            case_history,
+            case_requests,
+            verdicts,
+            costs,
+            cost_rows,
         } = self;
-        [accepted, announced, parsed, staged_files, stats, committed]
+        [
+            accepted,
+            announced,
+            parsed,
+            failures,
+            stats,
+            committed,
+            stored,
+            alerts,
+            signals,
+            signal_rows,
+            entity_rows,
+            group_reviews,
+            escalations,
+            case_history,
+            case_requests,
+            verdicts,
+            costs,
+            cost_rows,
+        ]
     }
 }
 
 #[derive(Clone)]
 pub struct Programs {
+    /// The case intake takes turns with it.
+    pub alerter: Arc<dyn StageProgram<Alerting>>,
     pub batcher: Arc<dyn StageProgram<Batching>>,
     pub parse_worker: Arc<dyn StageProgram<Parsing>>,
     /// The committers take turns with it. They also share one storage worker, so that costs no time.
     pub committer: Arc<dyn StageProgram<Committing>>,
+    pub detector: Arc<dyn StageProgram<Detecting>>,
+    /// The case opener takes turns with it.
+    pub scorer: Arc<dyn StageProgram<Scoring>>,
+    pub group_reviewer: Arc<dyn StageProgram<Reviewing>>,
+    pub investigator: Arc<dyn StageProgram<Investigating>>,
+    pub parser_repairer: Arc<dyn StageProgram<Repairing>>,
     pub retention: Arc<dyn DecisionProgram<RawRetention>>,
     pub cleanup: Arc<dyn DecisionProgram<InboxCleanup>>,
+    pub silence_check: Arc<dyn DecisionProgram<SilenceCheck>>,
+    pub slow_attack: Arc<dyn DecisionProgram<SlowAttackRule>>,
+    pub volume_check: Arc<dyn DecisionProgram<VolumeCheck>>,
+    pub spend_counter: Arc<dyn DecisionProgram<SpendCounter>>,
+    pub record_marker: Arc<dyn DecisionProgram<RecordMarking>>,
+    pub parser_promotion: Arc<dyn DecisionProgram<ParserPromotion>>,
+    pub model_choice: Arc<dyn DecisionProgram<ModelSelection>>,
+    pub case_status: Arc<dyn DecisionProgram<CaseStatusRule>>,
 }
 
 impl Programs {
-    /// The proved programs that run a stage, which have no second version in Rust, and stand-ins for those
-    /// that only decide. `folder` has what Bazel built.
-    pub fn with_stand_ins(folder: &Path) -> Self {
+    /// `folder` has what Bazel built.
+    pub fn in_folder(folder: &Path) -> Self {
         Self {
+            alerter: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             batcher: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             parse_worker: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             committer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
-            retention: Arc::new(UnverifiedRetention),
-            cleanup: Arc::new(UnverifiedInboxCleanup),
+            detector: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            scorer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            group_reviewer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            investigator: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            parser_repairer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            retention: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            cleanup: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            silence_check: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            slow_attack: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            volume_check: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            spend_counter: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            record_marker: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            parser_promotion: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            model_choice: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            case_status: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
         }
     }
 }
@@ -130,10 +269,30 @@ impl Seams {
             kv: self.kv.clone(),
             blobs: self.blobs.clone(),
             parsed: self.queues.parsed.clone(),
-            staged_files: self.queues.staged_files.clone(),
             stats: self.queues.stats.clone(),
+            marker: self.record_marker(),
             program: self.programs.parse_worker.clone(),
             compiled: CompiledParsers::default(),
+            sandbox: self.sandbox.clone(),
+        }
+    }
+
+    pub fn record_marker(&self) -> RecordMarker {
+        RecordMarker {
+            kv: self.kv.clone(),
+            program: self.programs.record_marker.clone(),
+        }
+    }
+
+    pub fn parser_promoter(&self) -> ParserPromoter {
+        ParserPromoter {
+            kv: self.kv.clone(),
+            blobs: self.blobs.clone(),
+            clock: self.clock.clone(),
+            announcements: self.queues.announced.clone(),
+            parse_worker: self.programs.parse_worker.clone(),
+            program: self.programs.parser_promotion.clone(),
+            sandbox: self.sandbox.clone(),
         }
     }
 
@@ -142,23 +301,215 @@ impl Seams {
             self.tables.clone(),
             self.programs.committer.clone(),
             self.queues.committed.clone(),
+            self.queues.stored.clone(),
+            self.queues.failures.clone(),
         )
     }
 
-    pub fn failure_committer(&self) -> AppendCommitter<StagedFile> {
-        AppendCommitter::new(
-            self.tables.clone(),
-            TableName::ParseFailures,
-            self.programs.committer.clone(),
-        )
+    pub fn failure_committer(&self) -> FailureCommitter {
+        FailureCommitter::new(self.tables.clone(), self.programs.committer.clone())
     }
 
     pub fn stat_committer(&self) -> AppendCommitter<StageStat> {
-        AppendCommitter::new(
-            self.tables.clone(),
-            TableName::StageStats,
-            self.programs.committer.clone(),
-        )
+        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+    }
+
+    pub fn rule_book(&self) -> RuleBook {
+        RuleBook {
+            kv: self.kv.clone(),
+            starter: self.starter_rules.clone(),
+        }
+    }
+
+    pub fn detector(&self) -> Detector {
+        Detector {
+            events: self.events.clone(),
+            rules: self.rule_book(),
+            alerts: self.queues.alerts.clone(),
+            signals: self.queues.signals.clone(),
+            signal_rows: self.queues.signal_rows.clone(),
+            entity_rows: self.queues.entity_rows.clone(),
+            stats: self.queues.stats.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.detector.clone(),
+        }
+    }
+
+    pub fn silence_checker(&self) -> SilenceChecker {
+        SilenceChecker {
+            kv: self.kv.clone(),
+            arrivals: self.arrivals.clone(),
+            outlet: self.signal_outlet(),
+            clock: self.clock.clone(),
+            program: self.programs.silence_check.clone(),
+        }
+    }
+
+    pub fn slow_attack_finder(&self) -> SlowAttackFinder {
+        SlowAttackFinder {
+            kv: self.kv.clone(),
+            weak_signals: self.weak_signals.clone(),
+            outlet: self.signal_outlet(),
+            clock: self.clock.clone(),
+            program: self.programs.slow_attack.clone(),
+        }
+    }
+
+    pub fn volume_checker(&self) -> VolumeChecker {
+        VolumeChecker {
+            kv: self.kv.clone(),
+            volumes: self.volumes.clone(),
+            outlet: self.signal_outlet(),
+            clock: self.clock.clone(),
+            program: self.programs.volume_check.clone(),
+        }
+    }
+
+    fn signal_outlet(&self) -> SignalOutlet {
+        SignalOutlet {
+            signals: self.queues.signals.clone(),
+            signal_rows: self.queues.signal_rows.clone(),
+            entity_rows: self.queues.entity_rows.clone(),
+        }
+    }
+
+    pub fn signal_committer(&self) -> AppendCommitter<Signal> {
+        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+    }
+
+    pub fn entity_committer(&self) -> AppendCommitter<SignalEntity> {
+        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+    }
+
+    pub fn scorer(&self) -> Scorer {
+        Scorer {
+            kv: self.kv.clone(),
+            reviews: self.queues.group_reviews.clone(),
+            case_history: self.queues.case_history.clone(),
+            case_requests: self.queues.case_requests.clone(),
+            stats: self.queues.stats.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.scorer.clone(),
+            investigate_at: INVESTIGATE_AT,
+        }
+    }
+
+    pub fn case_opener(&self) -> CaseOpener {
+        CaseOpener(self.scorer())
+    }
+
+    pub fn group_reviewer(&self) -> GroupReviewer {
+        GroupReviewer {
+            kv: self.kv.clone(),
+            models: Arc::new(self.models()),
+            reviews: self.queues.group_reviews.clone(),
+            escalations: self.queues.escalations.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.group_reviewer.clone(),
+            investigate_at: INVESTIGATE_AT,
+        }
+    }
+
+    pub fn case_intake(&self) -> CaseIntake {
+        CaseIntake {
+            kv: self.kv.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.alerter.clone(),
+            wait_for_more: self.wait_for_more,
+            statuses: self.case_statuses(),
+        }
+    }
+
+    pub fn verdict_recorder(&self) -> VerdictRecorder {
+        VerdictRecorder(self.case_statuses())
+    }
+
+    fn case_statuses(&self) -> CaseStatuses {
+        CaseStatuses {
+            kv: self.kv.clone(),
+            case_history: self.queues.case_history.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.case_status.clone(),
+        }
+    }
+
+    pub fn investigator(&self) -> Investigator {
+        Investigator {
+            kv: self.kv.clone(),
+            blobs: self.blobs.clone(),
+            models: Arc::new(self.models()),
+            queries: self.queries.clone(),
+            case_history: self.queues.case_history.clone(),
+            alerts: self.queues.alerts.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.investigator.clone(),
+            case_limit: CASE_LIMIT,
+            query_time_limit: QUERY_TIME_LIMIT,
+        }
+    }
+
+    pub fn parser_repairer(&self) -> ParserRepairer {
+        ParserRepairer {
+            kv: self.kv.clone(),
+            models: Arc::new(self.models()),
+            promoter: Arc::new(self.parser_promoter()),
+            alerts: self.queues.alerts.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.parser_repairer.clone(),
+        }
+    }
+
+    /// For everybody who asks an AI model.
+    pub fn models(&self) -> RegisteredModels {
+        RegisteredModels {
+            kv: self.kv.clone(),
+            secrets: self.secrets.clone(),
+            providers: self.model_providers.clone(),
+            program: self.programs.model_choice.clone(),
+            budget: Arc::new(self.cost_recorder()),
+            alerts: self.queues.alerts.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+
+    pub fn review_committer(&self) -> AppendCommitter<GroupReview> {
+        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+    }
+
+    pub fn case_committer(&self) -> AppendCommitter<CaseHistory> {
+        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+    }
+
+    /// For everybody who pays for something.
+    pub fn cost_recorder(&self) -> CostRecorder {
+        CostRecorder {
+            costs: self.queues.costs.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+
+    pub fn cost_counter(&self) -> CostCounter {
+        CostCounter {
+            kv: self.kv.clone(),
+            alerts: self.queues.alerts.clone(),
+            cost_rows: self.queues.cost_rows.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.spend_counter.clone(),
+        }
+    }
+
+    pub fn cost_committer(&self) -> AppendCommitter<CostLogEntry> {
+        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+    }
+
+    pub fn alert_sender(&self) -> AlertSender {
+        AlertSender {
+            kv: self.kv.clone(),
+            secrets: self.secrets.clone(),
+            webhooks: self.webhooks.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.alerter.clone(),
+        }
     }
 
     pub fn raw_sweeper(&self) -> RawSweeper {

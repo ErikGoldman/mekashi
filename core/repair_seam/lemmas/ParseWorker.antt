@@ -1,0 +1,78 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.parsing.specs use
+    AwaitsCount, AwaitsEventNotice, AwaitsEvents, AwaitsFailureNote, AwaitsFailures, AwaitsParser, Batch, Output,
+    after_parsing, after_step
+from Rattle.repair_seam.specs use HandedOn, Happened, Read, Step
+
+-- What a parse worker has done with the raw file that it loaded last. Each step is one that the contracts of the
+-- program allow.
+
+-- Whether the parser could not read some log.
+abbrev pub HasFailures : Batch → Type 0
+HasFailures batch = batch.output.failed ≢ []
+
+-- `Parses world batch version`: this parser made the output.
+pub data Parses : (world : List Step) → Batch → (version : ℕ) → Type 0 where
+  -- It begins with a raw file, or is done with one.
+  starts : (world : List Step) (batch : Batch) → batch.step ≤ 1 → Parses world batch 0
+  -- Somebody else does something, or this worker does it and hears no confirmation.
+  others : (world : List Step) (step : Step) (batch : Batch) (version : ℕ) → Parses world batch version
+      → Parses (step ∷ world) batch version
+  parses : (world : List Step) (batch : Batch) (before version : ℕ) (output : Output) → Parses world batch before
+      → AwaitsParser batch → Happened (Read version) world → Parses world (after_parsing output batch) version
+  saves_failures : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version → AwaitsFailures batch
+      → Parses world (after_step true batch) version
+  notes_failures : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version
+      → AwaitsFailureNote batch → (HasFailures batch → Happened (HandedOn version) world)
+      → Parses world (after_step true batch) version
+  saves_events : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version → AwaitsEvents batch
+      → Parses world (after_step true batch) version
+  announces_events : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version
+      → AwaitsEventNotice batch → Parses world (after_step true batch) version
+
+abbrev IsBacked : (world : List Step) → Batch → (version : ℕ) → Type 0
+IsBacked world batch version =
+    (2 ≤ batch.step → Happened (Read version) world)
+    × (4 ≤ batch.step → HasFailures batch → Happened (HandedOn version) world)
+
+is_backed : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version
+    → IsBacked world batch version
+is_backed _ _ _ (starts world batch new) = (λ far. absurd (omega (far, new)), λ far _. absurd (omega (far, new)))
+is_backed _ _ _ (others world step batch version before) =
+    let (was_read, handed_on) = is_backed world batch version before in
+    (λ far. inr (was_read far), λ far failures. inr (handed_on far failures))
+is_backed _ _ _ (parses world batch before version output so_far _ was_read) =
+    (λ _. was_read, λ far _. absurd (grind (far)))
+is_backed _ _ _ (saves_failures world batch version before (is, _)) =
+    ((λ _. (is_backed world batch version before).0 (omega is)), λ far _. absurd (omega (far, is)))
+is_backed _ _ _ (notes_failures world batch version before is handed_on) =
+    ((λ _. (is_backed world batch version before).0 (omega is)), λ _ failures. handed_on failures)
+is_backed _ _ _ (saves_events world batch version before is) =
+    let (was_read, handed_on) = is_backed world batch version before in
+    (λ _. was_read (omega is), λ _ failures. handed_on (omega is) failures)
+is_backed _ _ _ (announces_events world batch version before is) =
+    let (was_read, handed_on) = is_backed world batch version before in
+    (λ _. was_read (omega is), λ _ failures. handed_on (omega is) failures)
+
+-- What the protocol asks for before the worker writes the note.
+pub notes_what_it_read : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version
+    → AwaitsFailureNote batch → Happened (Read version) world
+notes_what_it_read world batch version so_far is = (is_backed world batch version so_far).0 (omega is)
+
+-- The last step of the program, after which the queue forgets the file.
+pub counts_what_was_handed_on : (world : List Step) (batch : Batch) (version : ℕ) → Parses world batch version
+    → AwaitsCount batch → HasFailures batch → Happened (HandedOn version) world
+counts_what_was_handed_on world batch version so_far is failures =
+    (is_backed world batch version so_far).1 (omega is) failures

@@ -1,0 +1,58 @@
+-- What follows for the rows that a query finds.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.query_route.specs use choose, is_read
+
+-- ---- What a query finds
+
+abbrev pub rows_about : {Row : Type 0} → (is_about : Row → Bool) → List Row → List Row
+rows_about _ [] = []
+rows_about is_about (row ∷ rest) = cond (is_about row) (row ∷ rows_about is_about rest) (rows_about is_about rest)
+
+-- `states` has what the index says about each file, and `files` has the rows of each.
+abbrev pub find_in_all : {Row : Type 0} → (is_about : Row → Bool) → (files : List (List Row)) → List Row
+find_in_all _ [] = []
+find_in_all is_about (rows ∷ rest) = rows_about is_about rows ++ find_in_all is_about rest
+
+abbrev pub find_in_chosen :
+    {Row : Type 0} → (is_about : Row → Bool) → (choices : List ℕ) → (files : List (List Row)) → List Row
+find_in_chosen is_about (zero ∷ choices) (_ ∷ rest) = find_in_chosen is_about choices rest
+find_in_chosen is_about (suc _ ∷ choices) (rows ∷ rest) =
+    rows_about is_about rows ++ find_in_chosen is_about choices rest
+find_in_chosen _ _ _ = []
+
+-- If the index says that nothing in a file is about the thing, that is true. It may say nothing about a file, and be
+-- wrong about one that it calls a hit.
+abbrev pub IsTruthful : {Row : Type 0} → (is_about : Row → Bool) → (states : List ℕ) → (files : List (List Row)) → Type 0
+IsTruthful _ [] [] = ⊤
+IsTruthful is_about (state ∷ states) (rows ∷ rest) =
+    (state ≡ 1 → rows_about is_about rows ≡ []) × IsTruthful is_about states rest
+IsTruthful _ _ _ = ⊥
+
+-- V14. So the index only saves time.
+pub nothing_is_missed : {Row : Type 0} (is_about : Row → Bool) (states : List ℕ) (files : List (List Row))
+    → IsTruthful is_about states files
+    → find_in_chosen is_about (choose states) files ≡ find_in_all is_about files
+nothing_is_missed is_about [] [] _ = refl
+nothing_is_missed is_about [] (_ ∷ _) wrong = absurd wrong
+nothing_is_missed is_about (_ ∷ _) [] wrong = absurd wrong
+nothing_is_missed is_about (zero ∷ states) (rows ∷ rest) (_, others) =
+    grind (nothing_is_missed is_about states rest others)
+nothing_is_missed is_about (suc zero ∷ states) (rows ∷ rest) (nothing, others) =
+    grind (nothing refl, nothing_is_missed is_about states rest others)
+nothing_is_missed is_about (suc (suc _) ∷ states) (rows ∷ rest) (_, others) =
+    grind (nothing_is_missed is_about states rest others)
+
+pub a_file_outside_the_index_is_read : is_read 0 ≡ true
+a_file_outside_the_index_is_read = refl

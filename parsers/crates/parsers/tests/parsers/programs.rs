@@ -6,7 +6,7 @@ use parsers::Parser;
 
 use crate::stores::record;
 
-const EVENT: &str = r#"{
+pub const EVENT: &str = r#"{
     "event_time": t'2026-01-15T00:00:00.123456Z',
     "ocsf": {
         "category_uid": 0, "class_uid": 0, "activity_id": 0, "type_uid": 0, "severity_id": 1,

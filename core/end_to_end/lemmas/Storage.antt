@@ -5,144 +5,51 @@ from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
-from native.List use lengths
-from std.Path use ap, subst, sym, ◌∙◌
-from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.commit_protocol.specs use
-    announced_after, contains, follows_from, is_allowed, past_after, seen_at, sent_after
+from std.Path use subst, sym
+from Rattle.commit_protocol.specs use announced_after, contains
 from Rattle.commit_protocol.specs.Lemmas.Meaning use
-    all_announced, all_past, all_sent, announced_in, contains_new, sent_in, same_as_itself, seen_before,
-    still_contains
+    all_announced, announced_in, contains_new, sent_in, still_contains
+from Rattle.commit_protocol.specs.Lemmas.OneMore use announced_more, still_announced
+from Rattle.committer_seam.specs use SeesTable, looks, step_of
+use Rattle.committer_seam.specs.Lemmas.Meaning as seam
 from Rattle.committing.specs use
-    Batch, Item, Message, OwnVersion, Receives, can_add, contains as is_among, destination, is_addable,
-    is_in_table, item_of, stored_at, version_of
-from Rattle.committing.specs.Lemmas.Meaning use
-    Announced, Effect, Happened, IsSettled, Looked, WasAnnounced, each_is_addable, is_sound, last_table,
-    succeeded_is_settled
+    Batch, Item, Message, Receives, can_add, contains as is_among, destination, is_in_table, item_of, version_of
+from Rattle.committing.specs.Lemmas.Meaning use Announced, Effect, Happened, Looked, WasAnnounced
 from Rattle.end_to_end.specs use
-    AtIngest, AtStorage, Follows, HandedOver, IsAllowed, ParseFinished, Step, StorageStep, Version, at_storage,
-    sent
+    AtIngest, AtStorage, Follows, HandedOver, IsAllowed, ParseFinished, Step, StorageStep, Version, at_storage, sent
 from Rattle.end_to_end.specs.Lemmas.Meaning use storage_part
 from Rattle.end_to_end.specs.Lemmas.Runs use Contains, IsWithin, is_in_the_world
 from Rattle.raw_files.specs use Record
 
 -- ---- Which steps a run takes for one of its messages
 
-abbrev pub looks : List Effect → ℕ
-looks [] = 0
-looks (Looked _ ∷ run) = looks run + 1
-looks (Announced _ ∷ run) = looks run
-
-abbrev at_storage_step : (file kind snapshot : ℕ) → Version → Step
-at_storage_step file kind snapshot version =
+abbrev storage_at : (file kind snapshot : ℕ) → Version → Step
+storage_at file kind snapshot version =
     AtStorage file (record { kind = kind; snapshot = snapshot; version = version; })
 
 -- The step of the newest effect for message `index`, which asks for the events of raw file `file`. `seen` gives each
 -- look of the run the snapshot that it saw.
 abbrev pub storage_step : (index file : ℕ) → (seen : ℕ → ℕ) → Version → List Effect → Option Step
 storage_step index file seen version (Announced which ∷ run) =
-    cond (eqb which index) (Some (at_storage_step file 3 (seen (looks run)) version)) None
+    cond (eqb which index) (Some (AtStorage file (step_of 3 seen run version))) None
 storage_step _ _ _ _ _ = None
-
-abbrev pub or_none : Option OwnVersion → Option Version
-or_none None = None
-or_none (Some stored) = Some (version_of stored)
-
--- Every version that the table had for the file so far, with the oldest first.
-abbrev pub history : (file : ℕ) → List Step → List (Option Version)
-history file world = all_past [ None ] (at_storage file world)
-
--- What we assume of the table: each look gave what one of the snapshots until now has. A snapshot never changes.
-abbrev pub SeesTable : (index file : ℕ) → (seen : ℕ → ℕ) → (world : List Step) → List Effect → Type 0
-SeesTable _ _ seen _ [] = seen 0 ≡ 0
-SeesTable index file seen world (Looked table ∷ run) =
-    (seen (looks run + 1) < length (history file world))
-    × (seen_at (history file world) (seen (looks run + 1)) ≡ or_none (stored_at table index))
-    × SeesTable index file seen world run
-SeesTable index file seen world (Announced _ ∷ run) = SeesTable index file seen world run
-
--- ---- The first snapshot is empty
-
-abbrev StartsEmpty : List (Option Version) → Type 0
-StartsEmpty past = (0 < length past) × (seen_at past 0 ≡ None)
-
-one_more_snapshot : (past : List (Option Version)) (more : Option Version) → StartsEmpty past
-    → StartsEmpty (past ++ [ more ])
-one_more_snapshot past more (some, first) = (grind (lengths, some), seen_before past more 0 some ∙ first)
-
-still_starts_empty : (past : List (Option Version)) (steps : List StorageStep) → StartsEmpty past
-    → StartsEmpty (all_past past steps)
-still_starts_empty past [] empty = empty
-still_starts_empty past (step ∷ rest) empty = still_starts_empty (past_after step past) rest (by_kind _ refl _ refl)
-  where
-    by_kind : (is_other : Bool) → eqb step.kind 2 ≡ is_other
-        → (lands : Bool) → (eqb step.kind 1 && Rattle.commit_protocol.specs.is_newest past step.snapshot) ≡ lands
-        → StartsEmpty (past_after step past)
-    by_kind true is _ _ =
-        let after : past_after step past ≡ past ++ [ Rattle.commit_protocol.specs.newest past ] = grind (is) in
-        subst StartsEmpty (sym after) (one_more_snapshot past _ empty)
-    by_kind false is true lands =
-        let after : past_after step past ≡ past ++ [ Some step.version ] = grind (is, lands) in
-        subst StartsEmpty (sym after) (one_more_snapshot past _ empty)
-    by_kind false is false stays =
-        let after : past_after step past ≡ past = grind (is, stays) in
-        subst StartsEmpty (sym after) empty
-
--- What the last look saw was in the table.
-last_look_was_true : (index file : ℕ) (seen : ℕ → ℕ) (world : List Step) (run : List Effect)
-    → SeesTable index file seen world run
-    → (seen (looks run) < length (history file world))
-      × (seen_at (history file world) (seen (looks run)) ≡ or_none (stored_at (last_table run) index))
-last_look_was_true index file seen world [] is =
-    let (some, empty) = still_starts_empty [ None ] (at_storage file world) (grind, refl) in
-    ( subst (λ at. at < length (history file world)) (sym is) some
-    , ap (seen_at (history file world)) is ∙ empty)
-last_look_was_true index file seen world (Looked _ ∷ _) (inside, is, _) = (inside, is)
-last_look_was_true index file seen world (Announced _ ∷ run) sees = last_look_was_true index file seen world run sees
-
--- ---- One more step at Storage
-
-follows_one_more : (known announced : List Version) (past : List (Option Version)) (steps : List StorageStep)
-    (step : StorageStep) → follows_from known announced past steps ≡ true
-    → is_allowed (all_sent known steps) (all_announced announced steps) (all_past past steps) step ≡ true
-    → follows_from known announced past (steps ++ [ step ]) ≡ true
-follows_one_more known announced past [] step _ allowed = grind (allowed)
-follows_one_more known announced past (first ∷ rest) step so allowed =
-    grind (so, follows_one_more (sent_after first known) (announced_after first announced) (past_after first past) rest
-      step (grind (so)) allowed)
-
-allowed_now : (contents : ℕ → List ℕ) (log : Record) (file : ℕ) (world : List Step) (step : StorageStep)
-    → Follows contents log world → step.kind ≢ 0
-    → is_allowed (sent_in (at_storage file world)) (announced_in (at_storage file world)) (history file world) step ≡ true
-    → IsAllowed contents log world (AtStorage file step)
-allowed_now contents log file world step so not_sent allowed =
-    ( not_sent
-    , follows_one_more [] [] [ None ] (at_storage file world) step (storage_part contents log file world so) allowed)
 
 -- ---- Later stages remember what they heard
 
-all_announced_more : (announced : List Version) (steps : List StorageStep) (step : StorageStep)
-    → all_announced announced (steps ++ [ step ]) ≡ announced_after step (all_announced announced steps)
-all_announced_more announced [] step = refl
-all_announced_more announced (first ∷ rest) step = all_announced_more (announced_after first announced) rest step
-
 still_heard : (steps : List StorageStep) (step : StorageStep) (version : Version)
     → contains (announced_in steps) version ≡ true → contains (announced_in (steps ++ [ step ])) version ≡ true
-still_heard steps step version heard = by_kind (eqb step.kind 3) refl
-  where
-    by_kind : (is_heard : Bool) → eqb step.kind 3 ≡ is_heard
-        → contains (announced_in (steps ++ [ step ])) version ≡ true
-    by_kind true is =
-        grind (is, all_announced_more [] steps step, still_contains (announced_in steps) step.version version heard)
-    by_kind false is = grind (is, all_announced_more [] steps step, heard)
+still_heard steps step version heard =
+    subst (λ all. contains all version ≡ true) (sym (announced_more [] steps step))
+      (still_announced (announced_in steps) step version heard)
 
 heard_in_the_world : (world : List Step) (file snapshot : ℕ) (version : Version)
-    → Contains world (at_storage_step file 3 snapshot version)
+    → Contains world (storage_at file 3 snapshot version)
     → contains (announced_in (at_storage file world)) version ≡ true
 heard_in_the_world [] file snapshot version none = absurd none
 heard_in_the_world (first ∷ world) file snapshot version (inl is) =
     subst (λ newest. contains (announced_in (at_storage file (newest ∷ world))) version ≡ true) (sym is)
-      (grind (all_announced_more [] (at_storage file world) (record { kind = 3; snapshot = snapshot; version = version; })
+      (grind (announced_more [] (at_storage file world)
+            (record { kind = 3; snapshot = snapshot; version = version; })
         , contains_new (announced_in (at_storage file world)) version))
 heard_in_the_world (AtIngest _ ∷ world) file snapshot version (inr before) =
     heard_in_the_world world file snapshot version before
@@ -152,7 +59,8 @@ heard_in_the_world (HandedOver other new _ _ ∷ world) file snapshot version (i
     by_file (heard_in_the_world world file snapshot version before) (eqb other file) refl
   where
     by_file : contains (announced_in (at_storage file world)) version ≡ true → (is_it : Bool) → eqb other file ≡ is_it
-        → contains (announced_in (cond (eqb other file) (at_storage file world ++ [ sent new ]) (at_storage file world)))
+        → contains
+            (announced_in (cond (eqb other file) (at_storage file world ++ [ sent new ]) (at_storage file world)))
             version ≡ true
     by_file heard true is = grind (is, still_heard (at_storage file world) (sent new) version heard)
     by_file heard false is = grind (is, heard)
@@ -165,6 +73,15 @@ heard_in_the_world (AtStorage other step ∷ world) file snapshot version (inr b
     by_file heard true is = grind (is, still_heard (at_storage file world) step version heard)
     by_file heard false is = grind (is, heard)
 
+-- The world has every announcement that was confirmed to the run.
+run_was_heard : (index file : ℕ) (seen : ℕ → ℕ) (version : Version) (run : List Effect) (world : List Step)
+    → IsWithin (storage_step index file seen version) run world → WasAnnounced index run
+    → contains (announced_in (at_storage file world)) version ≡ true
+run_was_heard index file seen version run world within (later, earlier, run_is) =
+    heard_in_the_world world file (seen (looks earlier)) version
+      (is_in_the_world (storage_step index file seen version) run world within later earlier (Announced index)
+        (AtStorage file (step_of 3 seen earlier version)) run_is grind)
+
 -- ---- Each step is allowed
 
 -- The committer may try to commit the message, whatever others did since its last look. If the table has changed,
@@ -174,44 +91,24 @@ pub committer_may_commit : (contents : ℕ → List ℕ) (log : Record) (start b
     → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
     → can_add batch adds ≡ true → is_among index adds ≡ true
     → Follows contents log world → contains (sent_in (at_storage file world)) (version_of item.version) ≡ true
-    → SeesTable index file seen world run
-    → IsAllowed contents log world (at_storage_step file 1 (seen (looks run)) (version_of item.version))
-committer_may_commit contents log start batch index file seen item adds run world fresh happened is_item can has so asked
-  sees =
-    let (same, table, _) = is_sound start fresh run batch happened in
-    let (inside, was) = last_look_was_true index file seen world run sees in
-    let addable : is_addable batch index ≡ true = each_is_addable batch adds index can has in
-    allowed_now contents log file world _ so (λ wrong. absurd (grind (wrong)))
-      (by_stored (stored_at (last_table run) index) refl inside was addable same table)
-  where
-    by_stored : (stored : Option OwnVersion) → stored_at (last_table run) index ≡ stored
-        → seen (looks run) < length (history file world)
-        → seen_at (history file world) (seen (looks run)) ≡ or_none (stored_at (last_table run) index)
-        → is_addable batch index ≡ true → batch.messages ≡ start.messages → batch.table ≡ last_table run
-        → is_allowed (sent_in (at_storage file world)) (announced_in (at_storage file world)) (history file world)
-            (record { kind = 1; snapshot = seen (looks run); version = version_of item.version; }) ≡ true
-    by_stored None is inside was addable same table = grind (is, inside, was, addable, same, table, is_item, asked)
-    by_stored (Some _) is inside was addable same table = grind (is, inside, was, addable, same, table, is_item, asked)
+    → SeesTable index seen (at_storage file world) run
+    → IsAllowed contents log world (AtStorage file (step_of 1 seen run (version_of item.version)))
+committer_may_commit contents log start batch index file seen item adds run world fresh happened is_item can has so
+  asked sees =
+    ( (λ wrong. absurd (grind (wrong)))
+    , seam.committer_may_commit start batch index seen item adds run (at_storage file world) fresh happened is_item can
+        has (storage_part contents log file world so) asked sees)
 
 -- So is every announcement.
 pub committer_may_announce : (contents : ℕ → List ℕ) (log : Record) (start batch : Batch) (index file : ℕ)
     (seen : ℕ → ℕ) (item : Item) (run : List Effect) (world : List Step)
     → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
-    → is_in_table batch index ≡ true → Follows contents log world → SeesTable index file seen world run
-    → IsAllowed contents log world (at_storage_step file 3 (seen (looks run)) (version_of item.version))
+    → is_in_table batch index ≡ true → Follows contents log world → SeesTable index seen (at_storage file world) run
+    → IsAllowed contents log world (AtStorage file (step_of 3 seen run (version_of item.version)))
 committer_may_announce contents log start batch index file seen item run world fresh happened is_item there so sees =
-    let (same, table, _) = is_sound start fresh run batch happened in
-    let (_, was) = last_look_was_true index file seen world run sees in
-    allowed_now contents log file world _ so (λ wrong. absurd (grind (wrong)))
-      (by_stored (stored_at (last_table run) index) refl was same table)
-  where
-    by_stored : (stored : Option OwnVersion) → stored_at (last_table run) index ≡ stored
-        → seen_at (history file world) (seen (looks run)) ≡ or_none (stored_at (last_table run) index)
-        → batch.messages ≡ start.messages → batch.table ≡ last_table run
-        → is_allowed (sent_in (at_storage file world)) (announced_in (at_storage file world)) (history file world)
-            (record { kind = 3; snapshot = seen (looks run); version = version_of item.version; }) ≡ true
-    by_stored None is was same table = absurd (grind (is, there, same, table, is_item))
-    by_stored (Some _) is was same table = grind (is, was, there, same, table, is_item)
+    ( (λ wrong. absurd (grind (wrong)))
+    , seam.committer_may_announce start batch index seen item run (at_storage file world) fresh happened is_item there
+        (storage_part contents log file world so) sees)
 
 -- And so is the last step, which tells the queue that the message succeeded.
 pub committer_may_finish : (contents : ℕ → List ℕ) (log : Record) (start batch : Batch) (index file : ℕ)
@@ -219,32 +116,12 @@ pub committer_may_finish : (contents : ℕ → List ℕ) (log : Record) (start b
     → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
     → destination batch index message ≡ 0
     → IsWithin (storage_step index file seen (version_of item.version)) run world → Follows contents log world
-    → contains (sent_in (at_storage file world)) (version_of item.version) ≡ true → SeesTable index file seen world run
-    → IsAllowed contents log world (at_storage_step file 4 (seen (looks run)) (version_of item.version))
+    → contains (sent_in (at_storage file world)) (version_of item.version) ≡ true
+    → SeesTable index seen (at_storage file world) run
+    → IsAllowed contents log world (AtStorage file (step_of 4 seen run (version_of item.version)))
 committer_may_finish contents log start batch index file seen item message run world fresh happened is_item succeeded
   within so asked sees =
-    allowed_now contents log file world _ so (λ wrong. absurd (grind (wrong)))
-      (by_settled (succeeded_is_settled start batch run index message fresh happened succeeded)
-        (last_look_was_true index file seen world run sees).1)
-  where
-    IsAllowedNow : Type 0
-    IsAllowedNow =
-        is_allowed (sent_in (at_storage file world)) (announced_in (at_storage file world)) (history file world)
-          (record { kind = 4; snapshot = seen (looks run); version = version_of item.version; }) ≡ true
-    by_age : (stored : OwnVersion) → stored_at (last_table run) index ≡ Some stored
-        → seen_at (history file world) (seen (looks run)) ≡ or_none (stored_at (last_table run) index)
-        → (item.version.promotion_seq < stored.promotion_seq) ⊎ ((stored ≡ item.version) × WasAnnounced index run)
-        → IsAllowedNow
-    by_age stored is was (inl newer) = grind (is, was, newer, asked)
-    by_age stored is was (inr (same, (later, earlier, run_is))) =
-        let heard = heard_in_the_world world file (seen (looks earlier)) (version_of item.version)
-              (is_in_the_world (storage_step index file seen (version_of item.version)) run world within later earlier
-                (Announced index)
-                (at_storage_step file 3 (seen (looks earlier)) (version_of item.version)) run_is grind) in
-        grind (is, was, same, asked, heard, same_as_itself (version_of item.version))
-    by_settled : IsSettled start index run
-        → seen_at (history file world) (seen (looks run)) ≡ or_none (stored_at (last_table run) index) → IsAllowedNow
-    by_settled (found, stored, is_found, is_stored, age) was =
-        let same : found ≡ item = grind (is_found, is_item) in
-        by_age stored is_stored was (subst (λ it. (it.version.promotion_seq < stored.promotion_seq)
-          ⊎ ((stored ≡ it.version) × WasAnnounced index run)) same age)
+    ( (λ wrong. absurd (grind (wrong)))
+    , seam.committer_may_finish start batch index seen item message run (at_storage file world) fresh happened is_item
+        succeeded (run_was_heard index file seen (version_of item.version) run world within)
+        (storage_part contents log file world so) asked sees)

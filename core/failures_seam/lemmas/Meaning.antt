@@ -1,0 +1,117 @@
+-- In the end, both tables have what the same version of a parser made of the raw file.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use
+    announced_after, contains, follows as table_follows, follows_from, is_newest, is_version, newest, past_after,
+    seen_at, sent_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use
+    AllFinished, OneParserPerNumber, all_announced, all_past, all_sent, announced_in, at_most, newest_wins, old_or_new,
+    same_version, seen_before, seen_is_inside, sent_in, still_contains, table_after, table_had_what_was_sent,
+    table_has_what_was_sent, table_never_goes_back
+from Rattle.commit_protocol.specs.Lemmas.OneMore use announced_more, may_follow, past_more, sent_more, still_seen, still_sent
+from Rattle.failures_seam.specs use
+    AskedForFailures, AtEvents, AtFailures, Follows, Step, TableStep, Version, asked, at_events, at_failures, next,
+    snapshots, start
+
+-- ---- What always holds
+
+abbrev IsJoined : (past : List Step) → Type 0
+IsJoined past =
+    (table_follows (at_events past) ≡ true)
+    × (table_follows (at_failures past) ≡ true)
+    × ((version : Version) → contains (sent_in (at_failures past)) version ≡ true
+      → (snapshot : ℕ) × (seen_at (snapshots (at_events past)) snapshot ≡ Some version))
+    × ((version : Version) → contains (announced_in (at_events past)) version ≡ true
+      → contains (sent_in (at_failures past)) version ≡ true)
+
+seen_is : (seen : Option Version) (version : Version) → is_version seen version ≡ true → seen ≡ Some version
+seen_is None version none = absurd (grind (none))
+seen_is (Some active) version same = ap Some (same_version active version same)
+
+is_joined : (past : List Step) → Follows past → IsJoined past
+is_joined _ start = (refl, refl, (λ version none. absurd (grind (none))), λ version none. absurd (grind (none)))
+is_joined _ (next past (AtEvents step) before (allowed, was_asked)) =
+    let (_, failures_so, had, passed_on) = is_joined past before in
+    ( allowed, failures_so
+    , (λ version there. let (snapshot, is) = had version there in
+        ( snapshot
+        , ap (λ all. seen_at all snapshot) (past_more [ None ] (at_events past) step)
+          ∙ still_seen (snapshots (at_events past)) step snapshot version is ))
+    , λ version there. by_kind passed_on (eqb step.kind 3) refl version
+        (subst (λ all. contains all version ≡ true) (announced_more [] (at_events past) step) there) )
+  where
+    by_kind : ((version : Version) → contains (announced_in (at_events past)) version ≡ true
+          → contains (sent_in (at_failures past)) version ≡ true)
+        → (is_heard : Bool) → eqb step.kind 3 ≡ is_heard → (version : Version)
+        → contains (announced_after step (announced_in (at_events past))) version ≡ true
+        → contains (sent_in (at_failures past)) version ≡ true
+    by_kind passed_on true is version there =
+        elim (old_or_new (announced_in (at_events past)) step.version version (grind (there, is)))
+          [ inl old ↦ passed_on version old
+          | inr new ↦ subst (λ it. contains (sent_in (at_failures past)) it ≡ true) new (was_asked (grind (is))) ]
+    by_kind passed_on false is version there = passed_on version (grind (there, is))
+is_joined _ (next past (AtFailures step) before (not_sent, allowed)) =
+    let (events_so, _, had, passed_on) = is_joined past before in
+    let same : sent_in (at_failures past ++ [ step ]) ≡ sent_in (at_failures past)
+      = sent_more [] (at_failures past) step ∙ unchanged (eqb step.kind 0) refl in
+    ( events_so, allowed
+    , (λ version there. had version (subst (λ all. contains all version ≡ true) same there))
+    , λ version there. subst (λ all. contains all version ≡ true) (sym same) (passed_on version there) )
+  where
+    unchanged : (is_sent : Bool) → eqb step.kind 0 ≡ is_sent
+        → sent_after step (sent_in (at_failures past)) ≡ sent_in (at_failures past)
+    unchanged true is = absurd (not_sent (grind (is)))
+    unchanged false is = grind (is)
+is_joined _ (next past (AskedForFailures snapshot new) before allowed) =
+    let (events_so, failures_so, had, passed_on) = is_joined past before in
+    let more = sent_more [] (at_failures past) (asked new) in
+    ( events_so, may_follow (at_failures past) (asked new) failures_so refl
+    , (λ version there. elim (old_or_new (sent_in (at_failures past)) new version
+          (subst (λ all. contains all version ≡ true) more there))
+        [ inl old ↦ had version old
+        | inr is ↦ (snapshot
+            , seen_is (seen_at (snapshots (at_events past)) snapshot) new allowed ∙ ap Some is) ])
+    , λ version there. subst (λ all. contains all version ≡ true) (sym more)
+        (still_sent (sent_in (at_failures past)) (asked new) version (passed_on version there)) )
+
+-- ---- The promises
+
+-- At every moment: what the table of failures says was true of the events table before, and it is never newer.
+pub failures_are_never_ahead : (past : List Step) → Follows past
+    → at_most (table_after (at_failures past)) (table_after (at_events past))
+failures_are_never_ahead past so = by_failures (table_after (at_failures past)) refl
+  where
+    by_failures : (failures : Option Version) → table_after (at_failures past) ≡ failures
+        → at_most failures (table_after (at_events past))
+    by_failures None _ = tt
+    by_failures (Some version) is =
+        let (events_so, failures_so, had, _) = is_joined past so in
+        let (snapshot, seen) = had version (table_has_what_was_sent (at_failures past) version failures_so is) in
+        let inside = seen_is_inside (snapshots (at_events past)) snapshot version seen in
+        subst (λ it. at_most it (table_after (at_events past))) seen
+          (table_never_goes_back (at_events past) events_so snapshot (length (snapshots (at_events past)) - 1)
+            (omega (inside)) (omega (inside)))
+
+-- When no message is left, both tables have what the same version made of the file.
+pub both_tables_agree : (past : List Step) → Follows past → AllFinished (at_events past)
+    → AllFinished (at_failures past) → OneParserPerNumber (sent_in (at_events past)) → (version : Version)
+    → contains (sent_in (at_events past)) version ≡ true
+    → (last : Version) × (table_after (at_events past) ≡ Some last) × (table_after (at_failures past) ≡ Some last)
+both_tables_agree past so events_done failures_done one version was_sent =
+    let (events_so, failures_so, had, passed_on) = is_joined past so in
+    let (last, is, _, heard) = newest_wins (at_events past) version events_so events_done was_sent in
+    let (other, other_is, at_least, _) = newest_wins (at_failures past) last failures_so failures_done
+          (passed_on last heard) in
+    let other_sent = table_has_what_was_sent (at_failures past) other failures_so other_is in
+    let (snapshot, seen) = had other other_sent in
+    let at_most_last : other.promotion_seq ≤ last.promotion_seq
+      = subst (λ it. at_most (Some other) it) is
+          (subst (λ it. at_most it (table_after (at_events past))) other_is (failures_are_never_ahead past so)) in
+    let same = one other last (table_had_what_was_sent (at_events past) snapshot other events_so seen)
+          (table_has_what_was_sent (at_events past) last events_so is) (omega (at_least, at_most_last)) in
+    (last, is, other_is ∙ ap Some same)

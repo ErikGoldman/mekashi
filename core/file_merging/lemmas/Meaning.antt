@@ -1,0 +1,58 @@
+-- Merging files changes nothing that anybody sees, now or after any later commit.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.file_merging.specs use
+    Committed, Follows, Merged, Row, SameRows, Step, count, has_event, is_better, is_like, is_shown, table, unmerged,
+    without
+
+-- ---- Counting
+
+count_both : (is_meant : Row → Bool) (one other : List Row)
+    → count is_meant (one ++ other) ≡ count is_meant one + count is_meant other
+count_both is_meant [] other = omega
+count_both is_meant (row ∷ rest) other = grind (count_both is_meant rest other)
+
+abbrev and_not_of : (raw_file : ℕ) → (is_meant : Row → Bool) → Row → Bool
+and_not_of raw_file is_meant row = cond (eqb row.raw_file raw_file) false (is_meant row)
+
+count_without : (raw_file : ℕ) (is_meant : Row → Bool) (rows : List Row)
+    → count is_meant (without raw_file rows) ≡ count (and_not_of raw_file is_meant) rows
+count_without raw_file is_meant [] = refl
+count_without raw_file is_meant (row ∷ rest) =
+    grind (count_without raw_file is_meant rest)
+
+-- ---- Any history
+
+pub merging_changes_no_row : (past : List Step) → Follows past → SameRows (table past) (unmerged past)
+merging_changes_no_row [] _ = λ is_meant. refl
+merging_changes_no_row (Committed raw_file rows ∷ past) follows = λ is_meant.
+    count_both is_meant (without raw_file (table past)) rows
+    ∙ ap (λ it. it + count is_meant rows)
+        (count_without raw_file is_meant (table past)
+          ∙ merging_changes_no_row past follows (and_not_of raw_file is_meant)
+          ∙ sym (count_without raw_file is_meant (unmerged past)))
+    ∙ sym (count_both is_meant (without raw_file (unmerged past)) rows)
+merging_changes_no_row (Merged rows ∷ past) (same, follows) = λ is_meant.
+    sym (same is_meant) ∙ merging_changes_no_row past follows is_meant
+
+pub merging_changes_no_answer : (past : List Step) (row : Row) → Follows past
+    → is_shown row (table past) ≡ is_shown row (unmerged past)
+merging_changes_no_answer past row follows =
+    let same = merging_changes_no_row past follows in
+    grind (same (is_like row), same (is_better row))
+
+pub merging_loses_no_event : (past : List Step) (event : ℕ) → Follows past
+    → has_event event (table past) ≡ has_event event (unmerged past)
+merging_loses_no_event past event follows =
+    grind (merging_changes_no_row past follows (λ row. eqb row.event event))

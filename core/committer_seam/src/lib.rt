@@ -1,0 +1,5 @@
+//! What a run of the committer means for one key of a table. `specs/Lib.antt` puts the two together, and
+//! `lemmas/Meaning.antt` proves that every step of a run keeps to the protocol. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

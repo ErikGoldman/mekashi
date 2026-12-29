@@ -35,6 +35,10 @@ name = "committer"
 required-features = ["finished-programs"]
 
 [[test]]
+name = "detector"
+required-features = ["finished-programs"]
+
+[[test]]
 name = "stages"
 required-features = ["finished-programs"]
 

@@ -1,0 +1,38 @@
+//! The numbers of the calls and replies between this program and its service. Rust reads this very file, so
+//! it may hold only what both languages understand.
+
+pub const LOAD: u8 = 0;
+pub const CLAIM: u8 = 1;
+pub const LOOK: u8 = 2;
+pub const ASK: u8 = 3;
+pub const TRY: u8 = 4;
+pub const REPLAY: u8 = 5;
+pub const TELL: u8 = 6;
+pub const GIVE_UP: u8 = 7;
+pub const CLOSE: u8 = 8;
+
+/// The other replies are in `stages/src/replies.rt`.
+pub const REQUEST: u8 = 3;
+pub const SOURCE: u8 = 4;
+pub const ANSWER: u8 = 5;
+pub const VERDICT: u8 = 6;
+
+/// How a source is. Any other number means that nobody knows.
+pub const IS_HOPELESS: u8 = 0;
+pub const IS_OUTDATED: u8 = 1;
+pub const IS_BROKEN: u8 = 2;
+
+/// What a model says. Any other number means that nobody knows.
+pub const PROPOSES: u8 = 0;
+pub const SEES_NO_REPAIR: u8 = 1;
+/// It gave no answer that can be used.
+pub const SAYS_NOTHING: u8 = 2;
+/// No model got the question.
+pub const WAS_NOT_ASKED: u8 = 3;
+
+pub const REFUSED: u8 = 0;
+pub const PROMOTED: u8 = 1;
+
+/// What people hear.
+pub const OLD_LOGS_ARE_READ_AGAIN: u8 = 0;
+pub const A_PERSON_IS_NEEDED: u8 = 1;

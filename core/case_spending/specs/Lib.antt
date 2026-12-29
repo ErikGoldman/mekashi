@@ -1,0 +1,52 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- The money of one case, in millionths of a dollar. The database has one number: how much is spent or about to be spent.
+-- An investigation raises it before it pays, and lowers it if a payment was smaller. It may write only if nobody else
+-- has written since it looked. Any number of investigations can run at once, and each can stop at any moment.
+
+-- What an investigation knows.
+pub record Run : Type 0 where
+  -- What the database said when it looked first.
+  pub found : ℕ
+  -- What it wrote last, or what it found.
+  pub written : ℕ
+  pub paid : ℕ
+
+abbrev pub sum : (Run → ℕ) → List Run → ℕ
+sum _ [] = 0
+sum of (run ∷ rest) = of run + sum of rest
+
+-- `State total last runs`: the database says `total`.
+pub data State (limit : ℕ) : (total : ℕ) → List Run → Type 0 where
+  start : State limit 0 []
+  -- An investigation looks at the number.
+  looks : (total : ℕ) (runs : List Run) → State limit total runs
+      → State limit total (record { found = total; written = total; paid = 0; } ∷ runs)
+  -- It writes a new number, which is never less than what it knows to be spent, and never more than the limit. The
+  -- number is still the one that it wrote or found last.
+  writes : (total new : ℕ) (before after : List Run) (run : Run) → State limit total (before ++ run ∷ after)
+      → run.written ≡ total → run.found + run.paid ≤ new → new ≤ limit
+      → State limit new (before ++ record { found = run.found; written = new; paid = run.paid; } ∷ after)
+  -- The same, but it does not hear whether that happened. So it counts on the lesser number.
+  loses : (total new : ℕ) (before after : List Run) (run : Run) → State limit total (before ++ run ∷ after)
+      → run.written ≡ total → run.found + run.paid ≤ new → new ≤ limit
+      → State limit new
+          (before ++ record { found = run.found; written = min run.written new; paid = run.paid; } ∷ after)
+  -- It pays at most what it has written before. The database can have another number by now.
+  pays : (total cost : ℕ) (before after : List Run) (run : Run) → State limit total (before ++ run ∷ after)
+      → run.found + run.paid + cost ≤ run.written
+      → State limit total (before ++ record { found = run.found; written = run.written; paid = run.paid + cost; } ∷ after)

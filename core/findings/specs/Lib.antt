@@ -1,0 +1,51 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+pub from Rattle.messages.specs use ReadsOne
+pub from Rattle.findings.types use Finding
+
+-- ---- The rule
+
+abbrev pub is_long_ago : (found_at now pause : ℕ) → Bool
+is_long_ago found_at now pause = leb found_at now && leb pause (now - found_at)
+
+-- `is_there` says whether a look sees something that people should know.
+-- 0: nothing to say. 1: people must hear of what was found earlier. 2: a new finding.
+abbrev pub judge : Option Finding → (now pause : ℕ) → (is_there : Bool) → ℕ
+judge None now pause is_there = cond is_there 2 0
+judge (Some finding) now pause is_there =
+    cond (not finding.is_told) 1 (cond (is_long_ago finding.found_at now pause) (cond is_there 2 0) 0)
+
+-- ---- The bytes of a finding
+
+abbrev pub bool_bytes : Bool → List ℕ
+bool_bytes false = [ 0 ]
+bool_bytes true = [ 1 ]
+
+abbrev pub AnyBool : Bool → Type 0
+AnyBool _ = ⊤
+
+abbrev pub finding_bytes : Option Finding → List ℕ
+finding_bytes None = [ 0 ]
+finding_bytes (Some finding) = 1 ∷ (little_endian 8 finding.found_at ++ bool_bytes finding.is_told)
+
+abbrev pub FindingFits : Option Finding → Type 0
+FindingFits None = ⊤
+FindingFits (Some finding) = finding.found_at < 2 ^ 64
+
+abbrev pub ReadsFinding : List ℕ → Option (Option Finding) → Type 0
+ReadsFinding bytes (Some finding) = FindingFits finding × (bytes ≡ finding_bytes finding)
+ReadsFinding bytes None = (finding : Option Finding) → FindingFits finding → bytes ≢ finding_bytes finding

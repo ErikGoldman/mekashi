@@ -1,0 +1,126 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.investigating.specs use
+    CanClaim, Claimed, Filed, Investigation, IsOver, Loaded, Open, Phase, Saved, Settled, Told, in_phase, looked
+from Rattle.investigating.specs.Lemmas.Meaning use Effect, Reached
+use Rattle.waiting_seam.specs as seam
+from Rattle.waiting_seam.specs use
+    Closed, Does, Happened, IsNewRun, IsRightAboutTime, Knows, Looked, Requested, Run, Step, Waits, Working, World,
+    claim, close, look, version
+from Rattle.waiting_seam.specs.Lemmas.Runs use IsDoneAfter, nothing_is_left_undone
+
+-- ---- What an investigator knows about the note. `waiting_list` counts no questions here, because `case_spending`
+-- limits
+-- them.
+
+abbrev pub has_looked : Phase → Bool
+has_looked Loaded = false
+has_looked Claimed = false
+has_looked Settled = true
+has_looked Open = true
+has_looked Saved = true
+has_looked Filed = true
+has_looked Told = true
+
+abbrev pub in_the_note : Phase → (now not_before : ℕ) → Knows
+in_the_note Loaded now not_before = seam.Loaded now not_before
+in_the_note Claimed _ _ = Working false false
+in_the_note Settled _ _ = Working true false
+in_the_note Open _ _ = Working true false
+in_the_note Saved _ _ = Working true false
+in_the_note Filed _ _ = Working true false
+in_the_note Told _ _ = Working true false
+
+abbrev pub knows : Investigation → Knows
+knows case = in_the_note case.phase case.request.now case.request.not_before
+
+abbrev pub Investigates : (interval run : ℕ) → (world : List Step) → Investigation → (seen : ℕ) → Type 0
+Investigates interval run world case seen = Run interval run world (knows case) seen
+
+after_a_look : (phase : Phase) (now not_before : ℕ) → has_looked phase ≡ true
+    → in_the_note phase now not_before ≡ Working true false
+after_a_look Loaded _ _ wrong = absurd (grind (wrong))
+after_a_look Claimed _ _ wrong = absurd (grind (wrong))
+after_a_look Settled _ _ _ = refl
+after_a_look Open _ _ _ = refl
+after_a_look Saved _ _ _ = refl
+after_a_look Filed _ _ _ = refl
+after_a_look Told _ _ _ = refl
+
+mod _ (interval run : ℕ) (world : List Step) (case : Investigation) (seen : ℕ)
+    (so_far : Investigates interval run world case seen) where
+
+  is_loaded : CanClaim case → Run interval run world (seam.Loaded case.request.now case.request.not_before) seen
+  is_loaded (new, _) =
+      subst (λ it. Run interval run world (in_the_note it case.request.now case.request.not_before) seen) new so_far
+
+  is_claimed : case.phase ≡ Claimed → Run interval run world (Working false false) seen
+  is_claimed is =
+      subst (λ it. Run interval run world (in_the_note it case.request.now case.request.not_before) seen) is so_far
+
+  -- ---- Each step that the program may take, the rules allow
+
+  pub it_may_claim : CanClaim case → seen ≡ version world → Does interval run world (seam.Claimed run case.request.now)
+  it_may_claim can as_now = claim case.request.now case.request.not_before seen (is_loaded can) can.1 as_now
+
+  pub it_may_look : case.phase ≡ Claimed → Does interval run world (Looked run)
+  it_may_look is = look false false seen (is_claimed is)
+
+  pub it_may_close : IsOver case.phase → seen ≡ version world → Does interval run world (Closed run)
+  it_may_close over as_now =
+      let far : has_looked case.phase ≡ true = elim over [ inl is ↦ ap has_looked is | inr is ↦ ap has_looked is ] in
+      close false seen
+        (subst (λ it. Run interval run world it seen)
+          (after_a_look case.phase case.request.now case.request.not_before far) so_far) as_now
+
+  -- ---- What the program knows after each step
+
+  pub after_the_claim : CanClaim case → seen ≡ version world
+      → Investigates interval run (seam.Claimed run case.request.now ∷ world) (in_phase Claimed case) (suc seen)
+  after_the_claim can as_now =
+      seam.claims world case.request.now case.request.not_before seen (is_loaded can) can.1 as_now
+
+  pub after_the_look : (reserved : ℕ) → case.phase ≡ Claimed
+      → Investigates interval run (Looked run ∷ world) (looked reserved Settled case) seen
+        × Investigates interval run (Looked run ∷ world) (looked reserved Open case) seen
+  after_the_look reserved is =
+      let known = seam.looks world false false seen (is_claimed is) in (known, known)
+
+  -- Every later step leaves the note alone.
+  pub after_the_rest : (next : Investigation) → has_looked case.phase ≡ true → has_looked next.phase ≡ true
+      → Investigates interval run world next seen
+  after_the_rest next far still_far =
+      subst (λ it. Run interval run world it seen)
+        (after_a_look case.phase case.request.now case.request.not_before far
+          ∙ sym (after_a_look next.phase next.request.now next.request.not_before still_far)) so_far
+
+-- What must be true of the note that Rust gives to the program.
+pub after_loading : (interval run : ℕ) (world : List Step) (case : Investigation) → case.phase ≡ Loaded
+    → IsNewRun run world → Waits world → IsRightAboutTime interval world case.request.now case.request.not_before
+    → Investigates interval run world case (version world)
+after_loading interval run world case new new_run waits on_time =
+    subst (λ it. Run interval run world (in_the_note it case.request.now case.request.not_before) (version world))
+        (sym new)
+      (seam.loads world case.request.now case.request.not_before new_run waits on_time)
+
+-- ---- What is done when no case waits
+
+-- People were told of a report, or the case needs none. The proofs of the program say what that includes.
+abbrev pub IsInvestigated : (run : ℕ) → Type 0
+IsInvestigated _ = (past : List Effect) × (case : Investigation) × Reached past case × IsOver case.phase
+
+pub every_change_is_investigated : (interval change : ℕ) (world : List Step) → World interval IsInvestigated world
+    → Happened (Requested change) world → (Waits world → ⊥)
+    → IsDoneAfter IsInvestigated change world
+every_change_is_investigated interval change world = nothing_is_left_undone interval change IsInvestigated world

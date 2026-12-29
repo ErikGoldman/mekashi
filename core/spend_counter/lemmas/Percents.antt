@@ -1,0 +1,92 @@
+-- Which percent an alert names.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.spend_counter.specs use highest_listed, highest_reached, largest, most_u32, percent_of
+
+-- People get a percent exactly if that part of the limit is spent.
+pub a_percent_is_a_share : (spent limit percent : ℕ) → limit ≢ 0 → percent ≤ most_u32
+    → (percent ≤ percent_of spent limit) ↔ (percent * limit ≤ spent * 100)
+a_percent_is_a_share spent limit percent some fits = grind (some, fits)
+
+pub data IsListed (percent : ℕ) : List ℕ → Type 0 where
+  first : (rest : List ℕ) → IsListed percent (percent ∷ rest)
+  later : (other : ℕ) (rest : List ℕ) → IsListed percent rest → IsListed percent (other ∷ rest)
+
+-- What people want to hear of: a listed percent, or a further step after the largest one.
+pub data IsWanted (percents : List ℕ) (every : ℕ) : (percent : ℕ) → Type 0 where
+  one : (percent : ℕ) → IsListed percent percents → IsWanted percents every percent
+  step : (steps : ℕ) → every ≢ 0 → IsWanted percents every (largest percents + steps * every)
+
+listed_is_small : (percent : ℕ) (percents : List ℕ) → IsListed percent percents → percent ≤ largest percents
+listed_is_small percent _ (first rest) = grind
+listed_is_small percent _ (later other rest is) = grind (listed_is_small percent rest is)
+
+none_is_higher : (now percent : ℕ) (percents : List ℕ) → IsListed percent percents → percent ≤ now
+    → percent ≤ highest_listed now percents
+none_is_higher now percent _ (first rest) small = grind (small)
+none_is_higher now percent _ (later other rest is) small = grind (none_is_higher now percent rest is small)
+
+not_too_high : (percents : List ℕ) (now : ℕ) → highest_listed now percents ≤ now
+not_too_high [] now = grind
+not_too_high (listed ∷ rest) now = grind (not_too_high rest now)
+
+listed_up_to_the_largest : (percents : List ℕ) (now : ℕ) → highest_listed now percents ≤ largest percents
+listed_up_to_the_largest [] now = grind
+listed_up_to_the_largest (listed ∷ rest) now = grind (listed_up_to_the_largest rest now)
+
+steps_fit : (now start every steps : ℕ) → every ≢ 0 → start + steps * every ≤ now
+    → start + steps * every ≤ start + (now - start) / every * every
+steps_fit now start every steps some small = grind (some, small)
+
+-- An alert never names a percent that is not reached,
+pub an_alert_is_true : (now : ℕ) (percents : List ℕ) (every : ℕ) → highest_reached now percents every ≤ now
+an_alert_is_true now percents every = grind (not_too_high percents now)
+
+-- and nothing that people want to hear of is reached without counting.
+pub nothing_wanted_is_missed : (now : ℕ) (percents : List ℕ) (every percent : ℕ)
+    → IsWanted percents every percent → percent ≤ now → percent ≤ highest_reached now percents every
+nothing_wanted_is_missed now percents every _ (one percent is) small =
+    grind (none_is_higher now percent percents is small, listed_is_small percent percents is, small)
+nothing_wanted_is_missed now percents every _ (step steps some) small =
+    grind (steps_fit now (largest percents) every steps some small, some, small)
+
+in_list : (percents : List ℕ) (now : ℕ) → (highest_listed now percents ≡ 0) ⊎ IsListed (highest_listed now percents) percents
+in_list [] now = inl refl
+in_list (listed ∷ rest) now = by (leb listed now) refl (leb (highest_listed now rest) listed) refl (in_list rest now)
+  where
+    by : (fits : Bool) → leb listed now ≡ fits → (wins : Bool) → leb (highest_listed now rest) listed ≡ wins
+        → (highest_listed now rest ≡ 0) ⊎ IsListed (highest_listed now rest) rest
+        → (highest_listed now (listed ∷ rest) ≡ 0) ⊎ IsListed (highest_listed now (listed ∷ rest)) (listed ∷ rest)
+    by true fits true wins _ =
+        inr (subst (λ it. IsListed it (listed ∷ rest)) (grind (fits, wins)) (first rest))
+    by true fits false wins (inl none) = absurd (grind (none, wins))
+    by true fits false wins (inr is) =
+        inr (subst (λ it. IsListed it (listed ∷ rest)) (grind (fits, wins)) (later listed rest is))
+    by false fits wins is_so (inl none) = inl (grind (fits, none))
+    by false fits wins is_so (inr is) =
+        inr (subst (λ it. IsListed it (listed ∷ rest)) (grind (fits)) (later listed rest is))
+
+-- It is a percent that people asked for.
+pub an_alert_is_wanted : (now : ℕ) (percents : List ℕ) (every : ℕ)
+    → (highest_reached now percents every ≡ 0) ⊎ IsWanted percents every (highest_reached now percents every)
+an_alert_is_wanted now percents every = by (eqb every 0 || ltb now (largest percents)) refl
+  where
+    by : (is_low : Bool) → (eqb every 0 || ltb now (largest percents)) ≡ is_low
+        → (highest_reached now percents every ≡ 0) ⊎ IsWanted percents every (highest_reached now percents every)
+    by true low =
+        elim (in_list percents now)
+          [ inl none ↦ inl (grind (low, none))
+          | inr is ↦ inr (subst (IsWanted percents every) (grind (low)) (one (highest_listed now percents) is)) ]
+    by false high =
+        inr (subst (IsWanted percents every) (grind (high)) (step ((now - largest percents) / every) (grind (high))))

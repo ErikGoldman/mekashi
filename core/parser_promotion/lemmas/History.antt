@@ -1,0 +1,72 @@
+-- The parsers of one source over time. Many people and agents can promote at once, because the record of the active
+-- parser changes only if nobody else changed it since it was read.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.parser_promotion.specs use Facts, decide
+from Rattle.parser_promotion.specs.Lemmas.Meaning use AllPassed, IsIn, promoted_has_passed
+
+pub record Version : Type 0 where
+  promotion_seq : ℕ
+  parser : ℕ
+
+-- `IsAbout parser facts` says that the results in the facts are those of this parser. The service has to see to that.
+mod _ (IsAbout : ℕ → Facts → Type 0) where
+  -- Every version that was ever active, the newest first.
+  pub data Active : List Version → Type 0 where
+    installs : (parser : ℕ) → Active [ record { promotion_seq = 1; parser = parser } ]
+    promotes : (last : Version) (past : List Version) (parser promotion_seq : ℕ) (facts : Facts)
+        → Active (last ∷ past) → IsAbout parser facts → facts.last_promotion_seq ≡ last.promotion_seq
+        → decide facts ≡ Some promotion_seq
+        → Active (record { promotion_seq = promotion_seq; parser = parser } ∷ (last ∷ past))
+    -- An older version becomes active again under a new number.
+    rolls_back : (last old : Version) (past : List Version) → Active (last ∷ past) → IsIn old (last ∷ past)
+        → Active (record { promotion_seq = last.promotion_seq + 1; parser = old.parser } ∷ (last ∷ past))
+
+  abbrev pub WasChecked : (parser : ℕ) → Type 0
+  WasChecked parser = (facts : Facts) × IsAbout parser facts × (0 < length facts.required) × AllPassed facts
+
+  abbrev pub first_parser : List Version → Option ℕ
+  first_parser [] = None
+  first_parser (only ∷ []) = Some only.parser
+  first_parser (_ ∷ (next ∷ past)) = first_parser (next ∷ past)
+
+  -- No parser goes live without passing every check, except the one that came with the installation.
+  pub every_parser_was_checked : (versions : List Version) → Active versions → (version : Version)
+      → IsIn version versions → (first_parser versions ≡ Some version.parser) ⊎ WasChecked version.parser
+  every_parser_was_checked _ (installs parser) version (inl same) = inl (grind (same))
+  every_parser_was_checked _ (installs parser) version (inr there) = absurd there
+  every_parser_was_checked _ (promotes last past parser promotion_seq facts before about _ decided) version (inl same) =
+      let (some, passed, _) = promoted_has_passed facts promotion_seq decided in
+      inr (subst WasChecked (grind (same)) (facts, about, some, passed))
+  every_parser_was_checked _ (promotes last past _ _ _ before _ _ _) version (inr there) =
+      every_parser_was_checked (last ∷ past) before version there
+  every_parser_was_checked _ (rolls_back last old past before was) version (inl same) =
+      subst (λ it. (first_parser (last ∷ past) ≡ Some it) ⊎ WasChecked it) (grind (same))
+        (every_parser_was_checked (last ∷ past) before old was)
+  every_parser_was_checked _ (rolls_back last old past before was) version (inr there) =
+      every_parser_was_checked (last ∷ past) before version there
+
+  -- The active version has the highest number, so Storage keeps its rows and not those of an older one.
+  pub the_active_one_is_newest : (last : Version) (past : List Version) → Active (last ∷ past) → (version : Version)
+      → IsIn version past → version.promotion_seq < last.promotion_seq
+  the_active_one_is_newest _ _ (installs parser) version there = absurd there
+  the_active_one_is_newest _ _ (promotes last past parser promotion_seq facts before _ same decided) version there =
+      let (_, _, is) = promoted_has_passed facts promotion_seq decided in
+      elim there
+        [ inl this ↦ grind (is, same, this)
+        | inr older ↦ grind (is, same, the_active_one_is_newest last past before version older) ]
+  the_active_one_is_newest _ _ (rolls_back last old past before was) version there =
+      elim there
+        [ inl this ↦ grind (this)
+        | inr older ↦ grind (the_active_one_is_newest last past before version older) ]

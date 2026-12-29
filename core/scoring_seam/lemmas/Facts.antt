@@ -1,0 +1,42 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.scoring.specs use
+    Connected, Fact, HasCase, HasNoCase, Joined, Listed, Merged, Reviewed, Settled, Told, are_same, contains
+from Rattle.scoring.specs.Lemmas.Meaning use Known
+
+same_is_equal : (a b : Fact) → are_same a b ≡ true → a ≡ b
+same_is_equal (Joined a) b is = grind (is)
+same_is_equal (HasNoCase a) b is = grind (is)
+same_is_equal (HasCase a x) b is = grind (is)
+same_is_equal (Reviewed a) b is = grind (is)
+same_is_equal (Listed a x) b is = grind (is)
+same_is_equal (Connected a x) b is = grind (is)
+same_is_equal (Settled a) b is = grind (is)
+same_is_equal (Merged a x) b is = grind (is)
+same_is_equal (Told a) b is = grind (is)
+
+pub contained_is_known : (log : List Fact) (fact : Fact) → contains log fact ≡ true → Known fact log
+contained_is_known [] fact none = absurd (grind (none))
+contained_is_known (first ∷ rest) fact is = by_first (are_same first fact) refl (contained_is_known rest fact)
+  where
+    by_first : (is_it : Bool) → are_same first fact ≡ is_it → (contains rest fact ≡ true → Known fact rest)
+        → Known fact (first ∷ rest)
+    by_first true same _ = inl (same_is_equal first fact same)
+    by_first false other in_rest = inr (in_rest (grind (is, other)))
+
+pub known_or_new : (log more : List Fact) (fact : Fact) → Known fact (log ++ more) → Known fact log ⊎ Known fact more
+known_or_new [] more fact known = inr known
+known_or_new (first ∷ rest) more fact (inl is) = inl (inl is)
+known_or_new (first ∷ rest) more fact (inr known) =
+    elim (known_or_new rest more fact known) [ inl before ↦ inl (inr before) | inr new ↦ inr new ]

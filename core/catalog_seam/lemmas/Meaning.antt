@@ -1,0 +1,214 @@
+-- The catalog gives everything that `commit_trace` says of a table.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use lengths
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.catalog_seam.specs use
+    AtCatalog, CatalogStep, Commit, Follows, IsRight, Said, Step, TableStep, Version, at_catalog, change, commits, life,
+    newest_step, next, snapshots, start, step_for
+from Rattle.commit_protocol.specs use contains, follows as table_follows, is_allowed, newest, past_after, plan, seen_at
+from Rattle.commit_protocol.specs.Lemmas.Meaning use announced_in, sent_in, table_after
+from Rattle.commit_protocol.specs.Lemmas.OneMore use may_follow, past_more, sent_more, still_sent
+from Rattle.committer_seam.specs use or_none
+from Rattle.committing.specs use Item, OwnVersion, is_addition, version_of
+from Rattle.table_commits.specs use
+    AskedToSwitch, Follows as CatalogFollows, MetadataFile, Wrote, WroteSettings, added_for, commits_in, current, files,
+    history, next as catalog_next, start as catalog_start, table
+from Rattle.table_commits.specs.Lemmas.Meaning use
+    IsNext, NumbersTell, a_commit_for_others_keeps_to_the_protocol, a_commit_keeps_to_the_protocol,
+    a_look_gives_a_snapshot, always_holds, at_most_one_commit_more, commits_of_last, commits_stay, old_or_last
+
+-- ---- What always holds
+
+-- The newest commit in a file was right for the commits below it.
+abbrev HasRightHead : (raw_file : ℕ) → (sent : List Version) → List Commit → Type 0
+HasRightHead _ _ [] = ⊤
+HasRightHead raw_file sent (commit ∷ older) = IsRight raw_file sent older commit
+
+abbrev AreRight : (raw_file : ℕ) → (sent : List Version) → List MetadataFile → Type 0
+AreRight raw_file sent all = (file : ℕ) → file < length all → HasRightHead raw_file sent (commits_in all file)
+
+abbrev IsJoined : (raw_file : ℕ) → (past : List Step) → Type 0
+IsJoined raw_file past =
+    CatalogFollows (at_catalog past)
+    × (table_follows (life raw_file past) ≡ true)
+    × (snapshots (life raw_file past) ≡ history raw_file (commits past))
+    × AreRight raw_file (sent_in (life raw_file past)) (files (at_catalog past))
+
+-- ---- One more file
+
+right_with_more : (raw_file : ℕ) (sent more : List Version) (all : List Commit)
+    → ((version : Version) → contains sent version ≡ true → contains more version ≡ true)
+    → HasRightHead raw_file sent all → HasRightHead raw_file more all
+right_with_more raw_file sent more [] still _ = tt
+right_with_more raw_file sent more (commit ∷ older) still right =
+    λ version adds. let (was_sent, is_newer) = right version adds in (still version was_sent, is_newer)
+
+one_more_file : (raw_file : ℕ) (sent : List Version) (all : List MetadataFile) (more : MetadataFile)
+    → AreRight raw_file sent all → HasRightHead raw_file sent more.1 → AreRight raw_file sent (all ++ [ more ])
+one_more_file raw_file sent all more right new_right file inside =
+    elim (old_or_last all more file inside)
+      [ inl old ↦ subst (HasRightHead raw_file sent) (sym (commits_stay all more file old)) (right file old)
+      | inr last ↦ subst (λ at. HasRightHead raw_file sent (commits_in (all ++ [ more ]) at)) (sym last)
+          (subst (HasRightHead raw_file sent) (sym (commits_of_last all more)) new_right) ]
+
+files_stay_right : (raw_file : ℕ) (past : List Step) (step : CatalogStep) → IsJoined raw_file past
+    → Rattle.catalog_seam.specs.IsAllowed raw_file past (AtCatalog step)
+    → AreRight raw_file (sent_in (life raw_file past)) (files (step ∷ at_catalog past))
+files_stay_right raw_file past (Wrote loaded seen commit) (so, _, _, right)
+  ((inside, compared, _), (looked, looked_in, saw, is_right)) =
+    let (_, _, tell) = always_holds (at_catalog past) so in
+    let same = tell looked loaded looked_in inside (saw ∙ sym compared) in
+    one_more_file raw_file (sent_in (life raw_file past)) (files (at_catalog past))
+      (loaded, commit ∷ commits_in (files (at_catalog past)) loaded) right
+      (subst (λ saw. IsRight raw_file (sent_in (life raw_file past)) saw commit) same is_right)
+files_stay_right raw_file past (WroteSettings loaded) (_, _, _, right) (inside, _) =
+    one_more_file raw_file (sent_in (life raw_file past)) (files (at_catalog past))
+      (loaded, commits_in (files (at_catalog past)) loaded) right (right loaded inside)
+files_stay_right raw_file past (AskedToSwitch file) (_, _, _, right) _ = right
+
+-- ---- One more commit
+
+-- The step that the raw file notices does to its history what the commit does to the table.
+step_adds : (raw_file : ℕ) (older : List Commit) (commit : Commit) (added : Option Version)
+    → added_for raw_file commit.1 ≡ added
+    → past_after (step_for added older) (history raw_file older) ≡ history raw_file (commit ∷ older)
+step_adds raw_file older commit None is =
+    sym (a_commit_for_others_keeps_to_the_protocol raw_file older commit Rattle.catalog_seam.specs.no_version is)
+step_adds raw_file older commit (Some version) is =
+    sym (a_commit_keeps_to_the_protocol raw_file older commit version is).1
+
+step_is_allowed : (raw_file : ℕ) (past : List Step) (older : List Commit) (commit : Commit) (added : Option Version)
+    → added_for raw_file commit.1 ≡ added → IsRight raw_file (sent_in (life raw_file past)) older commit
+    → older ≡ commits past → IsJoined raw_file past
+    → is_allowed (sent_in (life raw_file past)) (announced_in (life raw_file past)) (snapshots (life raw_file past))
+        (step_for added older) ≡ true
+step_is_allowed raw_file past older commit None is right was _ = refl
+step_is_allowed raw_file past older commit (Some version) is right was (so, _, same, _) =
+    let (was_sent, is_newer) = right version is in
+    let (inside, seen) = a_look_gives_a_snapshot raw_file (at_catalog past) [] so in
+    grind (was_sent, is_newer, same, was, inside, seen)
+
+sent_is_same : (raw_file : ℕ) (steps : List TableStep) (added : Option Version) (older : List Commit)
+    → sent_in (steps ++ [ step_for added older ]) ≡ sent_in steps
+sent_is_same raw_file steps None older = sent_more [] steps (step_for None older)
+sent_is_same raw_file steps (Some version) older = sent_more [] steps (step_for (Some version) older)
+
+catalog_step : (raw_file : ℕ) (past : List Step) (step : CatalogStep) → IsJoined raw_file past
+    → Rattle.catalog_seam.specs.IsAllowed raw_file past (AtCatalog step) → IsJoined raw_file (AtCatalog step ∷ past)
+catalog_step raw_file past step joined allowed =
+    by_change (table (step ∷ at_catalog past)) refl
+      (at_most_one_commit_more (at_catalog past) step so_far) joined
+  where
+    so_far : CatalogFollows (step ∷ at_catalog past)
+    so_far = catalog_next (at_catalog past) step joined.0 allowed.0
+    steps : List TableStep
+    steps = life raw_file past
+    right : AreRight raw_file (sent_in steps) (files (step ∷ at_catalog past))
+    right = files_stay_right raw_file past step joined allowed
+    Goal : (after : List Commit) → Type 0
+    Goal after =
+        CatalogFollows (step ∷ at_catalog past)
+        × (table_follows (steps ++ change raw_file (commits past) after) ≡ true)
+        × (snapshots (steps ++ change raw_file (commits past) after) ≡ history raw_file after)
+        × AreRight raw_file (sent_in (steps ++ change raw_file (commits past) after)) (files (step ∷ at_catalog past))
+    unchanged : IsJoined raw_file past → Goal (commits past)
+    unchanged (_, follows_so, same, _) =
+        let nothing : change raw_file (commits past) (commits past) ≡ [] = grind in
+        subst (λ more. CatalogFollows (step ∷ at_catalog past) × (table_follows (steps ++ more) ≡ true)
+            × (snapshots (steps ++ more) ≡ history raw_file (commits past))
+            × AreRight raw_file (sent_in (steps ++ more)) (files (step ∷ at_catalog past))) (sym nothing)
+          (subst (λ all. CatalogFollows (step ∷ at_catalog past) × (table_follows all ≡ true)
+              × (snapshots all ≡ history raw_file (commits past))
+              × AreRight raw_file (sent_in all) (files (step ∷ at_catalog past))) (sym (append-nil steps))
+            (so_far, follows_so, same, right))
+    landed : (commit : Commit) → table (step ∷ at_catalog past) ≡ commit ∷ commits past → IsJoined raw_file past
+        → Goal (commit ∷ commits past)
+    landed commit is (so, follows_so, same, was_right) =
+        let added = added_for raw_file commit.1 in
+        let new = step_for added (commits past) in
+        let is_right : IsRight raw_file (sent_in steps) (commits past) commit
+          = subst (HasRightHead raw_file (sent_in steps)) is
+              (right (current (step ∷ at_catalog past)) (always_holds (step ∷ at_catalog past) so_far).0) in
+        let one : change raw_file (commits past) (commit ∷ commits past) ≡ [ new ] = grind (lengths) in
+        subst (λ more. CatalogFollows (step ∷ at_catalog past) × (table_follows (steps ++ more) ≡ true)
+            × (snapshots (steps ++ more) ≡ history raw_file (commit ∷ commits past))
+            × AreRight raw_file (sent_in (steps ++ more)) (files (step ∷ at_catalog past))) (sym one)
+          ( so_far
+          , may_follow steps new follows_so
+              (step_is_allowed raw_file past (commits past) commit added refl is_right refl
+                (so, follows_so, same, was_right))
+          , past_more [ None ] steps new ∙ ap (past_after new) same ∙ step_adds raw_file (commits past) commit added refl
+          , subst (λ sent. AreRight raw_file sent (files (step ∷ at_catalog past)))
+              (sym (sent_is_same raw_file steps added (commits past))) right )
+    by_change : (after : List Commit) → table (step ∷ at_catalog past) ≡ after → IsNext (commits past) after
+        → IsJoined raw_file past → Goal after
+    by_change after is (inl same) joined = subst Goal (sym same) (unchanged joined)
+    by_change after is (inr (commit, one_more)) joined =
+        subst Goal (sym one_more) (landed commit (is ∙ one_more) joined)
+
+is_joined : (raw_file : ℕ) (past : List Step) → Follows raw_file past → IsJoined raw_file past
+is_joined raw_file _ start = (catalog_start, refl, refl, at_start)
+  where
+    at_start : AreRight raw_file [] (files [])
+    at_start zero _ = tt
+    at_start (suc file) inside = absurd (grind (inside))
+is_joined raw_file _ (next past (AtCatalog step) before allowed) =
+    catalog_step raw_file past step (is_joined raw_file past before) allowed
+is_joined raw_file _ (next past (Said step) before (no_commit, no_other, allowed)) =
+    let (so, _, same, right) = is_joined raw_file past before in
+    ( so, allowed
+    , past_more [ None ] (life raw_file past) step
+      ∙ grind (no_commit, no_other)
+      ∙ same
+    , λ file inside. right_with_more raw_file (sent_in (life raw_file past)) (sent_in (life raw_file past ++ [ step ]))
+        (commits_in (files (at_catalog past)) file)
+        (λ version was. subst (λ all. contains all version ≡ true) (sym (sent_more [] (life raw_file past) step))
+          (still_sent (sent_in (life raw_file past)) step version was))
+        (right file inside) )
+
+-- ---- The promises
+
+-- Whatever workers do at the catalog, the life of every raw file keeps to the protocol of `commit_trace`. So all its
+-- promises hold for the real table. In particular, a commit that is based on an older snapshot changes nothing.
+pub the_catalog_keeps_to_the_protocol : (raw_file : ℕ) (past : List Step) → Follows raw_file past
+    → (table_follows (life raw_file past) ≡ true) × (snapshots (life raw_file past) ≡ history raw_file (commits past))
+the_catalog_keeps_to_the_protocol raw_file past so =
+    let (_, follows_so, same, _) = is_joined raw_file past so in (follows_so, same)
+
+-- What people see is what the protocol says.
+pub people_see_the_newest_version : (raw_file : ℕ) (past : List Step) → Follows raw_file past
+    → table_after (life raw_file past) ≡ newest (history raw_file (commits past))
+people_see_the_newest_version raw_file past so = ap newest (the_catalog_keeps_to_the_protocol raw_file past so).1
+
+catalog_part : (past newer : List Step) → at_catalog (newer ++ past) ≡ at_catalog newer ++ at_catalog past
+catalog_part past [] = refl
+catalog_part past (AtCatalog step ∷ newer) = ap (λ all. step ∷ all) (catalog_part past newer)
+catalog_part past (Said _ ∷ newer) = catalog_part past newer
+
+-- A look at the table gives one of the snapshots, from then on. `committer_seam` and `end_to_end` assume that.
+pub a_look_is_a_snapshot : (raw_file : ℕ) (past newer : List Step) → Follows raw_file (newer ++ past)
+    → (length (commits past) < length (snapshots (life raw_file (newer ++ past))))
+      × (seen_at (snapshots (life raw_file (newer ++ past))) (length (commits past))
+        ≡ newest (history raw_file (commits past)))
+a_look_is_a_snapshot raw_file past newer so =
+    let (catalog_so, _, same, _) = is_joined raw_file (newer ++ past) so in
+    let parts = catalog_part past newer in
+    subst (λ all. (length (commits past) < length all)
+        × (seen_at all (length (commits past)) ≡ newest (history raw_file (commits past)))) (sym same)
+      (subst (λ all. (length (commits past) < length (history raw_file (table all)))
+          × (seen_at (history raw_file (table all)) (length (commits past)) ≡ newest (history raw_file (commits past))))
+        (sym parts)
+        (a_look_gives_a_snapshot raw_file (at_catalog past) (at_catalog newer) (subst CatalogFollows parts catalog_so)))
+
+-- `committer` adds an item only if `is_addition` holds for what its look gave. That is what `IsRight` asks for.
+pub what_the_committer_adds_is_right : (raw_file : ℕ) (saw : List Commit) (stored : Option OwnVersion) (item : Item)
+    → or_none stored ≡ newest (history raw_file saw) → is_addition stored (Some item) ≡ true
+    → ltb (plan (newest (history raw_file saw)) (version_of item.version)) 2 ≡ true
+what_the_committer_adds_is_right raw_file saw None item is adds = grind (is, adds)
+what_the_committer_adds_is_right raw_file saw (Some stored) item is adds = grind (is, adds)

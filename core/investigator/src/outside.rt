@@ -1,0 +1,442 @@
+//! Everything that the investigator does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`] or an [`Investigation`], and it notes only what the service confirmed.
+//! The `requires` of each function says what must be known before.
+
+use crate::calls::{
+    ANSWER, ASK, CASE, CLAIM, CLOSE, FILE, FOUND_ROOT_CAUSE, INCONCLUSIVE, LOAD, LOOK, QUERY, REQUEST, RESERVE,
+    RESULT, SAVE, TELL, UNFINISHED, WANTS_NOTHING, WANTS_QUERY, WANTS_STRONGER_MODEL, WANTS_TO_REPORT,
+    WAS_NOT_ASKED,
+};
+use crate::report::{Claim, Draft, Outcome, outcome};
+use messages::{split_u8, split_u32, split_u64};
+use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// A case is investigated at most once in this time, however often it changes. An investigation takes less.
+const INTERVAL_MS: u64 = 3_600_000;
+
+/// The most that one question to a model may cost, in millionths of a dollar.
+pub const QUESTION_COST: u64 = 1_000_000;
+/// The most that one query may cost.
+pub const QUERY_COST: u64 = 100_000;
+
+/// Cases that wait for an investigation, and what became of them. They are handled in order.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    ghost few: { length attempts < 2 ^ 32 },
+}
+
+/// What is confirmed about the case that is investigated now.
+#[derive(Drop)]
+pub struct Investigation {
+    request_id: u64,
+    /// The place of the case in the batch.
+    place: u32,
+    request: Request,
+    phase: Phase,
+    money: Money,
+    /// How many queries have a saved result. Their numbers start at 0.
+    saved: u32,
+    /// The report in the last answer of a model.
+    draft: Option<Draft>,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Request {
+    pub now: u64,
+    /// The case was claimed less than the interval ago if this is in the future.
+    pub not_before: u64,
+    /// The most that may be spent on the case in all its investigations.
+    pub limit: u64,
+}
+
+/// Each phase follows the one before it.
+#[derive(Clone, Copy, Drop)]
+pub enum Phase {
+    Loaded,
+    Claimed,
+    /// Another case has taken it over or a person has closed it, so nothing is left to do.
+    Settled,
+    Open,
+    /// The report is saved.
+    Saved,
+    /// The history of the case has the report.
+    Filed,
+    /// People were told.
+    Told,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Money {
+    /// On this case, in all its investigations.
+    pub spent: u64,
+    /// What the database says. It is written before anything is paid, so that no crash can hide a payment.
+    pub reserved: u64,
+}
+
+/// What a model wants next.
+#[derive(Clone, Copy, Drop)]
+pub enum Wish {
+    Query,
+    StrongerModel,
+    Report,
+    Nothing,
+    /// No model got the question.
+    NotAsked,
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+}
+
+impl Investigation {
+    pub fn request(&self) -> Request
+        ensures { result ≡ self.now.request }
+    {
+        self.request
+    }
+
+    pub fn phase(&self) -> Phase
+        ensures { result ≡ self.now.phase }
+    {
+        self.phase
+    }
+
+    pub fn money(&self) -> Money
+        ensures { result ≡ self.now.money }
+    {
+        self.money
+    }
+
+    /// What the last answer of a model comes to.
+    pub fn outcome(&self) -> Outcome
+        ensures { result ≡ specs.outcome self.now.draft self.now.saved }
+    {
+        outcome(&self.draft, self.saved)
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch { request_id, attempts, ended: Vec::new() })
+}
+
+/// Loads the next request for an investigation. If that fails, the case ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> Option<Investigation>
+    requires { length batch.old.ended < length batch.old.attempts }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let place = batch.ended.len() as u32;
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&place.to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((REQUEST, bytes)) => match read_request(bytes) {
+                Some(request) => {
+                    return Some(Investigation {
+                        request_id: batch.request_id,
+                        place,
+                        request,
+                        phase: Phase::Loaded,
+                        money: Money { spent: 0, reserved: 0 },
+                        saved: 0,
+                        draft: None,
+                    });
+                }
+                None => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    batch.ended.push(end);
+    None
+}
+
+fn read_request(bytes: &[u8]) -> Option<Request> {
+    let (now, bytes) = split_u64(bytes)?;
+    let (not_before, bytes) = split_u64(bytes)?;
+    let (limit, []) = split_u64(bytes)? else {
+        return None;
+    };
+    Some(Request { now, not_before, limit })
+}
+
+/// Lets nobody else investigate the case until the interval is over. This fails if the request has changed since
+/// it was loaded. An investigation that breaks off after this is done again after the interval.
+#[partial]
+#[unconfined]
+pub fn claim(case: &mut Investigation) -> bool
+    requires { specs.CanClaim case.old }
+    ensures { case.new ≡ specs.after result specs.Claimed case.old }
+{
+    let Some(until) = case.request.now.checked_add(INTERVAL_MS) else {
+        return false;
+    };
+    let mut call = begin_call(case.request_id, CLAIM);
+    call.extend_from_slice(&until.to_le_bytes());
+    advance(case, &call, Phase::Claimed)
+}
+
+/// Looks at the case as it is now, and at what was spent on it. Whatever changes it later asks for another
+/// investigation.
+#[partial]
+#[unconfined]
+pub fn look(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Claimed }
+    ensures { specs.Looks case.old result case.new }
+{
+    let Some(reply) = exchange(&begin_call(case.request_id, LOOK)) else {
+        return false;
+    };
+    let Some((is_settled, reserved)) = read_case(&reply) else {
+        return false;
+    };
+    case.phase = if is_settled { Phase::Settled } else { Phase::Open };
+    case.money = Money { spent: reserved, reserved };
+    true
+}
+
+fn read_case(reply: &[u8]) -> Option<(bool, u64)> {
+    let (CASE, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    let (is_settled, bytes) = split_u8(bytes)?;
+    let (reserved, []) = split_u64(bytes)? else {
+        return None;
+    };
+    Some((is_settled != 0, reserved))
+}
+
+/// Writes down how much of the money of the case is spent or about to be spent. This fails if anybody else has
+/// written there since. If it is not confirmed, the lesser number counts, because nobody knows which one is there.
+#[partial]
+#[unconfined]
+pub fn reserve(case: &mut Investigation, total: u64) -> bool
+    requires { specs.CanReserve case.old total }
+    ensures { case.new ≡ specs.after_reserving result total case.old }
+{
+    let mut call = begin_call(case.request_id, RESERVE);
+    call.extend_from_slice(&total.to_le_bytes());
+    let is_done = carry_out(&call);
+    if is_done || total < case.money.reserved {
+        case.money.reserved = total;
+    }
+    is_done
+}
+
+/// Asks a model what to do next. It gets the results so far, and hears whether this is its last answer. None if
+/// nobody knows what became of the question. Then it counts as paid in full.
+#[partial]
+#[unconfined]
+pub fn ask(case: &mut Investigation, wants_stronger: bool, is_last: bool) -> Option<Wish>
+    requires { specs.CanPay case.old specs.question_cost }
+    ensures { specs.Asks case.old result case.new }
+{
+    let mut call = begin_call(case.request_id, ASK);
+    call.push(wants_stronger as u8);
+    call.push(is_last as u8);
+    call.extend_from_slice(&QUESTION_COST.to_le_bytes());
+    let answer = match exchange(&call) {
+        Some(reply) => read_answer(&reply),
+        None => None,
+    };
+    let Some((cost, wish, draft)) = answer else {
+        case.money.spent += QUESTION_COST;
+        case.draft = None;
+        return None;
+    };
+    case.money.spent += cost;
+    case.draft = draft;
+    Some(wish)
+}
+
+/// None also if it cost more than was allowed, because then nobody can tell what else is wrong.
+fn read_answer(reply: &[u8]) -> Option<(u64, Wish, Option<Draft>)>
+    ensures { specs.IsAnswer result }
+{
+    let (ANSWER, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    let (cost, bytes) = split_u64(bytes)?;
+    if cost > QUESTION_COST {
+        return None;
+    }
+    match split_u8(bytes)? {
+        (WANTS_QUERY, []) => Some((cost, Wish::Query, None)),
+        (WANTS_STRONGER_MODEL, []) => Some((cost, Wish::StrongerModel, None)),
+        (WANTS_TO_REPORT, bytes) => Some((cost, Wish::Report, Some(read_draft(bytes)?))),
+        (WANTS_NOTHING, []) => Some((cost, Wish::Nothing, None)),
+        (WAS_NOT_ASKED, []) => Some((cost, Wish::NotAsked, None)),
+        _ => None,
+    }
+}
+
+fn read_draft(bytes: &[u8]) -> Option<Draft> {
+    let (names_cause, bytes) = split_u8(bytes)?;
+    let (count, bytes) = split_u32(bytes)?;
+    let mut claims = Vec::new();
+    let mut rest = bytes;
+    for _claim in 0..count {
+        let (claim, after) = read_claim(rest)?;
+        claims.push(claim);
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(Draft { names_cause: names_cause != 0, claims })
+}
+
+fn read_claim(bytes: &[u8]) -> Option<(Claim, &[u8])> {
+    let (count, bytes) = split_u32(bytes)?;
+    let mut queries = Vec::new();
+    let mut rest = bytes;
+    for _query in 0..count {
+        let (query, after) = split_u32(rest)?;
+        queries.push(query);
+        rest = after;
+    }
+    Some((Claim { queries }, rest))
+}
+
+/// Runs the query that the model wants, or the first one, which is always the same, and saves its result. False if
+/// nobody knows what became of it. Then it counts as paid in full.
+#[partial]
+#[unconfined]
+pub fn query(case: &mut Investigation) -> bool
+    requires { specs.CanPay case.old specs.query_cost }
+    ensures { specs.Queries case.old result case.new }
+{
+    let mut call = begin_call(case.request_id, QUERY);
+    call.extend_from_slice(&QUERY_COST.to_le_bytes());
+    let result = match exchange(&call) {
+        Some(reply) => read_result(&reply, case.saved),
+        None => None,
+    };
+    let Some((cost, saved)) = result else {
+        case.money.spent += QUERY_COST;
+        return false;
+    };
+    case.money.spent += cost;
+    case.saved = saved;
+    true
+}
+
+/// Gives the cost, and how many results are saved now. A query that fails has no result, and the model hears why.
+fn read_result(reply: &[u8], saved: u32) -> Option<(u64, u32)>
+    ensures { specs.IsResult saved result }
+{
+    let (RESULT, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    let (cost, bytes) = split_u64(bytes)?;
+    let (is_saved, []) = split_u8(bytes)? else {
+        return None;
+    };
+    if cost > QUERY_COST {
+        return None;
+    }
+    let saved = if is_saved != 0 { saved.checked_add(1)? } else { saved };
+    Some((cost, saved))
+}
+
+/// Saves the report. It is the one in the last answer if that is supported, and otherwise says that the
+/// investigation is unfinished.
+#[partial]
+#[unconfined]
+pub fn save(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Open }
+    ensures { case.new ≡ specs.after result specs.Saved case.old }
+{
+    let mut call = begin_call(case.request_id, SAVE);
+    call.push(match outcome(&case.draft, case.saved) {
+        Outcome::FoundRootCause => FOUND_ROOT_CAUSE,
+        Outcome::Inconclusive => INCONCLUSIVE,
+        Outcome::Unfinished => UNFINISHED,
+    });
+    advance(case, &call, Phase::Saved)
+}
+
+/// Notes in the history of the case that it has a report.
+#[partial]
+#[unconfined]
+pub fn file(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Saved }
+    ensures { case.new ≡ specs.after result specs.Filed case.old }
+{
+    let call = begin_call(case.request_id, FILE);
+    advance(case, &call, Phase::Filed)
+}
+
+/// Sends people an alert about the report.
+#[partial]
+#[unconfined]
+pub fn tell(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Filed }
+    ensures { case.new ≡ specs.after result specs.Told case.old }
+{
+    let call = begin_call(case.request_id, TELL);
+    advance(case, &call, Phase::Told)
+}
+
+#[partial]
+#[unconfined]
+fn advance(case: &mut Investigation, call: &[u8], phase: Phase) -> bool
+    ensures { case.new ≡ specs.after result phase case.old }
+{
+    let is_done = carry_out(call);
+    if is_done {
+        case.phase = phase;
+    }
+    is_done
+}
+
+/// The case no longer waits for an investigation, unless it has changed since the claim. This is the last step.
+#[partial]
+#[unconfined]
+pub fn close(batch: &mut Batch, case: Investigation)
+    requires { specs.IsOver case.phase }
+    ensures { specs.Closes batch.old case batch.new }
+{
+    let is_current = case.place as usize == batch.ended.len();
+    let is_done = is_current && carry_out(&begin_call(case.request_id, CLOSE));
+    batch.ended.push(if is_done { End::HandedOn } else { End::Failed });
+}
+
+/// Ends the case, which still waits for an investigation.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    batch.ended.push(End::Failed);
+}
+
+/// Tells the service which cases are done. False if it is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}

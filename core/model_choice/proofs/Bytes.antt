@@ -1,0 +1,60 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use all_bytes
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_list
+from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
+from Rattle.model_choice.specs use
+    Facts, IsRequest, Model, ModelFits, ModelsFit, facts_bytes, model_bytes, models_bytes
+
+same_flag : (a b : Bool) → ◌≡◌ {A = ℕ} (cond a 1 0) (cond b 1 0) → a ≡ b
+same_flag true true _ = refl
+same_flag false false _ = refl
+same_flag true false wrong = absurd (grind (wrong))
+same_flag false true wrong = absurd (grind (wrong))
+
+pub model_shows_end : ShowsEnd model_bytes ModelFits
+model_shows_end a b r s fit_a fit_b same =
+    let limit = same_u32 a.context_limit_tokens b.context_limit_tokens
+          (little_endian 8 a.input_price ++ (little_endian 8 a.output_price ++ r))
+          (little_endian 8 b.input_price ++ (little_endian 8 b.output_price ++ s)) fit_a.0 fit_b.0
+          (grind (same, append_assoc)) in
+    let input = same_u64 a.input_price b.input_price _ _ fit_a.1 fit_b.1 limit.1 in
+    let output = same_u64 a.output_price b.output_price _ _ fit_a.2 fit_b.2 input.1 in
+    let enabled = same_flag a.is_enabled b.is_enabled (grind (same)) in
+    let logs = same_flag a.may_receive_log_content b.may_receive_log_content (grind (same)) in
+    let structured = same_flag a.has_structured_output b.has_structured_output (grind (same)) in
+    let tools = same_flag a.has_tool_use b.has_tool_use (grind (same)) in
+    let down = same_flag a.is_down b.is_down (grind (same)) in
+    (grind (enabled, logs, structured, tools, down, limit.0, input.0, output.0), output.1)
+
+pub models_show_end : ShowsEnd models_bytes ModelsFit
+models_show_end a b r s fit_a fit_b same =
+    let count = same_u32 (length a) (length b) (all_bytes model_bytes a ++ r) (all_bytes model_bytes b ++ s) fit_a.0
+          fit_b.0 (grind (same, append_assoc)) in
+    same_list model_bytes ModelFits model_shows_end a b r s fit_a.1 fit_b.1 count.0 count.1
+
+-- A message has one meaning. So `IsRight` cannot allow both of two answers.
+pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
+    → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)
+same_facts _ first second a b left right =
+    let id = same_u64 first second (facts_bytes a) (facts_bytes b) left.0 right.0 (grind (left.2, right.2)) in
+    let input = same_u32 a.input_tokens b.input_tokens
+          (little_endian 4 a.output_tokens ++ (little_endian 8 a.max_cost ++ models_bytes a.models))
+          (little_endian 4 b.output_tokens ++ (little_endian 8 b.max_cost ++ models_bytes b.models))
+          left.1.1 right.1.1 (grind (id.1)) in
+    let output = same_u32 a.output_tokens b.output_tokens _ _ left.1.2 right.1.2 input.1 in
+    let cost = same_u64 a.max_cost b.max_cost _ _ left.1.3 right.1.3 output.1 in
+    let models = models_show_end a.models b.models [] [] left.1.4 right.1.4 (grind (cost.1, append-nil)) in
+    (id.0, grind (id.1, input.0, output.0, cost.0, models.0))

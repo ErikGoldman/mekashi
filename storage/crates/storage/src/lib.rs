@@ -7,14 +7,17 @@ mod append_committer;
 mod commit_log;
 mod committer;
 mod event_committer;
+mod failure_committer;
+mod parser_output;
 mod query_engine;
 mod tables;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod worker;
 
-pub use append_committer::{Append, AppendCommitter, AppendedRows};
+pub use append_committer::{Append, AppendCommitter};
 pub use event_committer::EventCommitter;
+pub use failure_committer::FailureCommitter;
 pub use query_engine::DuckDbEngine;
 pub use tables::{Commit, CommittedFile, PastCommit, PastCommits, Tables};
-pub use worker::{StorageWorker, WorkerSettings};
+pub use worker::{IndexUpdate, MergeReport, StorageWorker, TableSize, WorkerSettings};

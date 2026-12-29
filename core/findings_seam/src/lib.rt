@@ -1,0 +1,5 @@
+//! What the checks find becomes a signal, wherever they stop. `specs/Lib.antt` says what may happen to a note, and
+//! `lemmas/Meaning.antt` proves what follows. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

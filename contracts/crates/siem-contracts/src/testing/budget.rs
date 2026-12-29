@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use super::Faults;
-use crate::interfaces::Budget;
+use crate::interfaces::{Budget, Payment};
 use crate::{ErrorKind, InterfaceError, Microusd, Result, SpendContext};
 
 /// Adds up what was spent. It sends no alerts.
@@ -21,10 +21,10 @@ impl FakeBudget {
 
 #[async_trait]
 impl Budget for FakeBudget {
-    async fn record(&self, _context: &SpendContext, cost: Microusd) -> Result<()> {
+    async fn record(&self, _context: &SpendContext, payment: &Payment) -> Result<()> {
         self.faults
             .around("budget.record", async {
-                *self.spent.lock().unwrap() += *cost;
+                *self.spent.lock().unwrap() += *payment.cost;
                 Ok(())
             })
             .await
@@ -47,7 +47,7 @@ pub(super) async fn record_or_raise_alarm(
     context: &SpendContext,
     cost: Microusd,
 ) {
-    if let Err(error) = budget.record(context, cost).await {
+    if let Err(error) = budget.record(context, &cost.into()).await {
         eprintln!("alarm: a cost was not recorded: {error}");
     }
 }

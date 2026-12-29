@@ -1,0 +1,100 @@
+-- What follows for a machine that is checked again and again.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.silence_check.specs use Facts, Silence, decide, goes_on
+
+-- What is noted about a machine. The signal about a silence is named by the machine and these two times, so the same
+-- silence always gives the same signal.
+pub data Note : Type 0 where
+  Heard : Note
+  Silent : (since : ℕ) → Silence → Note
+
+abbrev pub silence_of : Note → Option Silence
+silence_of Heard = None
+silence_of (Silent _ silence) = Some silence
+
+-- What the service notes after a check. It sends the signal about a silence only once this is stored.
+abbrev pub after_check : Note → Facts → Note
+after_check note facts = by_answer (decide facts)
+  where
+    by_answer : ℕ → Note
+    by_answer zero = Heard
+    by_answer (suc zero) = note
+    by_answer (suc (suc _)) = Silent facts.last_seen (record { noticed_at = facts.now; is_told = false })
+
+-- ---- One check
+
+pub a_retired_machine_is_never_silent : (note : Note) (facts : Facts) → facts.is_retired ≡ true
+    → after_check note facts ≡ Heard
+a_retired_machine_is_never_silent note facts retired = grind (retired)
+
+pub a_silence_is_noticed : (facts : Facts) → facts.is_retired ≡ false → facts.silence ≡ None
+    → facts.last_seen + facts.limit ≤ facts.now
+    → after_check Heard facts ≡ Silent facts.last_seen (record { noticed_at = facts.now; is_told = false })
+a_silence_is_noticed facts expected none long = grind (expected, none, long)
+
+pub a_machine_that_sends_is_not_silent : (facts : Facts) → facts.silence ≡ None → facts.now < facts.last_seen + facts.limit
+    → after_check Heard facts ≡ Heard
+a_machine_that_sends_is_not_silent facts none short = grind (none, short)
+
+-- So people hear of it, even if this process stops before the signal was sent.
+pub a_silence_waits_until_it_is_told : (since : ℕ) (silence : Silence) (facts : Facts) → facts.is_retired ≡ false
+    → facts.silence ≡ Some silence → silence.is_told ≡ false
+    → after_check (Silent since silence) facts ≡ Silent since silence
+a_silence_waits_until_it_is_told since silence facts expected is untold = grind (expected, is, untold)
+
+-- ---- Many checks
+
+-- How the note about a machine changes while people expect logs of it. `seen` is when it was seen last, as far as the
+-- last check knew.
+pub data Goes (note : Note) (seen : ℕ) : (now : Note) → (seen_now : ℕ) → Type 0 where
+  nothing : Goes note seen note seen
+  checked : (before : Note) (seen_before : ℕ) (facts : Facts) → Goes note seen before seen_before
+      → facts.silence ≡ silence_of before → facts.is_retired ≡ false → seen_before ≤ facts.last_seen
+      → Goes note seen (after_check before facts) facts.last_seen
+  told : (since noticed_at seen_before : ℕ) (was_told : Bool)
+      → Goes note seen (Silent since (record { noticed_at = noticed_at; is_told = was_told })) seen_before
+      → Goes note seen (Silent since (record { noticed_at = noticed_at; is_told = true })) seen_before
+
+abbrev IsSameOrLater : (since noticed_at : ℕ) → (now : Note) → (seen_now : ℕ) → Type 0
+IsSameOrLater since noticed_at Heard seen_now = noticed_at < seen_now
+IsSameOrLater since noticed_at (Silent other silence) seen_now =
+    ((other ≡ since) × (silence.noticed_at ≡ noticed_at)) ⊎ ((noticed_at < other) × (noticed_at < seen_now))
+
+after_one_check : (since noticed_at : ℕ) (before : Note) (seen_before : ℕ) (facts : Facts)
+    → facts.silence ≡ silence_of before → facts.is_retired ≡ false → seen_before ≤ facts.last_seen
+    → IsSameOrLater since noticed_at before seen_before
+    → IsSameOrLater since noticed_at (after_check before facts) facts.last_seen
+after_one_check since noticed_at Heard seen_before facts is expected more so_far = grind (is, expected, more, so_far)
+after_one_check since noticed_at (Silent other silence) seen_before facts is expected more so_far =
+    grind (is, expected, more, so_far)
+
+always : (since noticed_at seen : ℕ) (is_told : Bool) (now : Note) (seen_now : ℕ)
+    → Goes (Silent since (record { noticed_at = noticed_at; is_told = is_told })) seen now seen_now
+    → IsSameOrLater since noticed_at now seen_now
+always since noticed_at seen is_told _ _ nothing = inl (refl, refl)
+always since noticed_at seen is_told _ _ (checked before seen_before facts past is expected more) =
+    after_one_check since noticed_at before seen_before facts is expected more
+      (always since noticed_at seen is_told before seen_before past)
+always since noticed_at seen is_told _ _ (told other other_noticed seen_before was_told past) =
+    always since noticed_at seen is_told _ seen_before past
+
+-- Two signals about one machine are about two silences: it was seen again after the first one was noticed.
+pub one_signal_for_each_silence : (since noticed_at seen : ℕ) (is_told : Bool) (other : ℕ) (silence : Silence)
+    (seen_now : ℕ)
+    → Goes (Silent since (record { noticed_at = noticed_at; is_told = is_told })) seen (Silent other silence) seen_now
+    → ((other ≡ since) × (silence.noticed_at ≡ noticed_at)) ⊎ (noticed_at < other)
+one_signal_for_each_silence since noticed_at seen is_told other silence seen_now goes =
+    elim (always since noticed_at seen is_told (Silent other silence) seen_now goes)
+      [ inl same_one ↦ inl same_one | inr after ↦ inr after.0 ]

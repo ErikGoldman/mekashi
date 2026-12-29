@@ -1,0 +1,352 @@
+//! Everything that the repairer does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`] or a [`Repair`], and it notes only what the service confirmed. The
+//! `requires` of each function says what must be known before.
+
+use crate::calls::{
+    A_PERSON_IS_NEEDED, ANSWER, ASK, CLAIM, CLOSE, GIVE_UP, IS_BROKEN, IS_HOPELESS, IS_OUTDATED, LOAD, LOOK,
+    OLD_LOGS_ARE_READ_AGAIN, PROMOTED, PROPOSES, REFUSED, REPLAY, REQUEST, SAYS_NOTHING, SEES_NO_REPAIR, SOURCE, TELL,
+    TRY, VERDICT,
+};
+use messages::{split_u8, split_u64};
+use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// A source is handled at most once in this time, however much of it fails. A repair takes less.
+const INTERVAL_MS: u64 = 1_800_000;
+
+/// For one cause. Each question hears what was wrong with the proposal before it.
+pub const MAX_QUESTIONS: u32 = 3;
+
+/// Sources that wait for a parser that can read them, and what became of them. They are handled in order.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    ghost few: { length attempts < 2 ^ 32 },
+}
+
+/// What is confirmed about the source that is handled now.
+#[derive(Drop)]
+pub struct Repair {
+    request_id: u64,
+    /// The place of the source in the batch.
+    place: u32,
+    request: Request,
+    phase: Phase,
+    /// How many questions a model may have got.
+    asked: u32,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Request {
+    pub now: u64,
+    /// The source was claimed less than the interval ago if this is in the future.
+    pub not_before: u64,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub enum Phase {
+    Loaded,
+    Claimed,
+    /// Models have given up on everything that the active parser cannot read. A person has to change it.
+    Hopeless,
+    /// The active parser is newer than some logs that could not be read.
+    Outdated,
+    /// The active parser cannot read some logs, and no model has given up on them.
+    Broken,
+    /// A model proposes another parser.
+    Proposed,
+    /// The model says that it cannot help.
+    NoRepair,
+    /// The active parser gets the logs again that could not be read.
+    Replayed,
+    /// People know that.
+    Told,
+    /// People know that they have to help.
+    Warned,
+    /// Nobody asks a model about this cause again.
+    GivenUp,
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+}
+
+impl Repair {
+    pub fn request(&self) -> Request
+        ensures { result ≡ self.now.request }
+    {
+        self.request
+    }
+
+    pub fn phase(&self) -> Phase
+        ensures { result ≡ self.now.phase }
+    {
+        self.phase
+    }
+
+    pub fn asked(&self) -> u32
+        ensures { result ≡ self.now.asked }
+    {
+        self.asked
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch { request_id, attempts, ended: Vec::new() })
+}
+
+/// Loads the next source. If that fails, the source ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> Option<Repair>
+    requires { length batch.old.ended < length batch.old.attempts }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let place = batch.ended.len() as u32;
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&place.to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((REQUEST, bytes)) => match read_request(bytes) {
+                Some(request) => {
+                    return Some(Repair {
+                        request_id: batch.request_id,
+                        place,
+                        request,
+                        phase: Phase::Loaded,
+                        asked: 0,
+                    });
+                }
+                None => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    batch.ended.push(end);
+    None
+}
+
+fn read_request(bytes: &[u8]) -> Option<Request> {
+    let (now, bytes) = split_u64(bytes)?;
+    let (not_before, []) = split_u64(bytes)? else {
+        return None;
+    };
+    Some(Request { now, not_before })
+}
+
+/// Lets nobody else handle the source until the interval is over. This fails if more was noted about it since it was
+/// loaded. A repair that breaks off after this is done again after the interval.
+#[partial]
+#[unconfined]
+pub fn claim(repair: &mut Repair) -> bool
+    requires { specs.CanClaim repair.old }
+    ensures { repair.new ≡ specs.after result specs.Claimed repair.old }
+{
+    let Some(until) = repair.request.now.checked_add(INTERVAL_MS) else {
+        return false;
+    };
+    let mut call = begin_call(repair.request_id, CLAIM);
+    call.extend_from_slice(&until.to_le_bytes());
+    advance(repair, &call, Phase::Claimed)
+}
+
+/// Compares the active parser with the ones that could not read some logs.
+#[partial]
+#[unconfined]
+pub fn look(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Claimed }
+    ensures { specs.Looks repair.old result repair.new }
+{
+    let Some(reply) = exchange(&begin_call(repair.request_id, LOOK)) else {
+        return false;
+    };
+    let Some(phase) = read_source(&reply) else {
+        return false;
+    };
+    repair.phase = phase;
+    true
+}
+
+fn read_source(reply: &[u8]) -> Option<Phase>
+    ensures { specs.IsSource result }
+{
+    let (SOURCE, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    match split_u8(bytes)? {
+        (IS_HOPELESS, []) => Some(Phase::Hopeless),
+        (IS_OUTDATED, []) => Some(Phase::Outdated),
+        (IS_BROKEN, []) => Some(Phase::Broken),
+        _ => None,
+    }
+}
+
+/// Asks a model for a parser that also reads the logs that could not be read. False if no model got the question, or
+/// if nobody knows what became of it.
+#[partial]
+#[unconfined]
+pub fn ask(repair: &mut Repair) -> bool
+    requires { (repair.old.phase ≡ specs.Broken) × (repair.old.asked < specs.max_questions) }
+    ensures { specs.Asks repair.old result repair.new }
+{
+    repair.asked += 1;
+    let Some(reply) = exchange(&begin_call(repair.request_id, ASK)) else {
+        return false;
+    };
+    let Some(phase) = read_answer(&reply) else {
+        return false;
+    };
+    repair.phase = phase;
+    true
+}
+
+fn read_answer(reply: &[u8]) -> Option<Phase>
+    ensures { specs.IsAnswer result }
+{
+    let (ANSWER, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    match split_u8(bytes)? {
+        (PROPOSES, []) => Some(Phase::Proposed),
+        (SEES_NO_REPAIR, []) => Some(Phase::NoRepair),
+        (SAYS_NOTHING, []) => Some(Phase::Broken),
+        _ => None,
+    }
+}
+
+/// Checks the parser that the model proposes, and lets it go live if V5 allows that. False if nobody knows what became
+/// of it. The next repair finds out.
+#[partial]
+#[unconfined]
+pub fn try_out(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Proposed }
+    ensures { specs.Tries repair.old result repair.new }
+{
+    let Some(reply) = exchange(&begin_call(repair.request_id, TRY)) else {
+        return false;
+    };
+    let Some(phase) = read_verdict(&reply) else {
+        return false;
+    };
+    repair.phase = phase;
+    true
+}
+
+fn read_verdict(reply: &[u8]) -> Option<Phase>
+    ensures { specs.IsVerdict result }
+{
+    let (VERDICT, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    match split_u8(bytes)? {
+        (PROMOTED, []) => Some(Phase::Outdated),
+        (REFUSED, []) => Some(Phase::Broken),
+        _ => None,
+    }
+}
+
+/// Lets the active parser read every raw file again that has a record without events.
+#[partial]
+#[unconfined]
+pub fn replay(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Outdated }
+    ensures { repair.new ≡ specs.after result specs.Replayed repair.old }
+{
+    let call = begin_call(repair.request_id, REPLAY);
+    advance(repair, &call, Phase::Replayed)
+}
+
+/// Tells people which parser reads the old logs now.
+#[partial]
+#[unconfined]
+pub fn tell(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Replayed }
+    ensures { repair.new ≡ specs.after result specs.Told repair.old }
+{
+    let mut call = begin_call(repair.request_id, TELL);
+    call.push(OLD_LOGS_ARE_READ_AGAIN);
+    advance(repair, &call, Phase::Told)
+}
+
+/// Tells people that some logs cannot be read, and that no model could help.
+#[partial]
+#[unconfined]
+pub fn warn(repair: &mut Repair) -> bool
+    requires { specs.CanWarn repair.old }
+    ensures { repair.new ≡ specs.after result specs.Warned repair.old }
+{
+    let mut call = begin_call(repair.request_id, TELL);
+    call.push(A_PERSON_IS_NEEDED);
+    advance(repair, &call, Phase::Warned)
+}
+
+/// Notes that no model has to be asked about this cause again.
+#[partial]
+#[unconfined]
+pub fn give_up(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Warned }
+    ensures { repair.new ≡ specs.after result specs.GivenUp repair.old }
+{
+    let call = begin_call(repair.request_id, GIVE_UP);
+    advance(repair, &call, Phase::GivenUp)
+}
+
+#[partial]
+#[unconfined]
+fn advance(repair: &mut Repair, call: &[u8], phase: Phase) -> bool
+    ensures { repair.new ≡ specs.after result phase repair.old }
+{
+    let is_done = carry_out(call);
+    if is_done {
+        repair.phase = phase;
+    }
+    is_done
+}
+
+/// The source no longer waits, unless more was noted about it since the claim. This is the last step.
+#[partial]
+#[unconfined]
+pub fn close(batch: &mut Batch, repair: Repair)
+    requires { repair.phase ≡ specs.Told }
+    ensures { specs.Closes batch.old repair batch.new }
+{
+    let is_current = repair.place as usize == batch.ended.len();
+    let is_done = is_current && carry_out(&begin_call(repair.request_id, CLOSE));
+    batch.ended.push(if is_done { End::HandedOn } else { End::Failed });
+}
+
+/// Ends the source, which still waits.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    batch.ended.push(End::Failed);
+}
+
+/// Tells the service which sources are done. False if it is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}

@@ -1,0 +1,51 @@
+use messages::{split_text, split_u8, split_u64};
+
+/// The question. `MarkFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts<'a> {
+    pub deletion_started: bool,
+    /// The number of the parser that `states` is about.
+    pub marked_seq: u64,
+    /// One byte for each record: 0 is pending, 1 is parsed, 2 is discarded.
+    pub states: &'a [u8],
+    pub batch_seq: u64,
+    /// One byte for each record: 1 if it gave events, or else 0.
+    pub parsed: &'a [u8],
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (deletion_started, bytes) = split_u8(bytes)?;
+    if deletion_started > 1 {
+        return None;
+    }
+    let (marked_seq, bytes) = split_u64(bytes)?;
+    let (states, bytes) = split_text(bytes)?;
+    let (batch_seq, bytes) = split_u64(bytes)?;
+    let (parsed, bytes) = split_text(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    if !are_known(states, parsed) {
+        return None;
+    }
+    Some(Facts { deletion_started: deletion_started == 1, marked_seq, states, batch_seq, parsed })
+}
+
+fn are_known(states: &[u8], parsed: &[u8]) -> bool
+    ensures { result ≡ (specs.are_below 3 states.now && specs.are_below 2 parsed.now) }
+{
+    are_below(states, 3) && are_below(parsed, 2)
+}
+
+fn are_below(bytes: &[u8], limit: u8) -> bool
+    ensures { result ≡ specs.are_below limit bytes.now }
+{
+    for &byte in bytes {
+        if byte >= limit {
+            return false;
+        }
+    }
+    true
+}

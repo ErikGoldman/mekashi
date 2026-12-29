@@ -1,0 +1,130 @@
+use messages::{split_u8, split_u32, split_u64};
+
+/// The question. `SpendFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts {
+    pub totals: Totals,
+    pub daily_limit: Option<u64>,
+    pub monthly_limit: Option<u64>,
+    pub percents: Vec<u32>,
+    pub every: u32,
+    pub day: u32,
+    pub cost: u64,
+}
+
+/// What was spent for one budget, such as that of a stage.
+#[derive(Clone, Copy)]
+pub struct Totals {
+    pub day: u32,
+    pub spent_today: u64,
+    pub spent_this_month: u64,
+    pub alerted_today: u32,
+    pub alerted_this_month: u32,
+}
+
+/// `SpendResult` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Answer {
+    pub totals: Totals,
+    pub daily_alert: Option<u32>,
+    pub monthly_alert: Option<u32>,
+}
+
+pub fn push_answer(reply: &mut Vec<u8>, answer: Answer)
+    ensures { reply.new ≡ reply.old ++ specs.result_bytes answer }
+{
+    push_totals(reply, answer.totals);
+    push_alert(reply, answer.daily_alert);
+    push_alert(reply, answer.monthly_alert);
+}
+
+fn push_totals(reply: &mut Vec<u8>, totals: Totals)
+    ensures { reply.new ≡ reply.old ++ specs.totals_bytes totals }
+{
+    reply.extend_from_slice(&totals.day.to_le_bytes());
+    reply.extend_from_slice(&totals.spent_today.to_le_bytes());
+    reply.extend_from_slice(&totals.spent_this_month.to_le_bytes());
+    reply.extend_from_slice(&totals.alerted_today.to_le_bytes());
+    reply.extend_from_slice(&totals.alerted_this_month.to_le_bytes());
+}
+
+fn push_alert(reply: &mut Vec<u8>, percent: Option<u32>)
+    ensures { reply.new ≡ reply.old ++ specs.alert_bytes percent }
+{
+    match percent {
+        Some(percent) => {
+            reply.push(1);
+            reply.extend_from_slice(&percent.to_le_bytes());
+        }
+        None => reply.push(0),
+    }
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (totals, bytes) = read_totals(bytes)?;
+    let (daily_limit, bytes) = read_limit(bytes)?;
+    let (monthly_limit, bytes) = read_limit(bytes)?;
+    let (percents, bytes) = read_percents(bytes)?;
+    let (every, day, cost) = read_end(bytes)?;
+    Some(Facts { totals, daily_limit, monthly_limit, percents, every, day, cost })
+}
+
+fn read_totals(bytes: &[u8]) -> Option<(Totals, &[u8])>
+    ensures { specs.ReadsOne specs.totals_bytes specs.TotalsFit bytes.now result }
+{
+    let (day, bytes) = split_u32(bytes)?;
+    let (spent_today, bytes) = split_u64(bytes)?;
+    let (spent_this_month, bytes) = split_u64(bytes)?;
+    let (alerted_today, bytes) = split_u32(bytes)?;
+    let (alerted_this_month, bytes) = split_u32(bytes)?;
+    Some((Totals { day, spent_today, spent_this_month, alerted_today, alerted_this_month }, bytes))
+}
+
+fn read_limit(bytes: &[u8]) -> Option<(Option<u64>, &[u8])>
+    ensures { specs.ReadsOne specs.limit_bytes specs.LimitFits bytes.now result }
+{
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (limit, bytes) = split_u64(bytes)?;
+            Some((Some(limit), bytes))
+        }
+        _ => None,
+    }
+}
+
+fn read_percents(bytes: &[u8]) -> Option<(Vec<u32>, &[u8])>
+    ensures { specs.ReadsOne specs.percents_bytes specs.PercentsFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_numbers(count, bytes)
+}
+
+fn read_numbers(count: u32, bytes: &[u8]) -> Option<(Vec<u32>, &[u8])>
+    ensures { specs.ReadsList specs.u32_bytes specs.FitsU32 count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (number, after) = split_u32(rest)?;
+        all.push(number);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+/// The last part of the question.
+fn read_end(bytes: &[u8]) -> Option<(u32, u32, u64)>
+    ensures { specs.ReadsEnd bytes.now result }
+{
+    let (every, bytes) = split_u32(bytes)?;
+    let (day, bytes) = split_u32(bytes)?;
+    let (cost, bytes) = split_u64(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some((every, day, cost))
+}

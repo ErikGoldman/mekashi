@@ -143,6 +143,7 @@ impl<'a> BatchServices<'a> {
             source_id: first.source_id.clone(),
             record_count: logs.len() as u64,
             sha256: stored.sha256,
+            is_replay: None,
         };
         self.saved = Some(SavedObject { reference, logs });
         Ok(())

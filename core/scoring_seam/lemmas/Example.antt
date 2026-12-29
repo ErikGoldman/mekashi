@@ -1,0 +1,134 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.scoring.specs as scoring
+from Rattle.scoring.specs use
+    Batch, Group, IsFresh, Signal, after, asked, facts_about, made_ready, opens_case, place_in, with_log, with_one_more,
+    with_seen
+from Rattle.shared_groups.specs use Added, Finished, HasCase, Joined, Step, World, same
+from Rattle.scoring_seam.specs use Glance, Message, glance
+from Rattle.scoring_seam.specs.Lemmas.Runs use
+    Runs, Shows, asks, hears, keeps, loads, looks, looks_away, looks_for_case, others
+from Rattle.scoring_seam.specs.Lemmas.Scorers use Scoring, adds, begins, finishes, joins
+
+-- The assumptions can hold: signal 7 comes into group 0, which stays without a case and waits for a review.
+abbrev pub world : World
+world = record {
+  IsIn = λ signal group. (signal ≡ 7) × (group ≡ 0);
+  case_of = λ group. group;
+}
+
+abbrev pub about : Message world
+about = record {
+  signal = 7;
+  count = 1;
+  group_at = λ place. place;
+  member = λ _ _. 7;
+  is_own = λ _. refl;
+  is_in = λ place inside. (refl, omega inside);
+}
+
+abbrev counted_it : List Step
+counted_it = Added 7 0 [] false ∷ []
+
+abbrev joined_it : List Step
+joined_it = Joined 7 0 ∷ counted_it
+
+has_no_case_yet : HasCase 0 counted_it → ⊥
+has_no_case_yet (inl (_, _, inl is)) = absurd (grind (is))
+has_no_case_yet (inl (_, _, inr none)) = none
+has_no_case_yet (inr (inl is)) = absurd (grind (is))
+has_no_case_yet (inr (inr none)) = none
+
+has_no_case_after : HasCase 0 joined_it → ⊥
+has_no_case_after (inl (_, _, inl is)) = absurd (grind (is))
+has_no_case_after (inl (signal, forgets, inr was)) = has_no_case_yet (inl (signal, forgets, was))
+has_no_case_after (inr (inl is)) = absurd (grind (is))
+has_no_case_after (inr (inr was)) = has_no_case_yet (inr was)
+
+mod _ (batch : Batch) (signal : Signal) (new_batch : (batch.log ≡ []) × (batch.seen ≡ None))
+    (its_signal : (batch.signal ≡ Some signal) × (signal.groups ≡ 1) × (signal.needs_case ≡ false))
+    (empty full : Group) (is_fresh : IsFresh 0 empty × IsFresh 0 full)
+    (no_case : (empty.case ≡ None) × (full.case ≡ None))
+    (remembers : (empty.remembers_it ≡ false) × (full.remembers_it ≡ true))
+    (is_weak : opens_case signal empty (with_one_more empty.counts signal.severity) ≡ false) where
+
+  abbrev at : Glance
+  at = glance [] []
+
+  abbrev looked : Batch
+  looked = with_seen (Some empty) batch
+
+  abbrev asked_it : Batch
+  asked_it = with_seen (Some (asked (Some false) empty)) looked
+
+  abbrev ready : Batch
+  ready = with_seen (Some (made_ready true (asked (Some false) empty))) asked_it
+
+  is_ready : Runs world about [] ready at
+  is_ready =
+      let new = loads [] batch signal at new_batch.0 new_batch.1 its_signal.0 its_signal.1 in
+      let shows : Shows world about [] empty
+        = ( grind (remembers.0), λ _ none. elim none [ inl (_, _, wrong) ↦ wrong | inr wrong ↦ wrong ]
+          , λ case is. absurd (grind (is, no_case.0)) ) in
+      let one = looks [] batch at 0 empty [] new is_fresh.0 shows in
+      let two = asks [] looked at (Some false) one (λ none. none) in
+      keeps [] asked_it at true two (λ _ other wrong. absurd (grind (wrong)))
+
+  after_counting : Scoring world counted_it
+  after_counting =
+      let seen : Group = made_ready true (asked (Some false) empty) in
+      let counts = with_one_more empty.counts signal.severity in
+      subst (λ place. Scoring world (Added 7 place [] false ∷ [])) is_fresh.0.0
+        (adds [] about ready at seen counts (place_in empty.severities signal.severity) false begins is_ready refl
+          (seen, signal, refl, its_signal.0, remembers.0, refl, refl, refl, refl, sym is_weak) (grind (is_fresh.0.0))
+          (refl, λ has. has))
+
+  abbrev knows_it : Batch
+  knows_it = with_seen (Some full) (with_seen None ready)
+
+  -- The scorer looks again, and finds the signal there.
+  sees_it : Runs world about counted_it knows_it (glance counted_it [])
+  sees_it =
+      let shows : Shows world about counted_it full
+        = ( grind (remembers.1, is_fresh.1.0)
+          , λ _. subst (λ it. HasCase it counted_it → ⊥) (sym is_fresh.1.0) has_no_case_yet
+          , λ case is. absurd (grind (is, no_case.1)) ) in
+      let one = others [] (Added 7 0 [] false) ready at is_ready in
+      looks counted_it _ at 0 full [] (looks_away counted_it ready at one) is_fresh.1 shows
+
+  after_joining : Scoring world joined_it
+  after_joining =
+      joins counted_it about knows_it (glance counted_it []) 0 after_counting sees_it
+        (grind (is_fresh.1.0, remembers.1))
+
+  abbrev has_joined_it : Batch
+  has_joined_it = after true (scoring.Joined 0) knows_it
+
+  abbrev sees_no_case : Batch
+  sees_no_case = with_log (has_joined_it.log ++ facts_about 0 full.case) (with_seen (Some full) has_joined_it)
+
+  pub it_can_happen : Scoring world (Finished 7 ∷ joined_it)
+  it_can_happen =
+      let one = others counted_it (Joined 7 0) knows_it (glance counted_it []) sees_it in
+      let two = hears joined_it knows_it (glance counted_it []) (scoring.Joined 0) one (inl refl) in
+      let shows : Shows world about joined_it full
+        = ( grind (remembers.1, is_fresh.1.0)
+          , λ _. subst (λ it. HasCase it joined_it → ⊥) (sym is_fresh.1.0) has_no_case_after
+          , λ case is. absurd (grind (is, no_case.1)) ) in
+      let three = looks_for_case joined_it has_joined_it (glance counted_it []) 0 full [] two
+          (grind (its_signal.0, its_signal.1, new_batch.0)) is_fresh.1 shows in
+      let four = hears joined_it sees_no_case (glance joined_it []) (scoring.Reviewed 0) three tt in
+      finishes joined_it about (after true (scoring.Reviewed 0) sees_no_case) (glance joined_it []) after_joining four
+        (grind (its_signal.0, its_signal.1, its_signal.2, new_batch.0, no_case.1))
+        (λ other is. grind (is, its_signal.0, its_signal.2)) (λ group is_in. (0, grind, sym is_in.1))

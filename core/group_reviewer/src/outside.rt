@@ -1,0 +1,303 @@
+//! Everything that the reviewer does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. The `requires` of
+//! each function says what must be known before.
+
+use crate::calls::{
+    ANSWER, ASK, CLAIM, CLOSE, ESCALATE, GROUP, LOAD, LOOK, REQUEST, SAYS_DISMISS, SAYS_ESCALATE, SAYS_NOTHING,
+    WRITE,
+};
+use crate::escalation::Verdict;
+use messages::{split_u8, split_u64};
+use scoring::Counts;
+use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// A group is reviewed at most once in this time, however often it changes.
+const INTERVAL_MS: u64 = 300_000;
+
+/// Groups that wait for a review, and what is confirmed so far. They are handled in order, so the first one
+/// that has not ended is the current one.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    /// That of the current group, once it is loaded.
+    review: Option<Review>,
+    ghost few: { length attempts < 2 ^ 32 },
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Review {
+    pub now: u64,
+    /// The group was claimed less than the interval ago if this is in the future.
+    pub not_before: u64,
+    /// The least score at which a group is investigated without a model.
+    pub investigate_at: u8,
+    pub is_claimed: bool,
+    /// As it was after the claim.
+    pub group: Option<Group>,
+    /// Whether a model got the question. It may have been paid even if nobody knows its answer.
+    pub is_asked: bool,
+    pub verdict: Option<Verdict>,
+    /// People can see the result.
+    pub is_written: bool,
+    /// Scoring was asked for a case.
+    pub is_escalated: bool,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Group {
+    pub counts: Counts,
+    pub is_common: bool,
+    pub has_case: bool,
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+
+    pub fn review(&self) -> Option<Review>
+        ensures { result ≡ self.now.review }
+    {
+        self.review
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch { request_id, attempts, ended: Vec::new(), review: None })
+}
+
+/// Loads the request for a review. If that fails, the group ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> bool
+    requires { length batch.old.ended < length batch.old.attempts }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&(batch.ended.len() as u32).to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((REQUEST, bytes)) => match read_request(bytes) {
+                Some(review) => {
+                    batch.review = Some(review);
+                    return true;
+                }
+                None => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    end_group(batch, end);
+    false
+}
+
+fn read_request(bytes: &[u8]) -> Option<Review>
+    ensures { specs.IsNewIfAny result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (not_before, bytes) = split_u64(bytes)?;
+    let (investigate_at, []) = split_u8(bytes)? else {
+        return None;
+    };
+    Some(Review {
+        now,
+        not_before,
+        investigate_at,
+        is_claimed: false,
+        group: None,
+        is_asked: false,
+        verdict: None,
+        is_written: false,
+        is_escalated: false,
+    })
+}
+
+/// Lets nobody else review the group until the interval is over. This fails if the request has changed since it
+/// was loaded. A review that breaks off after this is done again after the interval.
+#[partial]
+#[unconfined]
+pub fn claim(batch: &mut Batch) -> bool
+    requires { specs.CanClaim batch.old }
+    ensures { batch.new ≡ specs.after result specs.claimed batch.old }
+{
+    let Some(review) = &mut batch.review else {
+        return false;
+    };
+    let Some(until) = review.now.checked_add(INTERVAL_MS) else {
+        return false;
+    };
+    let mut call = begin_call(batch.request_id, CLAIM);
+    call.extend_from_slice(&until.to_le_bytes());
+    let is_done = carry_out(&call);
+    if is_done {
+        review.is_claimed = true;
+    }
+    is_done
+}
+
+/// Looks at the group as it is now. Whatever changes it later asks for another review.
+#[partial]
+#[unconfined]
+pub fn look(batch: &mut Batch) -> bool
+    requires { specs.CanLook batch.old }
+    ensures { specs.Looks batch.old result batch.new }
+{
+    let Some(review) = &mut batch.review else {
+        return false;
+    };
+    let Some(reply) = exchange(&begin_call(batch.request_id, LOOK)) else {
+        return false;
+    };
+    let Some(group) = read_group(&reply) else {
+        return false;
+    };
+    review.group = Some(group);
+    true
+}
+
+fn read_group(reply: &[u8]) -> Option<Group> {
+    let (GROUP, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    let (informational, bytes) = split_u64(bytes)?;
+    let (low, bytes) = split_u64(bytes)?;
+    let (medium, bytes) = split_u64(bytes)?;
+    let (high, bytes) = split_u64(bytes)?;
+    let (critical, bytes) = split_u64(bytes)?;
+    let (is_common, bytes) = split_u8(bytes)?;
+    let (has_case, []) = split_u8(bytes)? else {
+        return None;
+    };
+    Some(Group {
+        counts: Counts { informational, low, medium, high, critical },
+        is_common: is_common != 0,
+        has_case: has_case != 0,
+    })
+}
+
+/// Asks a model about the group that was looked at. This costs money, so nobody asks twice after one claim.
+#[partial]
+#[unconfined]
+pub fn ask(batch: &mut Batch)
+    requires { specs.CanAsk batch.old }
+    ensures { specs.Asks batch.old batch.new }
+{
+    let Some(review) = &mut batch.review else {
+        return;
+    };
+    let verdict = match exchange(&begin_call(batch.request_id, ASK)) {
+        Some(reply) => read_verdict(&reply),
+        None => None,
+    };
+    review.is_asked = true;
+    review.verdict = verdict;
+}
+
+fn read_verdict(reply: &[u8]) -> Option<Verdict> {
+    let (ANSWER, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    match split_u8(bytes)? {
+        (SAYS_ESCALATE, []) => Some(Verdict::Escalate),
+        (SAYS_DISMISS, []) => Some(Verdict::Dismiss),
+        (SAYS_NOTHING, []) => Some(Verdict::Nothing),
+        _ => None,
+    }
+}
+
+/// Lets people see what the model said and why, or that no model answered.
+#[partial]
+#[unconfined]
+pub fn write(batch: &mut Batch, score: u8) -> bool
+    requires { specs.CanWrite batch.old score }
+    ensures { batch.new ≡ specs.after result specs.written batch.old }
+{
+    let Some(review) = &mut batch.review else {
+        return false;
+    };
+    let mut call = begin_call(batch.request_id, WRITE);
+    call.push(score);
+    call.push(match review.verdict {
+        Some(Verdict::Escalate) => SAYS_ESCALATE,
+        Some(Verdict::Dismiss) => SAYS_DISMISS,
+        _ => SAYS_NOTHING,
+    });
+    let is_done = carry_out(&call);
+    if is_done {
+        review.is_written = true;
+    }
+    is_done
+}
+
+/// Asks Scoring for a case of the group, with the result that people see.
+#[partial]
+#[unconfined]
+pub fn escalate(batch: &mut Batch) -> bool
+    requires { specs.CanEscalate batch.old }
+    ensures { batch.new ≡ specs.after result specs.escalated batch.old }
+{
+    let Some(review) = &mut batch.review else {
+        return false;
+    };
+    let is_done = carry_out(&begin_call(batch.request_id, ESCALATE));
+    if is_done {
+        review.is_escalated = true;
+    }
+    is_done
+}
+
+/// The group no longer waits for a review, unless it has changed since the claim. This is the last step.
+#[partial]
+#[unconfined]
+pub fn close(batch: &mut Batch) -> bool
+    requires { specs.CanClose batch.old }
+    ensures { batch.new ≡ specs.after_closing result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, CLOSE));
+    if is_done {
+        end_group(batch, End::HandedOn);
+    }
+    is_done
+}
+
+/// Ends the current group, which still waits for a review.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    end_group(batch, End::Failed);
+}
+
+fn end_group(batch: &mut Batch, end: End)
+    ensures { batch.new ≡ specs.after_end end batch.old }
+{
+    batch.ended.push(end);
+    batch.review = None;
+}
+
+/// Tells the service which groups are done. False if it is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}

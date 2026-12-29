@@ -1,0 +1,55 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+pub from Rattle.commit_protocol.specs use Step as TableStep, Version
+from Rattle.commit_protocol.specs use contains, follows as table_follows, is_version, seen_at
+from Rattle.commit_protocol.specs.Lemmas.Meaning use all_past, sent_in
+
+-- What happens to one raw file in the two tables. Parsers ask only for its events. Storage asks for the failures of a
+-- version itself, when it announces the events of that version.
+
+pub data Step : Type 0 where
+  -- A step of the protocol in `commit_trace`, for the events.
+  AtEvents : TableStep → Step
+  -- The same for the failures. No worker asks for them in another way than with the next step.
+  AtFailures : TableStep → Step
+  -- The committer of the events asked for the failures. It saw the version in this snapshot of the events table. It may
+  -- stop right after, so that nobody hears of the announcement.
+  AskedForFailures : (snapshot : ℕ) → Version → Step
+
+abbrev pub asked : Version → TableStep
+asked version = record { kind = 0; snapshot = 0; version = version; }
+
+-- The past has the newest step first. These have the oldest first.
+abbrev pub at_events : (past : List Step) → List TableStep
+at_events [] = []
+at_events (AtEvents step ∷ past) = at_events past ++ [ step ]
+at_events (AtFailures _ ∷ past) = at_events past
+at_events (AskedForFailures _ _ ∷ past) = at_events past
+
+abbrev pub at_failures : (past : List Step) → List TableStep
+at_failures [] = []
+at_failures (AtEvents _ ∷ past) = at_failures past
+at_failures (AtFailures step ∷ past) = at_failures past ++ [ step ]
+at_failures (AskedForFailures _ version ∷ past) = at_failures past ++ [ asked version ]
+
+abbrev pub snapshots : List TableStep → List (Option Version)
+snapshots steps = all_past [ None ] steps
+
+abbrev pub IsAllowed : (past : List Step) → Step → Type 0
+-- An announcement is confirmed only after the failures were asked for. This is assumed of the Rust code, and tested.
+IsAllowed past (AtEvents step) =
+    (table_follows (at_events past ++ [ step ]) ≡ true)
+    × (step.kind ≡ 3 → contains (sent_in (at_failures past)) step.version ≡ true)
+IsAllowed past (AtFailures step) = (step.kind ≢ 0) × (table_follows (at_failures past ++ [ step ]) ≡ true)
+IsAllowed past (AskedForFailures snapshot version) =
+    is_version (seen_at (snapshots (at_events past)) snapshot) version ≡ true
+
+pub data Follows : (past : List Step) → Type 0 where
+  start : Follows []
+  next : (past : List Step) (step : Step) → Follows past → IsAllowed past step → Follows (step ∷ past)

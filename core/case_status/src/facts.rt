@@ -1,0 +1,37 @@
+use messages::{split_u8, split_u64};
+
+/// The question. `CaseFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    /// How often the case has got new signals.
+    pub changes: u64,
+    pub event: Event,
+}
+
+#[derive(Clone, Copy)]
+pub enum Event {
+    /// Scoring named signals, and this many of them are new to the case.
+    Named { new_signals: u64 },
+    /// A person who saw the case after this many changes gave a verdict.
+    Judged { changes_seen: u64 },
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (changes, bytes) = split_u64(bytes)?;
+    let (kind, bytes) = split_u8(bytes)?;
+    let (number, bytes) = split_u64(bytes)?;
+    if kind > 1 {
+        return None;
+    }
+    if bytes.len() > 0 {
+        return None;
+    }
+    let event = if kind == 0 {
+        Event::Named { new_signals: number }
+    } else {
+        Event::Judged { changes_seen: number }
+    };
+    Some(Facts { changes, event })
+}

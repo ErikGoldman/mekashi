@@ -1,0 +1,61 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.spend_counter.crate.needs use
+    facts-read_facts-returns-in_err-every-goal, facts-read_numbers-loop-_i-preserved-goal,
+    facts-read_numbers-returns-in_err-number-goal
+from Rattle.spend_counter.crate.proofs.Bytes use
+    limit_shows_end, number_shows_end, percents_show_end, totals_show_end
+from Rattle.spend_counter.specs use
+    FitsU32, LimitFits, PercentsFit, ReadsEnd, ReadsOne, TotalsFit, end_bytes, limit_bytes, percents_bytes, totals_bytes,
+    u32_bytes
+from Rattle.messages.specs use Splits
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more
+
+pub facts-read_numbers-loop-_i-preserved {𝓁} : facts-read_numbers-loop-_i-preserved-goal {𝓁}
+facts-read_numbers-loop-_i-preserved known =
+    let read = subst (Splits 4 _) known.in_ok-number.is known.split_u32-number.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more u32_bytes FitsU32 number_shows_end _ _ _ _ _ before.1 read.1.1 before.2 read.1.0 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub facts-read_numbers-returns-in_err-number {𝓁} : facts-read_numbers-returns-in_err-number-goal {𝓁}
+facts-read_numbers-returns-in_err-number known =
+    let few = subst (Splits 4 _) known.in_err-number.is known.split_u32-number.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left u32_bytes FitsU32 number_shows_end _ _ _ _ before.1 (grind (before.0, known.loop-_i-test.is)) before.2
+      (λ number rest fits same. grind (few, same, lengths))
+
+pub facts-read_facts-returns-in_err-every {𝓁} : facts-read_facts-returns-in_err-every-goal {𝓁}
+facts-read_facts-returns-in_err-every known facts valid same =
+    let totals = subst (ReadsOne totals_bytes TotalsFit _) known.in_ok-totals.is known.read_totals-totals.ensures.value in
+    let daily = subst (ReadsOne limit_bytes LimitFits _) known.in_ok-daily_limit.is
+          known.read_limit-daily_limit.ensures.value in
+    let monthly = subst (ReadsOne limit_bytes LimitFits _) known.in_ok-monthly_limit.is
+          known.read_limit-monthly_limit.ensures.value in
+    let percents = subst (ReadsOne percents_bytes PercentsFit _) known.in_ok-percents.is
+          known.read_percents-percents.ensures.value in
+    let none = subst (ReadsEnd _) known.in_err-every.is known.read_end-every.ensures.value in
+    let end = end_bytes facts.every facts.day facts.cost in
+    let after_totals = totals_show_end _ facts.totals _ _ totals.0 valid.0 (sym totals.1 ∙ same) in
+    let after_daily = limit_shows_end _ facts.daily_limit _ _ daily.0 valid.1 (sym daily.1 ∙ after_totals.1) in
+    let after_monthly = limit_shows_end _ facts.monthly_limit _ _ monthly.0 valid.2 (sym monthly.1 ∙ after_daily.1) in
+    let after_percents = percents_show_end _ facts.percents _ end percents.0 valid.3 (sym percents.1 ∙ after_monthly.1) in
+    none facts.every facts.day facts.cost valid.4 valid.5 valid.6 after_percents.1

@@ -1,0 +1,147 @@
+-- A group counts every signal once, however often its message comes and whoever else changes the group.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.shared_groups.specs use
+    Added, Connected, Earlier, Finished, Granted, Opened, Follows, Happened, IsAllowed, Joined, Merged, Settled, Step, World, counted,
+    is_one_of, later, next, remembered, same, start, without
+from Rattle.shared_groups.specs.Lemmas.Past use follows_earlier, further, still_happened
+
+abbrev pub HasNoTwins : List ℕ → Type 0
+HasNoTwins [] = ⊤
+HasNoTwins (one ∷ rest) = (is_one_of one rest ≡ false) × HasNoTwins rest
+
+-- A counted signal is never forgotten without a trace.
+abbrev IsKnown : (past : List Step) → (group signal : ℕ) → Type 0
+IsKnown past group signal =
+    (is_one_of signal (remembered group past) ≡ true) ⊎ Happened (Joined signal group) past
+
+stays_or_goes : (signal : ℕ) (gone all : List ℕ) → is_one_of signal all ≡ true
+    → (is_one_of signal (without gone all) ≡ true) ⊎ (is_one_of signal gone ≡ true)
+stays_or_goes signal gone [] none = absurd (grind (none))
+stays_or_goes signal gone (one ∷ rest) there =
+    by_first (eqb one signal) (is_one_of one gone) refl refl (stays_or_goes signal gone rest)
+  where
+    by_first : (is_it is_gone : Bool) → eqb one signal ≡ is_it → is_one_of one gone ≡ is_gone
+        → (is_one_of signal rest ≡ true → (is_one_of signal (without gone rest) ≡ true) ⊎ (is_one_of signal gone ≡ true))
+        → (is_one_of signal (without gone (one ∷ rest)) ≡ true) ⊎ (is_one_of signal gone ≡ true)
+    by_first true true is gone_too _ =
+        let same : one ≡ signal = grind (is) in
+        inr (subst (λ it. is_one_of it gone ≡ true) same gone_too)
+    by_first true false is kept _ = inl (grind (is, kept))
+    by_first false true is gone_too in_rest =
+        elim (in_rest (grind (there, is))) [ inl stays ↦ inl (grind (gone_too, stays)) | inr goes ↦ inr goes ]
+    by_first false false is kept in_rest =
+        elim (in_rest (grind (there, is))) [ inl stays ↦ inl (grind (kept, stays)) | inr goes ↦ inr goes ]
+
+counted_is_known : (world : World) (past : List Step) (group signal : ℕ) → Follows world past
+    → is_one_of signal (counted group past) ≡ true → IsKnown past group signal
+counted_is_known world _ group signal start none = absurd (grind (none))
+counted_is_known world _ group signal (next past (Joined _ _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Merged _ _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Connected _ _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Settled _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Finished _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Opened _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Granted _) so _) there =
+    elim (counted_is_known world past group signal so there) [ inl kept ↦ inl kept | inr was ↦ inr (inr was) ]
+counted_is_known world _ group signal (next past (Added new other forgets opens) so allowed) there =
+    by_group (eqb other group) (eqb new signal) refl refl (counted_is_known world past group signal so)
+  where
+    listed : other ≡ group → is_one_of signal forgets ≡ true → Happened (Joined signal group) past
+    listed is gone = subst (λ it. Happened (Joined signal it) past) is (allowed.8 signal gone)
+    by_group : (is_here is_new : Bool) → eqb other group ≡ is_here → eqb new signal ≡ is_new
+        → (is_one_of signal (counted group past) ≡ true → IsKnown past group signal)
+        → IsKnown (Added new other forgets opens ∷ past) group signal
+    by_group false _ is _ before =
+        elim (before (grind (there, is))) [ inl kept ↦ inl (grind (is, kept)) | inr was ↦ inr (inr was) ]
+    by_group true true is is_new _ = inl (grind (is, is_new))
+    by_group true false is is_new before =
+        elim (before (grind (there, is, is_new)))
+          [ inl kept ↦ elim (stays_or_goes signal forgets (remembered group past) kept)
+              [ inl stays ↦ inl (grind (is, stays)) | inr goes ↦ inr (inr (listed (grind (is)) goes)) ]
+          | inr was ↦ inr (inr was) ]
+
+-- A signal is never added to a group that has counted it.
+pub is_added_once : (world : World) (past : List Step) (signal group : ℕ) (forgets : List ℕ) (opens : Bool)
+    → Follows world past → IsAllowed world past (Added signal group forgets opens)
+    → is_one_of signal (counted group past) ≡ false
+is_added_once world past signal group forgets opens so allowed =
+    by_answer (is_one_of signal (counted group past)) refl
+  where
+    by_answer : (was : Bool) → is_one_of signal (counted group past) ≡ was
+        → is_one_of signal (counted group past) ≡ false
+    by_answer false is = is
+    by_answer true was =
+        let (_, look, question, first, then, unchanged, unknown, unlisted, _) = allowed in
+        let before = follows_earlier world look past (further look question past first then) so in
+        elim (counted_is_known world look group signal before
+            (subst (λ it. is_one_of signal it ≡ true) (sym unchanged) was))
+          [ inl kept ↦ absurd (grind (kept, unknown))
+          | inr listed ↦ absurd (unlisted (still_happened (Joined signal group) look question first listed)) ]
+
+-- The total count is exact: the list of what was counted has every signal at most once.
+pub no_signal_counts_twice : (world : World) (past : List Step) (group : ℕ) → Follows world past
+    → HasNoTwins (counted group past)
+no_signal_counts_twice world _ group start = tt
+no_signal_counts_twice world _ group (next past (Joined _ _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Merged _ _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Connected _ _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Settled _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Finished _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Opened _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Granted _) so _) = no_signal_counts_twice world past group so
+no_signal_counts_twice world _ group (next past (Added new other forgets opens) so allowed) =
+    by_group (eqb other group) refl (no_signal_counts_twice world past group so)
+  where
+    is_new : other ≡ group → is_one_of new (counted group past) ≡ false
+    is_new is = subst (λ it. is_one_of new (counted it past) ≡ false) is
+        (is_added_once world past new other forgets opens so allowed)
+    by_group : (is_here : Bool) → eqb other group ≡ is_here → HasNoTwins (counted group past)
+        → HasNoTwins (cond (eqb other group) (new ∷ counted group past) (counted group past))
+    by_group false is before = subst HasNoTwins (grind (is)) before
+    by_group true is before =
+        let whole : new ∷ counted group past ≡ cond (eqb other group) (new ∷ counted group past) (counted group past)
+          = grind (is) in
+        subst HasNoTwins whole (is_new (grind (is)), before)
+
+pub still_counted : (before now : List Step) (signal group : ℕ) → Earlier before now
+    → is_one_of signal (counted group before) ≡ true → is_one_of signal (counted group now) ≡ true
+still_counted before _ signal group (same _) was = was
+still_counted before _ signal group (later _ past (Joined _ _) then) was = still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Merged _ _) then) was = still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Connected _ _) then) was =
+    still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Settled _) then) was = still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Finished _) then) was = still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Opened _) then) was = still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Granted _) then) was = still_counted before past signal group then was
+still_counted before _ signal group (later _ past (Added _ _ _ _) then) was =
+    grind (still_counted before past signal group then was)
+
+-- What was counted at some moment was added before that moment, because it is added only once.
+pub was_added_before : (world : World) (before now : List Step) (signal group : ℕ) (forgets : List ℕ) (opens : Bool)
+    → Follows world now → Earlier before now → is_one_of signal (counted group before) ≡ true
+    → Happened (Added signal group forgets opens) now → Happened (Added signal group forgets opens) before
+was_added_before world before _ signal group forgets opens so (same _) _ added = added
+was_added_before world before _ signal group forgets opens (next _ _ so _) (later _ past step then) was (inr added) =
+    was_added_before world before past signal group forgets opens so then was added
+was_added_before world before _ signal group forgets opens (next _ _ so allowed) (later _ past step then) was (inl is) =
+    let once = is_added_once world past signal group forgets opens so (subst (IsAllowed world past) is allowed) in
+    absurd (grind (once, still_counted before past signal group then was))

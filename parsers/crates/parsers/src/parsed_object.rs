@@ -1,15 +1,17 @@
-use siem_contracts::decisions::ParsedRecord;
+use siem_contracts::decisions::{ParsedRecord, RecordState};
 use siem_contracts::identity::event_id;
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::{
     EnvelopeHeader, Event, GroupField, Id, NonEmptyText, ParseFailure, ParseFailureState,
-    RawObjectRef, TimeWindow, Timestamp,
+    RawObjectRef, RecordStates, TimeWindow, Timestamp,
 };
 
 use crate::entities::entities;
 use crate::fingerprint::fingerprint;
 use crate::parse_services::version_1;
+use crate::repair::Causes;
 use crate::runtime::ParsedEvent;
+use crate::sandbox::RecordResult;
 use crate::worker::ParserVersion;
 
 const MAX_ERROR_CHARACTERS: usize = 1_000;
@@ -18,6 +20,7 @@ const MAX_ERROR_CHARACTERS: usize = 1_000;
 pub(crate) struct ParsedObject {
     pub events: Vec<Event>,
     pub failures: Vec<ParseFailure>,
+    pub causes: Causes,
     /// Which records gave how many of the events.
     pub parsed: Vec<ParsedRecord>,
     pub parser_id: Id,
@@ -26,9 +29,21 @@ pub(crate) struct ParsedObject {
     pub bytes: u64,
 }
 
-/// Every record becomes at least one event or a failure. There is at least one record.
-pub(crate) fn parse_object(
+impl ParsedObject {
+    pub fn record_states(&self) -> RecordStates {
+        let mut states = vec![RecordState::Pending; self.parsed.len() + self.failures.len()];
+        for record in &self.parsed {
+            let index = usize::try_from(record.record_index).expect("records fit in memory");
+            states[index] = RecordState::Parsed;
+        }
+        states.into_iter().collect()
+    }
+}
+
+/// Every record becomes at least one event or a failure. There is at least one record, and a result for each.
+pub(crate) fn to_parsed_object(
     records: Vec<(EnvelopeHeader, RawRecord)>,
+    results: Vec<RecordResult>,
     reference: &RawObjectRef,
     version: &ParserVersion,
     group_fields: &[GroupField],
@@ -36,6 +51,7 @@ pub(crate) fn parse_object(
     let mut parsed = ParsedObject {
         events: Vec::new(),
         failures: Vec::new(),
+        causes: Causes::default(),
         parsed: Vec::new(),
         parser_id: version.parser_id.clone(),
         promotion_seq: version.promotion_seq,
@@ -45,11 +61,8 @@ pub(crate) fn parse_object(
             .map(|(_, record)| record.body.len() as u64)
             .sum(),
     };
-    for (record_index, (header, record)) in (0..).zip(records) {
-        let result = match &version.parser {
-            Ok(parser) => parser.parse(&record),
-            Err(reason) => Err(reason.clone()),
-        };
+    assert_eq!(records.len(), results.len(), "a record has no result");
+    for (record_index, ((header, record), result)) in (0..).zip(records.into_iter().zip(results)) {
         match result {
             Ok(events) => {
                 parsed.parsed.push(ParsedRecord {
@@ -62,7 +75,8 @@ pub(crate) fn parse_object(
                 parsed.events.extend(events);
             }
             Err(error) => {
-                let failure = to_failure(record_index, &error, header, reference, version);
+                let failure = to_failure(record_index, &error, &header, reference, version);
+                parsed.causes.add(&failure, &header, &record);
                 parsed.failures.push(failure);
             }
         }
@@ -98,17 +112,17 @@ fn to_event(
 fn to_failure(
     record_index: u64,
     error: &str,
-    header: EnvelopeHeader,
+    header: &EnvelopeHeader,
     reference: &RawObjectRef,
     version: &ParserVersion,
 ) -> ParseFailure {
     let shown: String = error.chars().take(MAX_ERROR_CHARACTERS).collect();
     ParseFailure {
         schema_version: version_1(),
-        trace_id: header.trace_id,
+        trace_id: header.trace_id.clone(),
         raw_object_id: reference.raw_object_id.clone(),
         record_index,
-        record_id: header.record_id,
+        record_id: header.record_id.clone(),
         source_id: reference.source_id.clone(),
         parser_id: version.parser_id.clone(),
         fingerprint: fingerprint(&version.parser_id, error),

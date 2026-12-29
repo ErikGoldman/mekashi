@@ -4,10 +4,11 @@
 //! may or may not have happened, so callers must be able to repeat it.
 
 use async_trait::async_trait;
+use serde_json::Value;
 
 use crate::{
-    BlobPath, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest, QueryEstimate, QueryPage,
-    QueryRequest, QueryStatus, Result, SpendContext, Timestamp,
+    BlobPath, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest, NonEmptyText,
+    QueryEstimate, QueryPage, QueryRequest, QueryStatus, Result, SpendContext, Timestamp,
 };
 
 /// A queue message must be smaller than this. Larger content travels as a blob path.
@@ -155,10 +156,31 @@ pub trait QueryEngine: Send + Sync {
     async fn cancel(&self, query_id: &Id) -> Result<()>;
 }
 
-/// Refuses a call that could cost more than its `max_cost_microusd`, and records what it costs.
+/// Refuses a call that could cost more than its `max_cost_microusd`, and records what it costs. A retryable
+/// error means that no provider answered.
 #[async_trait]
 pub trait ModelGateway: Send + Sync {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome>;
+    /// Whether a model may answer the request. It spends nothing. Work that waits can stay where it is without
+    /// one. As with `complete`, people hear of it if there is none.
+    async fn can_ask(&self, request: &ModelRequest) -> Result<bool>;
+}
+
+/// What one paid call cost.
+#[derive(Clone, Debug)]
+pub struct Payment {
+    pub cost: Microusd,
+    /// The registered name of the model, if a model was paid.
+    pub model_name: Option<NonEmptyText>,
+}
+
+impl From<Microusd> for Payment {
+    fn from(cost: Microusd) -> Self {
+        Self {
+            cost,
+            model_name: None,
+        }
+    }
 }
 
 /// Counts spending and alerts at the user's thresholds. It never stops work.
@@ -167,14 +189,22 @@ pub trait ModelGateway: Send + Sync {
 /// something else.
 #[async_trait]
 pub trait Budget: Send + Sync {
-    /// Call it after spending. A repeated call can count a cost twice, which only makes an alert
+    /// Call it after each payment. A repeated call counts as another payment, which only makes an alert
     /// early. If it fails, the caller raises an alarm and keeps the result that it paid for.
-    async fn record(&self, context: &SpendContext, cost: Microusd) -> Result<()>;
+    async fn record(&self, context: &SpendContext, payment: &Payment) -> Result<()>;
 }
 
 #[async_trait]
 pub trait Secrets: Send + Sync {
     async fn get(&self, name: &str) -> Result<String>;
+}
+
+/// Posts JSON to an address that a person chose.
+#[async_trait]
+pub trait Webhooks: Send + Sync {
+    /// Succeeds only if the receiver accepted the body. After any error the receiver may still have it. No
+    /// error names `url`, because whoever has the address can post to it.
+    async fn post(&self, url: &str, authorization: Option<&str>, body: &Value) -> Result<()>;
 }
 
 pub trait Clock: Send + Sync {

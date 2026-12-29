@@ -1,0 +1,15 @@
+{
+  "rule_id": "aws_account_details_read",
+  "rule_version": 1,
+  "title": "Someone listed every user, role and policy of an account",
+  "source_id": "cloudtrail",
+  "severity": "low",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "fields": {
+      "api.service.name": "iam.amazonaws.com",
+      "api.operation": "GetAccountAuthorizationDetails"
+    }
+  }
+}

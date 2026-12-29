@@ -34,6 +34,11 @@
       "type": "string",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
     },
+    "RecordStates": {
+      "description": "One letter per record of a raw object, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.",
+      "type": "string",
+      "pattern": "^[wpd]*$"
+    },
     "BlobPath": {
       "description": "A blob path under one of the prefixes in the storage layout.",
       "type": "string",

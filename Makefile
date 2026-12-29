@@ -2,7 +2,7 @@
 # rustup installs cargo here, which is not always on the PATH.
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
-.PHONY: local setup setup-core stages check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports chaos
+.PHONY: local setup setup-core stages check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports chaos planted-bugs
 
 local: stages
 	uv sync --all-packages --locked --quiet
@@ -16,9 +16,9 @@ setup:
 setup-core:
 	core/setup.sh
 
-# The programs that run a stage. Needs `make setup-core` once.
+# The programs that the pipeline uses. Needs `make setup-core` once.
 stages:
-	cd core && bazel build //batcher //parse_worker //committer
+	cd core && bazel build //batcher //parse_worker //committer //detector //scorer //group_reviewer //investigator //silence_check //slow_attack //volume_check //query_route //spend_counter //parser_promotion //parser_repairer //alerter //raw_retention //record_marker //model_choice //case_status //inbox_cleanup
 
 check: check-generated check-rust check-python check-typescript check-cloud-imports
 
@@ -46,6 +46,10 @@ check-typescript:
 # Disturbs every call between processes in many more ways than `make check` does.
 chaos: stages
 	CHAOS_RUNS=$${CHAOS_RUNS:-2000} cargo test --locked -p local-pipeline --test chaos
+
+# Breaks each invariant of the spec in a copy of the code, and fails if no test notices.
+planted-bugs: stages
+	uv run planted-bugs $(BUGS)
 
 check-cloud-imports:
 	uv run check-cloud-imports

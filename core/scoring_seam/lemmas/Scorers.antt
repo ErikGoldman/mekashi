@@ -1,0 +1,315 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.scoring.specs as scoring
+from Rattle.scoring.specs use
+    Batch, CanAdd, CanFile, CanOpen, CanSettle, Counts, Fact, Group, IsFinished, OtherCases, are_all_one_case,
+    are_connected, are_one_case, contains, has_no_case, is_counted
+use Rattle.scoring.specs.Lemmas.Meaning as known
+from Rattle.scoring.specs.Lemmas.Meaning use a_granted_request_has_a_case, finished_is_followed_up, one_case_is_real
+from Rattle.shared_groups.specs use
+    Added, AreOneCase, Connected, Earlier, Finished, Follows, Granted, HasCase, Happened, IsAllowed, IsFollowedUp,
+    Joined, Leads, Merged, Opened, Settled, Step, World, counted, here, is_one_of, next, onward, remembered, same,
+    start, without
+from Rattle.shared_groups.specs.Lemmas.Counting use still_counted
+from Rattle.shared_groups.specs.Lemmas.Past use still_has_case, was_allowed
+from Rattle.scoring_seam.specs use AreTrue, Glance, HasJoinedAll, IsSeen, IsTrue, Message
+from Rattle.scoring_seam.specs.Lemmas.Facts use contained_is_known
+from Rattle.scoring_seam.specs.Lemmas.Runs use Runs, is_sound
+
+-- ---- What the program concludes about cases is true
+
+goes_further : (past : List Step) (case middle root : ℕ) → Leads past case middle → Happened (Merged middle root) past
+    → Leads past case root
+goes_further past case _ root (here _) was = onward case root root was (here root)
+goes_further past case middle root (onward _ parent _ first rest) was =
+    onward case parent root first (goes_further past parent middle root rest was)
+
+as_in_the_world : (world : World) (about : Message world) (past : List Step) (log : List Fact) (case root : ℕ)
+    → AreTrue world about past log → known.Leads log case root → Leads past case root
+as_in_the_world world about past log case _ all (known.here _) = here case
+as_in_the_world world about past log case root all (known.onward _ middle _ so_far merged) =
+    goes_further past case middle root (as_in_the_world world about past log case middle all so_far)
+      (all (scoring.Merged middle root) merged)
+
+pub data IsOneOf (case : ℕ) : List ℕ → Type 0 where
+  is_first : (rest : List ℕ) → IsOneOf case (case ∷ rest)
+  is_later : (other : ℕ) (rest : List ℕ) → IsOneOf case rest → IsOneOf case (other ∷ rest)
+
+each_is_one : (log : List Fact) (case other : ℕ) (others : List ℕ) → are_all_one_case log case others ≡ true
+    → IsOneOf other others → are_one_case log case other ≡ true
+each_is_one log case other _ all (is_first rest) = grind (all)
+each_is_one log case other _ all (is_later _ rest inside) = each_is_one log case other rest (grind (all)) inside
+
+are_one : (world : World) (about : Message world) (past : List Step) (log : List Fact) (case other : ℕ)
+    (others : List ℕ) → AreTrue world about past log → are_all_one_case log case others ≡ true → IsOneOf other others
+    → AreOneCase past case other
+are_one world about past log case other others all same_case inside =
+    let (root, from_a, from_b) = one_case_is_real log case other (each_is_one log case other others same_case inside) in
+
+    ( root, as_in_the_world world about past log case root all from_a
+    , as_in_the_world world about past log other root all from_b )
+
+each_is_connected : (log : List Fact) (place count number : ℕ) → are_connected log place count ≡ true → number < count
+    → contains log (scoring.Connected place (number + 1)) ≡ true
+each_is_connected log place zero number all none = absurd (omega none)
+each_is_connected log place (suc count) number all inside =
+    elim (last_or_before)
+      [ inl it ↦ subst (λ other. contains log (scoring.Connected place (other + 1)) ≡ true) (sym it) (grind (all))
+      | inr before ↦ each_is_connected log place count number (grind (all)) before ]
+  where
+    last_or_before : (number ≡ count) ⊎ (number < count)
+    last_or_before = grind (inside)
+
+-- ---- Whatever the group remembers or lists was counted
+
+was_there : (signal : ℕ) (gone all : List ℕ) → is_one_of signal (without gone all) ≡ true → is_one_of signal all ≡ true
+was_there signal gone [] none = none
+was_there signal gone (one ∷ rest) is = by_gone (is_one_of one gone) refl (was_there signal gone rest)
+  where
+    by_gone : (is_gone : Bool) → is_one_of one gone ≡ is_gone
+        → (is_one_of signal (without gone rest) ≡ true → is_one_of signal rest ≡ true)
+        → is_one_of signal (one ∷ rest) ≡ true
+    by_gone true so in_rest = grind (is, so, in_rest)
+    by_gone false so in_rest = grind (is, so, in_rest)
+
+remembered_is_counted : (group signal : ℕ) (past : List Step) → is_one_of signal (remembered group past) ≡ true
+    → is_one_of signal (counted group past) ≡ true
+remembered_is_counted group signal [] none = none
+remembered_is_counted group signal (Added one other forgets _ ∷ past) is =
+    grind (is, remembered_is_counted group signal past, was_there signal forgets (remembered group past))
+remembered_is_counted group signal (Joined _ _ ∷ past) is = remembered_is_counted group signal past is
+remembered_is_counted group signal (Merged _ _ ∷ past) is = remembered_is_counted group signal past is
+remembered_is_counted group signal (Connected _ _ ∷ past) is = remembered_is_counted group signal past is
+remembered_is_counted group signal (Settled _ ∷ past) is = remembered_is_counted group signal past is
+remembered_is_counted group signal (Finished _ ∷ past) is = remembered_is_counted group signal past is
+remembered_is_counted group signal (Opened _ ∷ past) is = remembered_is_counted group signal past is
+remembered_is_counted group signal (Granted _ ∷ past) is = remembered_is_counted group signal past is
+
+joined_is_counted : (world : World) (past : List Step) (signal group : ℕ) → Follows world past
+    → Happened (Joined signal group) past → is_one_of signal (counted group past) ≡ true
+joined_is_counted world past signal group so was =
+    let (before, then, is) = was_allowed world (Joined signal group) past so was in
+    still_counted before past signal group then is
+
+-- ---- Many scorers
+
+-- The database changes a group only if nobody else did since the look.
+abbrev pub IsUnchanged : (group : ℕ) → (look past : List Step) → Type 0
+IsUnchanged group look past = (counted group look ≡ counted group past) × (HasCase group past → HasCase group look)
+
+-- The service has found all cases of the groups that a signal is in. The scorer knew by then that its own group has one.
+abbrev pub HasFound : (world : World) → Message world → (past : List Step) → OtherCases → Type 0
+HasFound world about past others =
+    (search : List Step) × (batch : Batch) × (at : Glance) × (case : ℕ) × Earlier search past
+    × Runs world about search batch at × (contains batch.log (scoring.HasCase others.group case) ≡ true)
+    × ((other : ℕ) → world.IsIn (about.member others.group others.signal) other → HasCase other search
+      → IsOneOf (world.case_of other) others.cases)
+
+-- Any number of scorers, and any number of messages for each. Every step of one needs what the contracts of the program
+-- ask for. What else is written here is what the services and the database promise.
+pub data Scoring (world : World) : (past : List Step) → Type 0 where
+  begins : Scoring world []
+  adds : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (seen : Group) (counts : Counts)
+      (rank : ℕ) (opens : Bool) → Scoring world past → Runs world about past batch at → batch.seen ≡ Some seen
+      → CanAdd batch counts rank opens → seen.place < about.count
+      → IsUnchanged (about.group_at seen.place) at.look past
+      → Scoring world (Added about.signal (about.group_at seen.place) at.forgets opens ∷ past)
+  opens_case : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (seen : Group)
+      → Scoring world past → Runs world about past batch at → batch.seen ≡ Some seen → CanOpen batch
+      → IsUnchanged (about.group_at seen.place) at.look past
+      → Scoring world (Opened (about.group_at seen.place) ∷ past)
+  joins : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (place : ℕ) → Scoring world past
+      → Runs world about past batch at → is_counted batch place ≡ true
+      → Scoring world (Joined about.signal (about.group_at place) ∷ past)
+  -- The database writes a parent only if there is none.
+  merges : (past : List Step) (case parent : ℕ) → Scoring world past → parent < case
+      → ((other : ℕ) → Happened (Merged case other) past → ⊥) → Scoring world (Merged case parent ∷ past)
+  connects : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (others : OtherCases) (case : ℕ)
+      → Scoring world past → Runs world about past batch at → HasFound world about past others
+      → CanFile batch others case
+      → Scoring world (Connected (about.member others.group others.signal) (about.group_at others.group) ∷ past)
+  settles : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (place members : ℕ)
+      → Scoring world past → Runs world about past batch at → CanSettle batch place members
+      → Scoring world (Settled (about.group_at place) ∷ past)
+  -- A new signal. The service has named all its groups.
+  finishes : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) → Scoring world past
+      → Runs world about past batch at → IsFinished batch
+      → ((signal : scoring.Signal) → batch.signal ≡ Some signal → signal.needs_case ≡ false)
+      → ((group : ℕ) → world.IsIn about.signal group → (place : ℕ) × (place < about.count)
+          × (about.group_at place ≡ group))
+      → Scoring world (Finished about.signal ∷ past)
+  -- A review asked for a case.
+  grants : (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (place : ℕ) → Scoring world past
+      → Runs world about past batch at → IsFinished batch
+      → ((signal : scoring.Signal) → batch.signal ≡ Some signal → signal.needs_case ≡ true) → place < about.count
+      → Scoring world (Granted (about.group_at place) ∷ past)
+
+-- ---- What the program must know before each step is what the rules ask for
+
+may_add : (world : World) (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (seen : Group)
+    (counts : Counts) (rank : ℕ) (opens : Bool) → Runs world about past batch at → batch.seen ≡ Some seen
+    → CanAdd batch counts rank opens → seen.place < about.count → IsUnchanged (about.group_at seen.place) at.look past
+    → IsAllowed world past (Added about.signal (about.group_at seen.place) at.forgets opens)
+may_add world past about batch at seen counts rank opens so_far is
+    (same_seen, _, is_too, _, not_remembered, no_member, ready, _, _, _) inside (unchanged, _) =
+    let (_, truth, _) = is_sound world about past batch at so_far in
+    let (first, remembers, _, not_there, _, listed) = subst (IsSeen world about past at) is truth in
+    let it_is : same_seen ≡ seen = grind (is, is_too) in
+    let (question, after_look, till, none) = not_there (grind (it_is, no_member)) in
+    ( about.is_in seen.place inside, at.look, question, after_look, till, unchanged
+    , grind (remembers, it_is, not_remembered), none, listed (grind (it_is, ready)) )
+
+may_open : (world : World) (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (seen : Group)
+    → Runs world about past batch at → batch.seen ≡ Some seen → CanOpen batch
+    → IsUnchanged (about.group_at seen.place) at.look past → HasCase (about.group_at seen.place) past → ⊥
+may_open world past about batch at seen so_far is (same_seen, _, is_too, _, _, none) (_, unchanged) has =
+    let (_, truth, _) = is_sound world about past batch at so_far in
+    let (_, _, no_case, _, _, _) = subst (IsSeen world about past at) is truth in
+    no_case (grind (is, is_too, none)) (unchanged has)
+
+may_join : (world : World) (past : List Step) (about : Message world) (batch : Batch) (at : Glance) (place : ℕ)
+    → Follows world past → Runs world about past batch at → is_counted batch place ≡ true
+    → is_one_of about.signal (counted (about.group_at place) past) ≡ true
+may_join world past about batch at place so so_far is_known =
+    by_look batch.seen (is_sound world about past batch at so_far).1 is_known
+  where
+    by_look : (seen : Option Group) → IsSeen world about past at seen
+        → scoring.shows_counted seen place ≡ true → is_one_of about.signal (counted (about.group_at place) past) ≡ true
+    by_look None _ wrong = absurd (grind (wrong))
+    by_look (Some seen) (first, remembers, _, _, there, _) shows =
+        let its_place : seen.place ≡ place = grind (shows) in
+        subst (λ it. is_one_of about.signal (counted (about.group_at it) past) ≡ true) its_place
+          (by_way seen.remembers_it refl first remembers there (grind (shows)))
+      where
+        by_way : (remembers_it : Bool) → seen.remembers_it ≡ remembers_it → Earlier at.look past
+            → seen.remembers_it ≡ is_one_of about.signal (remembered (about.group_at seen.place) at.look)
+            → (seen.is_member ≡ Some true → Happened (Joined about.signal (about.group_at seen.place)) past)
+            → (remembers_it || scoring.is_true seen.is_member) ≡ true
+            → is_one_of about.signal (counted (about.group_at seen.place) past) ≡ true
+        by_way true so_it_is first remembers _ _ =
+            still_counted at.look past about.signal (about.group_at seen.place) first
+              (remembered_is_counted (about.group_at seen.place) about.signal at.look (grind (so_it_is, remembers)))
+        by_way false _ _ _ there says =
+            joined_is_counted world past about.signal (about.group_at seen.place) so
+              (there (is_member seen.is_member says))
+          where
+            is_member : (answer : Option Bool) → scoring.is_true answer ≡ true → answer ≡ Some true
+            is_member (Some true) _ = refl
+            is_member (Some false) wrong = absurd (grind (wrong))
+            is_member None wrong = absurd (grind (wrong))
+
+may_connect : (world : World) (past : List Step) (about : Message world) (batch : Batch) (at : Glance)
+    (others : OtherCases) (case : ℕ) → Runs world about past batch at → HasFound world about past others
+    → CanFile batch others case
+    → IsAllowed world past (Connected (about.member others.group others.signal) (about.group_at others.group))
+may_connect world past about batch at others case so_far
+    (search, asker, asked_at, asked_case, first, asking, had, finds)
+    (has_case, same_case) =
+    let (all, _, _) = is_sound world about past batch at so_far in
+    let (then, _, _) = is_sound world about search asker asked_at asking in
+    let own : Fact = scoring.HasCase others.group asked_case in
+    let (has, _) = then own (contained_is_known asker.log own had) in
+    let known_case : Fact = scoring.HasCase others.group case in
+    let (_, is) = all known_case (contained_is_known batch.log known_case has_case) in
+    ( search, first, has
+    , λ other is_in other_has. subst (λ it. AreOneCase past it (world.case_of other)) is
+        (are_one world about past batch.log case (world.case_of other) others.cases all same_case
+          (finds other is_in other_has)) )
+
+may_settle : (world : World) (past : List Step) (about : Message world) (batch : Batch) (at : Glance)
+    (place members : ℕ) → Runs world about past batch at → CanSettle batch place members
+    → IsAllowed world past (Settled (about.group_at place))
+may_settle world past about batch at place members so_far (is_listed, connected) =
+    let (all, _, _) = is_sound world about past batch at so_far in
+    let own : Fact = scoring.Listed place members in
+    let (list, first, has, covers) = all own (contained_is_known batch.log own is_listed) in
+    ( list, first, has
+    , λ signal joined.
+        let (number, inside, is) = covers signal joined in
+        let it : Fact = scoring.Connected place (number + 1) in
+        subst (λ one. Happened (Connected one (about.group_at place)) past) is
+          (all it (contained_is_known batch.log it
+              (each_is_connected batch.log place members number connected inside))) )
+
+what_is_finished : (world : World) (past : List Step) (about : Message world) (batch : Batch) (at : Glance)
+    (needs_case : Bool) → Runs world about past batch at → IsFinished batch
+    → ((signal : scoring.Signal) → batch.signal ≡ Some signal → signal.needs_case ≡ needs_case)
+    → scoring.are_finished batch.log needs_case about.count ≡ true
+what_is_finished world past about batch at needs_case so_far finished needs =
+    let (_, _, (signal, is, count)) = is_sound world about past batch at so_far in
+    grind (finished, is, count, needs signal is)
+
+pub keeps_the_rules : (world : World) (past : List Step) → Scoring world past → Follows world past
+keeps_the_rules world _ begins = start
+keeps_the_rules world _ (adds past about batch at seen counts rank opens before so_far is can inside unchanged) =
+    next past _ (keeps_the_rules world past before)
+      (may_add world past about batch at seen counts rank opens so_far is can inside unchanged)
+keeps_the_rules world _ (opens_case past about batch at seen before so_far is can unchanged) =
+    next past _ (keeps_the_rules world past before) (may_open world past about batch at seen so_far is can unchanged)
+keeps_the_rules world _ (joins past about batch at place before so_far is_known) =
+    let so = keeps_the_rules world past before in
+    next past _ so (may_join world past about batch at place so so_far is_known)
+keeps_the_rules world _ (merges past case parent before older none) =
+    next past _ (keeps_the_rules world past before) (older, none)
+keeps_the_rules world _ (connects past about batch at others case before so_far found can) =
+    next past _ (keeps_the_rules world past before) (may_connect world past about batch at others case so_far found can)
+keeps_the_rules world _ (settles past about batch at place members before so_far can) =
+    next past _ (keeps_the_rules world past before) (may_settle world past about batch at place members so_far can)
+keeps_the_rules world _ (finishes past about batch at before so_far finished is_new covers) =
+    next past _ (keeps_the_rules world past before) each
+  where
+    all : AreTrue world about past batch.log
+    all = (is_sound world about past batch at so_far).0
+
+    done : (place : ℕ) → place < about.count
+        → (contains batch.log (scoring.Joined place) ≡ true)
+          × (known.WaitsForReview batch.log place ⊎ known.IsInCase batch.log place)
+    done place inside =
+        finished_is_followed_up batch.log about.count place
+          (what_is_finished world past about batch at false so_far finished is_new) inside
+
+    joined : (place : ℕ) → place < about.count → Happened (Joined about.signal (about.group_at place)) past
+    joined place inside =
+        all (scoring.Joined place) (contained_is_known batch.log (scoring.Joined place) (done place inside).0)
+
+    everywhere : (look : List Step) → HasJoinedAll world about look → (other : ℕ) → world.IsIn about.signal other
+        → Happened (Joined about.signal other) look
+    everywhere look every other is_in =
+        let (place, inside, is) = covers other is_in in
+        subst (λ it. Happened (Joined about.signal it) look) is (every place inside)
+
+    follow_up : (place : ℕ) → known.WaitsForReview batch.log place ⊎ known.IsInCase batch.log place
+        → IsFollowedUp world about.signal (about.group_at place) past
+    follow_up place (inl (no_case, _)) =
+        let own : Fact = scoring.HasNoCase place in
+        let (look, first, every, none) = all own (contained_is_known batch.log own no_case) in
+        (look, first, everywhere look every, inl none)
+    follow_up place (inr (connected, settled, _)) =
+        let own : Fact = scoring.Connected place 0 in
+        let its_own = subst (λ it. Happened (Connected it (about.group_at place)) past) (about.is_own place)
+            (all own (contained_is_known batch.log own connected)) in
+        ( past, same past, everywhere past joined
+        , inr (its_own, all (scoring.Settled place) (contained_is_known batch.log (scoring.Settled place) settled)) )
+
+    each : IsAllowed world past (Finished about.signal)
+    each group is_in =
+        let (place, inside, is) = covers group is_in in
+        subst (λ it. Happened (Joined about.signal it) past × IsFollowedUp world about.signal it past) is
+          (joined place inside, follow_up place (done place inside).1)
+keeps_the_rules world _ (grants past about batch at place before so_far finished is_asked inside) =
+    let (all, _, _) = is_sound world about past batch at so_far in
+    let (_, settled, _) = a_granted_request_has_a_case batch.log about.count place
+        (what_is_finished world past about batch at true so_far finished is_asked) inside in
+    next past _ (keeps_the_rules world past before)
+      (all (scoring.Settled place) (contained_is_known batch.log (scoring.Settled place) settled))

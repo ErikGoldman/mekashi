@@ -61,7 +61,7 @@
     "name": "model: a planned output is returned and paid for",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}},
       {"op": "budget.spent", "args": {}, "returns": 9},
       {"op": "model.request_count", "args": {}, "returns": 1}
     ]
@@ -71,7 +71,7 @@
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
       {"op": "model.remove_models", "args": {"task": "group_review"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "no_usable_model", "reason": "no model is assigned"}},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "returns": {"outcome": "no_usable_model", "reason": "no model is assigned"}},
       {"op": "model.request_count", "args": {}, "returns": 0},
       {"op": "budget.spent", "args": {}, "returns": 0}
     ]
@@ -80,9 +80,9 @@
     "name": "model: outputs are planned per task",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "parser_repair", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "permanent"},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "parser_repair", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "fails": "permanent"},
       {"op": "budget.spent", "args": {}, "returns": 0},
-      {"op": "model.complete", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
+      {"op": "model.complete", "args": {"context": {"request_id": "r2", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
     ]
   },
   {
@@ -90,9 +90,9 @@
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
       {"op": "faults.fail_next", "args": {"operation": "model.complete", "kind": "retryable", "timing": "before"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "fails": "retryable"},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "fails": "retryable"},
       {"op": "budget.spent", "args": {}, "returns": 0},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
     ]
   },
   {
@@ -116,7 +116,7 @@
     "name": "model: a call that could cost too much never reaches a model",
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 6}, "fails": "permanent"},
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 6}, "fails": "permanent"},
       {"op": "model.request_count", "args": {}, "returns": 0},
       {"op": "budget.spent", "args": {}, "returns": 0}
     ]
@@ -126,7 +126,7 @@
     "steps": [
       {"op": "model.given_output", "args": {"task": "group_review", "output": {"escalate": true, "note": null}, "cost": 9}},
       {"op": "faults.fail_next", "args": {"operation": "budget.record", "kind": "retryable", "timing": "before"}},
-      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
+      {"op": "model.complete", "args": {"context": {"request_id": "r1", "trace_id": "00000000000000000000000000000000", "stage": "investigate"}, "purpose": "group_review", "input": {"instructions": "Review.", "untrusted": []}, "output_schema": {"type": "object"}, "max_output_tokens": 1000, "max_cost_microusd": 100}, "returns": {"outcome": "completed", "output": {"escalate": true, "note": null}, "cost_microusd": 9}}
     ]
   }
 ]

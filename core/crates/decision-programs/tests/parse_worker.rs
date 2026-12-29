@@ -73,7 +73,7 @@ impl Services<Parsing> for Service {
                 assert!(is_accounted_for(&self.cases[self.current]));
                 3
             }
-            AnnounceFailures => 4,
+            NoteFailures => 4,
             SaveEvents => 5,
             AnnounceEvents => 6,
             CountRecords => 7,

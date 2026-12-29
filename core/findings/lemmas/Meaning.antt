@@ -1,0 +1,79 @@
+-- What people hear of, however often somebody looks and wherever a process stops.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.findings.specs use Finding, is_long_ago, judge
+
+-- What the service notes after a look. It sends the signal about a finding only once this is stored.
+abbrev pub after_look : Option Finding → (now pause : ℕ) → (is_there : Bool) → Option Finding
+after_look finding now pause is_there =
+    cond (eqb (judge finding now pause is_there) 2) (Some (record { found_at = now; is_told = false })) finding
+
+-- ---- One look
+
+pub nothing_there_is_never_found : (finding : Option Finding) (now pause : ℕ) → judge finding now pause false ≢ 2
+nothing_there_is_never_found None now pause = grind
+nothing_there_is_never_found (Some finding) now pause = grind
+
+pub an_answer_is_small : (finding : Option Finding) (now pause : ℕ) (is_there : Bool)
+    → judge finding now pause is_there ≤ 2
+an_answer_is_small None now pause is_there = grind
+an_answer_is_small (Some finding) now pause is_there = grind
+
+pub the_first_is_found : (now pause : ℕ) → judge None now pause true ≡ 2
+the_first_is_found now pause = refl
+
+-- Also after an earlier finding, once people heard of that and the pause is over.
+pub another_is_found : (finding : Finding) (now pause : ℕ) → finding.is_told ≡ true
+    → finding.found_at + pause ≤ now → judge (Some finding) now pause true ≡ 2
+another_is_found finding now pause told over = grind (told, over)
+
+-- So people hear of it, even if this process stops before the signal was sent.
+pub a_finding_waits_until_it_is_told : (finding : Finding) (now pause : ℕ) (is_there : Bool)
+    → finding.is_told ≡ false
+    → (judge (Some finding) now pause is_there ≡ 1) × (after_look (Some finding) now pause is_there ≡ Some finding)
+a_finding_waits_until_it_is_told finding now pause is_there untold = grind (untold)
+
+-- ---- Many looks
+
+-- How the note about one thing changes.
+pub data Goes (pause : ℕ) (note : Option Finding) : (now : Option Finding) → Type 0 where
+  nothing : Goes pause note note
+  looked : (before : Option Finding) (now : ℕ) (is_there : Bool) → Goes pause note before
+      → Goes pause note (after_look before now pause is_there)
+  told : (found_at : ℕ) (was_told : Bool)
+      → Goes pause note (Some (record { found_at = found_at; is_told = was_told }))
+      → Goes pause note (Some (record { found_at = found_at; is_told = true }))
+
+abbrev IsSameOrLater : (pause found_at : ℕ) → (now : Option Finding) → Type 0
+IsSameOrLater pause found_at None = ⊥
+IsSameOrLater pause found_at (Some finding) = (finding.found_at ≡ found_at) ⊎ (found_at + pause ≤ finding.found_at)
+
+after_one_look : (pause found_at : ℕ) (before : Option Finding) (now : ℕ) (is_there : Bool)
+    → IsSameOrLater pause found_at before → IsSameOrLater pause found_at (after_look before now pause is_there)
+after_one_look pause found_at None now is_there none = absurd none
+after_one_look pause found_at (Some finding) now is_there so_far = grind (so_far)
+
+always : (pause found_at : ℕ) (is_told : Bool) (now : Option Finding)
+    → Goes pause (Some (record { found_at = found_at; is_told = is_told })) now → IsSameOrLater pause found_at now
+always pause found_at is_told _ nothing = inl refl
+always pause found_at is_told _ (looked before now is_there past) =
+    after_one_look pause found_at before now is_there (always pause found_at is_told before past)
+always pause found_at is_told _ (told other was_told past) =
+    always pause found_at is_told (Some (record { found_at = other; is_told = was_told })) past
+
+-- The signal is named by the thing and the time of the finding. So two signals about one thing are apart by the pause.
+pub findings_are_apart : (pause found_at : ℕ) (is_told : Bool) (later : Finding)
+    → Goes pause (Some (record { found_at = found_at; is_told = is_told })) (Some later)
+    → (later.found_at ≡ found_at) ⊎ (found_at + pause ≤ later.found_at)
+findings_are_apart pause found_at is_told later goes = always pause found_at is_told (Some later) goes

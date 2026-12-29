@@ -1,0 +1,156 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.case_spending.specs as protocol
+from Rattle.case_spending.specs.Lemmas.Limit use a_case_never_costs_more
+from Rattle.investigating.specs use Asks, Queries, Wish, query_cost, question_cost
+from Rattle.spending_seam.specs use
+    CanPay, CanReserve, Costs, HasLooked, Investigation, Purse, Run, Spending, after_reserving, all_paid, fails,
+    it_paid, it_wrote, looked, looks, loses, pays, purse, reserves, runs, start, works
+
+-- ---- What is true of each investigation
+
+-- The program never counts on more money than it has written, and never forgets what it paid.
+abbrev IsCareful : (limit : ℕ) → Purse → Type 0
+IsCareful limit it =
+    (it.case.money.reserved ≤ it.run.written) × (it.run.found + it.run.paid ≤ it.case.money.spent)
+    × (it.case.request.limit ≡ limit)
+
+abbrev IsKnown : (total version : ℕ) → Purse → Type 0
+IsKnown total version it = (it.seen ≤ version) × (it.seen ≡ version → it.run.written ≡ total)
+
+abbrev IsSound : (limit total version : ℕ) → Purse → Type 0
+IsSound limit total version it = IsCareful limit it × IsKnown total version it
+
+abbrev Each : (Purse → Type 0) → List Purse → Type 0
+Each _ [] = ⊤
+Each Holds (it ∷ rest) = Holds it × Each Holds rest
+
+its_own : (Holds : Purse → Type 0) (before after : List Purse) (it : Purse) → Each Holds (before ++ it ∷ after)
+    → Holds it
+its_own Holds [] after it (own, _) = own
+its_own Holds (first ∷ before) after it (_, rest) = its_own Holds before after it rest
+
+-- One of them changes, and what holds for the others changes with it.
+replaced : (Holds Now : Purse → Type 0) (before after : List Purse) (it next : Purse)
+    → ((other : Purse) → Holds other → Now other)
+    → Each Holds (before ++ it ∷ after) → Now next → Each Now (before ++ next ∷ after)
+replaced Holds Now [] after it next still (_, rest) own = (own, all after rest)
+  where
+    all : (others : List Purse) → Each Holds others → Each Now others
+    all [] _ = tt
+    all (other ∷ others) (this, rest) = (still other this, all others rest)
+replaced Holds Now (first ∷ before) after it next still (this, rest) own =
+    (still first this, replaced Holds Now before after it next still rest own)
+
+split : (before after : List Purse) (it : Purse) → runs (before ++ it ∷ after) ≡ runs before ++ it.run ∷ runs after
+split [] after it = refl
+split (first ∷ before) after it = ap (λ rest. first.run ∷ rest) (split before after it)
+
+outdated : (limit total new version : ℕ) (it : Purse) → IsSound limit total version it
+    → IsSound limit new (suc version) it
+outdated limit total new version it (careful, (old, _)) = (careful, (omega (old), λ is. absurd (omega (old, is))))
+
+-- ---- So the investigations keep to the protocol
+
+abbrev Protocol : (limit total : ℕ) → List Purse → Type 0
+Protocol limit total purses = protocol.State limit total (runs purses)
+
+keeps : (limit total version : ℕ) (purses : List Purse) → Spending limit total version purses
+    → Protocol limit total purses × Each (IsSound limit total version) purses
+keeps limit _ _ _ start = (protocol.start, tt)
+keeps limit _ _ _ (looks total version purses before case so_far has_looked its_limit) =
+    let (state, sound) = keeps limit total version purses so_far in
+    let money : (case.money.reserved ≡ total) × (case.money.spent ≡ total)
+      = elim has_looked [ inl is ↦ grind (is) | inr is ↦ grind (is) ] in
+    ( protocol.looks total (runs purses) state
+    , (((grind (money.0), grind (money.1), its_limit), (omega, λ _. refl)), sound) )
+keeps limit _ _ _ (reserves total version new before after it so_far (_, enough, few) as_now) =
+    let (state, sound) = keeps limit total version (before ++ it ∷ after) so_far in
+    let ((_, counted, its_limit), (_, known)) = its_own (IsSound limit total version) before after it sound in
+    let next = purse (after_reserving true new it.case) (it_wrote new it.run) (suc version) in
+    ( subst (protocol.State limit new) (sym (split before after next))
+        (protocol.writes total new (runs before) (runs after) it.run
+          (subst (protocol.State limit total) (split before after it) state) (known as_now) (omega (counted, enough))
+          (grind (few, its_limit)))
+    , replaced (IsSound limit total version) (IsSound limit new (suc version)) before after it next
+        (outdated limit total new version) sound ((grind, omega (counted), its_limit), (omega, λ _. refl)) )
+keeps limit _ _ _ (loses total version new before after it so_far (_, enough, few) as_now) =
+    let (state, sound) = keeps limit total version (before ++ it ∷ after) so_far in
+    let ((reserved, counted, its_limit), (old, known)) = its_own (IsSound limit total version) before after it sound in
+    let next = purse (after_reserving false new it.case) (it_wrote (min it.run.written new) it.run) it.seen in
+    ( subst (protocol.State limit new) (sym (split before after next))
+        (protocol.loses total new (runs before) (runs after) it.run
+          (subst (protocol.State limit total) (split before after it) state) (known as_now) (omega (counted, enough))
+          (grind (few, its_limit)))
+    , replaced (IsSound limit total version) (IsSound limit new (suc version)) before after it next
+        (outdated limit total new version) sound
+        ((grind (reserved), omega (counted), its_limit), (omega (old), λ is. absurd (omega (old, is)))) )
+keeps limit _ _ _ (fails total version new before after it so_far) =
+    let (state, sound) = keeps limit total version (before ++ it ∷ after) so_far in
+    let ((reserved, counted, its_limit), known) = its_own (IsSound limit total version) before after it sound in
+    let next = purse (after_reserving false new it.case) it.run it.seen in
+    ( subst (protocol.State limit total) (split before after it ∙ sym (split before after next)) state
+    , replaced (IsSound limit total version) (IsSound limit total version) before after it next (λ _ same. same) sound
+        ((grind (reserved), counted, its_limit), known) )
+keeps limit _ _ _ (pays total version most cost before after it next so_far (_, covered, _) (_, few)
+    (same, limits) counts) =
+    let (state, sound) = keeps limit total version (before ++ it ∷ after) so_far in
+    let ((reserved, counted, its_limit), known) = its_own (IsSound limit total version) before after it sound in
+    let now = purse next (it_paid cost it.run) it.seen in
+    ( subst (protocol.State limit total) (sym (split before after now))
+        (protocol.pays total cost (runs before) (runs after) it.run
+          (subst (protocol.State limit total) (split before after it) state)
+          (omega (reserved, counted, covered, few, counts)))
+    , replaced (IsSound limit total version) (IsSound limit total version) before after it now (λ _ same. same) sound
+        ((grind (reserved, same), omega (counted, counts), limits ∙ its_limit), known) )
+keeps limit _ _ _ (works total version before after it next so_far money limits) =
+    let (state, sound) = keeps limit total version (before ++ it ∷ after) so_far in
+    let ((reserved, counted, its_limit), known) = its_own (IsSound limit total version) before after it sound in
+    let now = purse next it.run it.seen in
+    ( subst (protocol.State limit total) (split before after it ∙ sym (split before after now)) state
+    , replaced (IsSound limit total version) (IsSound limit total version) before after it now (λ _ same. same) sound
+        ((grind (reserved, money), grind (counted, money), limits ∙ its_limit), known) )
+
+-- However many investigations run at once, wherever they stop, and whatever nobody hears of.
+pub no_case_costs_more : (limit total version : ℕ) (purses : List Purse) → Spending limit total version purses
+    → all_paid purses ≤ limit
+no_case_costs_more limit total version purses all =
+    a_case_never_costs_more limit total (runs purses) (keeps limit total version purses all).0
+
+-- ---- What the contracts of the program say about money is what `pays` asks for
+
+-- What Rust must be truthful about. A cost that it reports is at least what was paid. If it reports none, the model
+-- gateway or the query engine let nobody pay more than the most that was agreed.
+abbrev pub IsTruthful : (is_reported : Bool) → (most paid : ℕ) → (case next : Investigation) → Type 0
+IsTruthful true _ paid case next = case.money.spent + paid ≤ next.money.spent
+IsTruthful false most paid _ _ = paid ≤ most
+
+abbrev pub IsPaidFor : (most paid : ℕ) → (case next : Investigation) → Type 0
+IsPaidFor most paid case next =
+    Costs most case next × (next.money.reserved ≡ case.money.reserved) × (next.request.limit ≡ case.request.limit)
+    × (case.money.spent + paid ≤ next.money.spent)
+
+abbrev pub is_answered : Option Wish → Bool
+is_answered None = false
+is_answered (Some _) = true
+
+pub a_question_is_paid_for : (paid : ℕ) (case next : Investigation) (answer : Option Wish) → Asks case answer next
+    → IsTruthful (is_answered answer) question_cost paid case next → IsPaidFor question_cost paid case next
+a_question_is_paid_for paid case next None is truth = grind (is, truth)
+a_question_is_paid_for paid case next (Some _) (is, costs) truth = (costs, grind (is), grind (is), truth)
+
+pub a_query_is_paid_for : (paid : ℕ) (case next : Investigation) (is_done : Bool) → Queries case is_done next
+    → IsTruthful is_done query_cost paid case next → IsPaidFor query_cost paid case next
+a_query_is_paid_for paid case next false is truth = grind (is, truth)
+a_query_is_paid_for paid case next true (is, costs, _) truth = (costs, grind (is), grind (is), truth)

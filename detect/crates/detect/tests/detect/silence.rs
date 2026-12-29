@@ -1,0 +1,229 @@
+//! Runs the finished program V13, with everything outside in memory.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use decision_programs::{ProgramClient, built_programs};
+use detect::{Arrivals, CheckReport, SignalOutlet, SilenceChecker, watched_senders};
+use serde_json::json;
+use siem_contracts::interfaces::{Clock, Kv};
+use siem_contracts::testing::{
+    FakeDecisionProgram, FaultTiming, ManualClock, MemoryKv, MemoryQueue,
+};
+use siem_contracts::{
+    ErrorKind, ExpectedSender, Result, Severity, Signal, Timestamp, TraceId, kv_keys,
+};
+
+use crate::sent;
+
+const START: &str = "2026-01-15T12:00:00.000Z";
+const HOUR_MS: i64 = 60 * 60 * 1000;
+
+/// Everybody's last log arrived at the same time.
+#[derive(Default)]
+struct LastArrival(Mutex<Option<Timestamp>>);
+
+#[async_trait]
+impl Arrivals for LastArrival {
+    async fn last_arrivals(
+        &self,
+        senders: &[ExpectedSender],
+        _: &TraceId,
+    ) -> Result<Vec<Option<Timestamp>>> {
+        Ok(vec![self.0.lock().unwrap().clone(); senders.len()])
+    }
+}
+
+struct World {
+    clock: Arc<ManualClock>,
+    kv: Arc<MemoryKv>,
+    arrival: Arc<LastArrival>,
+    signals: Arc<MemoryQueue>,
+    signal_rows: Arc<MemoryQueue>,
+    entity_rows: Arc<MemoryQueue>,
+}
+
+impl World {
+    /// Two hours without a log are a silence.
+    async fn expecting(machines: &[Option<&str>]) -> Self {
+        let clock = Arc::new(ManualClock::starting_at(&START.parse().unwrap()));
+        let world = Self {
+            kv: Arc::new(MemoryKv::new(clock.clone())),
+            arrival: Arc::default(),
+            signals: Arc::default(),
+            signal_rows: Arc::default(),
+            entity_rows: Arc::default(),
+            clock,
+        };
+        for machine in machines {
+            world.write(&sender(*machine, false)).await;
+        }
+        world
+    }
+
+    async fn write(&self, sender: &ExpectedSender) {
+        let key = kv_keys::expected_sender(&sender.source_id, sender.entity.as_ref());
+        let value = serde_json::to_string(sender).unwrap();
+        match self.kv.get(&key).await {
+            Ok(old) => self
+                .kv
+                .compare_and_set(&key, &old.version, &value, None)
+                .await
+                .unwrap(),
+            Err(_) => self.kv.put_if_absent(&key, &value, None).await.unwrap(),
+        };
+    }
+
+    fn checker(&self) -> SilenceChecker {
+        SilenceChecker {
+            kv: self.kv.clone(),
+            arrivals: self.arrival.clone(),
+            outlet: SignalOutlet {
+                signals: self.signals.clone(),
+                signal_rows: self.signal_rows.clone(),
+                entity_rows: self.entity_rows.clone(),
+            },
+            clock: self.clock.clone(),
+            program: Arc::new(ProgramClient::of_decision(
+                &built_programs(),
+                Duration::from_secs(20),
+            )),
+        }
+    }
+
+    async fn check_every_hour(&self, hours: usize) {
+        for _ in 0..hours {
+            self.clock.advance_ms(HOUR_MS);
+            assert_eq!(self.checker().check().await.unwrap().failed, 0);
+        }
+    }
+
+    fn something_arrives(&self) {
+        *self.arrival.0.lock().unwrap() = Some(self.clock.now());
+    }
+
+    async fn sent(&self) -> Vec<Signal> {
+        sent(&self.signals).await
+    }
+}
+
+fn sender(machine: Option<&str>, is_retired: bool) -> ExpectedSender {
+    let mut sender = json!({
+        "schema_version": 1, "source_id": "syslog", "silent_after_minutes": 120,
+        "expected_since": START, "is_retired": is_retired,
+    });
+    if let Some(machine) = machine {
+        sender["entity"] = json!({ "type": "hostname", "value": machine });
+    }
+    serde_json::from_value(sender).unwrap()
+}
+
+#[tokio::test]
+async fn a_silent_machine_raises_one_signal_and_not_a_stream() {
+    let world = World::expecting(&[Some("web-1")]).await;
+    world.check_every_hour(1).await;
+    assert_eq!(world.sent().await, []);
+    world.check_every_hour(30).await;
+    let signals = world.sent().await;
+    assert_eq!(signals.len(), 1);
+    let signal = &signals[0];
+    assert_eq!(signal.window.start.as_str(), START);
+    assert_eq!(signal.window.end.as_str(), "2026-01-15T14:00:00.000Z");
+    assert_eq!(signal.event_time, signal.window.end);
+    assert_eq!(signal.severity, Severity::Medium);
+    assert_eq!(signal.entities[0].value.as_str(), "web-1");
+    assert_eq!(world.signal_rows.waiting(), 1);
+    assert_eq!(world.entity_rows.waiting(), 1);
+}
+
+#[tokio::test]
+async fn a_machine_that_was_back_raises_another_signal() {
+    let world = World::expecting(&[Some("web-1")]).await;
+    world.check_every_hour(5).await;
+    world.something_arrives();
+    world.check_every_hour(1).await;
+    let watched = watched_senders(&*world.kv).await.unwrap();
+    assert_eq!(watched[0].silence, None);
+    world.check_every_hour(5).await;
+    let signals = world.sent().await;
+    assert_eq!(signals.len(), 2);
+    assert!(signals[0].window.end < signals[1].window.start);
+    assert_ne!(signals[0].signal_id, signals[1].signal_id);
+}
+
+#[tokio::test]
+async fn a_machine_that_sends_raises_none() {
+    let world = World::expecting(&[Some("web-1"), None]).await;
+    for _ in 0..10 {
+        world.something_arrives();
+        world.check_every_hour(1).await;
+    }
+    assert_eq!(world.sent().await, []);
+}
+
+#[tokio::test]
+async fn a_retired_machine_raises_none() {
+    let world = World::expecting(&[]).await;
+    world.write(&sender(Some("web-1"), true)).await;
+    world.check_every_hour(5).await;
+    assert_eq!(world.sent().await, []);
+}
+
+#[tokio::test]
+async fn two_machines_and_a_whole_source_raise_a_signal_each() {
+    let world = World::expecting(&[Some("web-1"), Some("web-2"), None]).await;
+    world.check_every_hour(5).await;
+    let signals = world.sent().await;
+    let mut ids: Vec<_> = signals.iter().map(|signal| &signal.signal_id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+    let whole = signals.iter().find(|s| *s.entities[0].type_ == *"source");
+    assert_eq!(whole.unwrap().entities[0].value.as_str(), "syslog");
+}
+
+/// The time of the check is part of the signal, so the first try must decide it.
+#[tokio::test]
+async fn a_signal_that_was_not_confirmed_is_sent_again_unchanged() {
+    for timing in [FaultTiming::Before, FaultTiming::After] {
+        for queue in ["signals", "signal_rows", "entity_rows"] {
+            let world = World::expecting(&[Some("web-1")]).await;
+            let failing = match queue {
+                "signals" => &world.signals,
+                "signal_rows" => &world.signal_rows,
+                _ => &world.entity_rows,
+            };
+            failing
+                .faults
+                .fail_next("queue.send", ErrorKind::Retryable, timing);
+            world.clock.advance_ms(3 * HOUR_MS);
+            assert_eq!(world.checker().check().await.unwrap().failed, 1);
+            world.clock.advance_ms(HOUR_MS);
+            world.something_arrives();
+            world.check_every_hour(4).await;
+            let mut signals = world.sent().await;
+            assert!(signals.len() >= 2, "{queue} {timing:?}");
+            signals.dedup();
+            let ends: Vec<_> = signals.iter().map(|s| s.window.end.as_str()).collect();
+            assert_eq!(
+                ends,
+                ["2026-01-15T15:00:00.000Z", "2026-01-15T18:00:00.000Z"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn nobody_is_forgotten_when_the_program_fails() {
+    let world = World::expecting(&[Some("web-1")]).await;
+    world.clock.advance_ms(3 * HOUR_MS);
+    let stopped = SilenceChecker {
+        program: Arc::new(FakeDecisionProgram::default()),
+        ..world.checker()
+    };
+    let nothing = CheckReport { told: 0, failed: 1 };
+    assert_eq!(stopped.check().await.unwrap(), nothing);
+    world.check_every_hour(1).await;
+    assert_eq!(world.sent().await.len(), 1);
+}

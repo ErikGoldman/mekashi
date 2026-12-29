@@ -1,0 +1,32 @@
+-- The rules can be met, so the theorems are about something. Two workers race, and the slower one is refused.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.table_commits.specs use
+    AskedToSwitch, Commit, Follows, Step, Wrote, is_switched, next, start, table
+
+abbrev pub commit : (number : ℕ) → Commit
+commit number = (number, [])
+
+-- Both looked at the empty table.
+abbrev pub both_wrote : List Step
+both_wrote = Wrote 0 None (commit 8) ∷ Wrote 0 None (commit 7) ∷ []
+
+abbrev pub race : List Step
+race = AskedToSwitch 1 ∷ AskedToSwitch 2 ∷ both_wrote
+
+pub two_can_race : Follows race × (table race ≡ [ commit 8 ]) × (is_switched (AskedToSwitch 2 ∷ both_wrote) 1 ≡ false)
+two_can_race =
+    ( next _ _ (next _ _ (next _ _ (next _ _ start (grind, refl, grind)) (grind, refl, grind)) grind) grind
+    , refl
+    , refl)

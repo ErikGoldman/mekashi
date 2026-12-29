@@ -1,0 +1,150 @@
+//! Investigates cases. A model says which queries to run, and writes a report from their results. `specs/Lib.antt`
+//! has the rules, and `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod outside;
+mod report;
+
+use outside::{
+    Batch, Investigation, Phase, QUERY_COST, QUESTION_COST, Wish, ask, claim, close, file, finish_batch, load, look,
+    query, receive_batch, reserve, save, set_aside, tell,
+};
+use report::Outcome;
+use stages::destinations;
+
+/// An investigation without a report by then is unfinished.
+const MAX_QUESTIONS: u32 = 12;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        while batch.ended().len() < batch.attempts().len() {
+            handle_next(&mut batch);
+        }
+        let destinations = destinations(batch.attempts(), batch.ended());
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// A case that fails does not hold back the next one.
+#[partial]
+#[unconfined]
+fn handle_next(batch: &mut Batch)
+    requires { length batch.old.ended < length batch.old.attempts }
+{
+    let Some(mut case) = load(batch) else {
+        return;
+    };
+    if is_handled(&mut case) {
+        close(batch, case);
+    } else {
+        set_aside(batch);
+    }
+}
+
+/// False if the case must wait longer, or if a step failed.
+#[partial]
+#[unconfined]
+fn is_handled(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Loaded }
+    ensures { specs.Handles result case.new }
+{
+    if case.request().now < case.request().not_before || !claim(case) || !look(case) {
+        return false;
+    }
+    if matches!(case.phase(), Phase::Settled) {
+        return true;
+    }
+    let is_answered = investigate(case);
+    return_unspent(case);
+    is_answered && save(case) && file(case) && tell(case)
+}
+
+/// Goes on until a model gives a report that counts, or until the money or the patience is over. False if a step
+/// failed, or if no model answered, so that there is nothing to report.
+#[partial]
+#[unconfined]
+fn investigate(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Open }
+    ensures { case.new.phase ≡ specs.Open }
+{
+    if !query_if_affordable(case) {
+        return false;
+    }
+    let mut is_answered = false;
+    let mut wants_stronger = false;
+    for question in 0..MAX_QUESTIONS {
+        if !has_left(case, QUESTION_COST) {
+            return true;
+        }
+        if !reserve_for(case, QUESTION_COST) {
+            return false;
+        }
+        let is_last = question + 1 == MAX_QUESTIONS || !has_left(case, 2 * QUESTION_COST);
+        let Some(wish) = ask(case, wants_stronger, is_last) else {
+            return false;
+        };
+        match wish {
+            Wish::Query => if !query_if_affordable(case) {
+                return false;
+            },
+            Wish::StrongerModel => wants_stronger = true,
+            Wish::Report => if !matches!(case.outcome(), Outcome::Unfinished) {
+                return true;
+            },
+            Wish::Nothing => {}
+            // Without a stronger model the first one goes on.
+            Wish::NotAsked if wants_stronger => wants_stronger = false,
+            Wish::NotAsked => return is_answered,
+        }
+        is_answered = true;
+    }
+    true
+}
+
+/// False if a step failed. Without money for a query there is none for the next question either.
+#[partial]
+#[unconfined]
+fn query_if_affordable(case: &mut Investigation) -> bool
+    requires { case.old.phase ≡ specs.Open }
+    ensures { case.new.phase ≡ specs.Open }
+{
+    !has_left(case, QUERY_COST) || reserve_for(case, QUERY_COST) && query(case)
+}
+
+fn has_left(case: &Investigation, cost: u64) -> bool
+    ensures { result ≡ specs.has_left case.now cost }
+{
+    let limit = case.request().limit;
+    let spent = case.money().spent;
+    spent <= limit && limit - spent >= cost
+}
+
+#[partial]
+#[unconfined]
+fn reserve_for(case: &mut Investigation, cost: u64) -> bool
+    requires { (case.old.phase ≡ specs.Open) × (specs.has_left case.old cost ≡ true) }
+    ensures { case.new ≡ specs.after_reserving result (case.old.money.spent + cost) case.old }
+{
+    let total = case.money().spent + cost;
+    reserve(case, total)
+}
+
+/// If this fails, the case has less money left than it could have, but never more.
+#[partial]
+#[unconfined]
+fn return_unspent(case: &mut Investigation)
+    requires { case.old.phase ≡ specs.Open }
+    ensures { case.new.phase ≡ specs.Open }
+{
+    let spent = case.money().spent;
+    if spent < case.money().reserved && spent <= case.request().limit {
+        reserve(case, spent);
+    }
+}

@@ -14,6 +14,7 @@ class AlertKind(StrEnum):
     budget_threshold = 'budget_threshold'
     work_skipped = 'work_skipped'
     report_ready = 'report_ready'
+    parser_repair = 'parser_repair'
 
 
 class AlertPayload(ContractModel):
@@ -173,7 +174,7 @@ class ModelFeature(StrEnum):
 
 class ModelCompleted(ContractModel):
     """
-    no_usable_model means the work was skipped, and the caller records that.
+    failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.
     """
 
     outcome: Literal['completed']
@@ -304,6 +305,12 @@ class KeepDays(ContractModel):
 type RawTtl = Annotated[KeepForever | KeepDays, Field(discriminator='kind')]
 
 
+type RecordStates = Annotated[str, Field(pattern='^[wpd]*$')]
+"""
+One letter per record of a raw object, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+"""
+
+
 class ReportStatus(StrEnum):
     """
     unfinished means the investigation stopped early, for example at its cost limit.
@@ -350,6 +357,12 @@ class Severity(StrEnum):
 type Sha256 = Annotated[str, Field(pattern='^[0-9a-f]{64}$')]
 """
 A SHA-256 digest as 64 lowercase hex digits.
+"""
+
+
+type SilentAfterMinutes = Annotated[int, Field(ge=1, le=525600)]
+"""
+Somebody is silent once nothing arrived for this long. A year at most.
 """
 
 
@@ -422,6 +435,15 @@ class TableName(StrEnum):
     case_history = 'case_history'
 
 
+class PreviousAssignment(ContractModel):
+    """
+    What was assigned before, so that a person can go back in one step.
+    """
+
+    primary: NonEmptyText
+    fallback: NonEmptyText | None = None
+
+
 class TaskAssignment(ContractModel):
     """
     Names registered models for one task.
@@ -432,7 +454,13 @@ class TaskAssignment(ContractModel):
     primary: NonEmptyText
     fallback: NonEmptyText | None = None
     """
-    Used when the primary's provider is down.
+    Used when the primary's provider is down, and when the primary cannot do the task.
+    """
+    previous: Annotated[
+        PreviousAssignment | None, Field(title='PreviousAssignment')
+    ] = None
+    """
+    What was assigned before, so that a person can go back in one step.
     """
 
 
@@ -444,6 +472,12 @@ type Timestamp = Annotated[
 ]
 """
 UTC time in one fixed form with millisecond precision, such as 2026-01-31T09:30:00.000Z. The fixed form makes string order equal time order and keeps the text identical in every language.
+"""
+
+
+type TokenCount = Annotated[int, Field(ge=1, le=4294967295)]
+"""
+Tokens of a model.
 """
 
 
@@ -475,6 +509,18 @@ class ActiveParser(ContractModel):
     program: NonEmptyText
     """
     Source code in VRL.
+    """
+    promoted_at: Timestamp | None = None
+    """
+    Absent for a parser that came with the installation.
+    """
+    restores: Annotated[int | None, Field(ge=1)] = None
+    """
+    After a rollback, the promotion_seq of the older version that is active again.
+    """
+    written_by_ai: bool | None = None
+    """
+    True if a model wrote the program to repair the one before it.
     """
 
 
@@ -595,6 +641,14 @@ class CaseHistory(ContractModel):
     """
     Present only when change is merged.
     """
+    verdict_label: VerdictLabel | None = None
+    """
+    Present only when a person made the change.
+    """
+    note: str | None = None
+    """
+    What the person wrote. Present only when a person made the change.
+    """
 
 
 type CaseSignalIds = Annotated[list[Sha256], Field(min_length=1)]
@@ -610,6 +664,10 @@ class CostLogEntry(ContractModel):
 
     schema_version: SchemaVersion
     trace_id: TraceId
+    cost_id: Id
+    """
+    Names this payment. A request that is tried again and paid twice has two.
+    """
     request_id: Id
     stage: Stage
     source_id: SourceId | None = None
@@ -658,6 +716,28 @@ class EnvelopeHeader(ContractModel):
     source_id: SourceId
     received_at: Timestamp
     content_type: NonEmptyText
+
+
+class ExpectedSender(ContractModel):
+    """
+    Who should send logs, so that Detection notices when nothing arrives any more. Written by Console, or from an inventory.
+    """
+
+    schema_version: SchemaVersion
+    source_id: SourceId
+    entity: Entity | None = None
+    """
+    The machine or other entity that the logs are about. Without it, any log of the source counts.
+    """
+    silent_after_minutes: SilentAfterMinutes
+    expected_since: Timestamp
+    """
+    Counts as the last arrival until something arrives.
+    """
+    is_retired: bool
+    """
+    Nobody expects its logs any more.
+    """
 
 
 class GroupFieldsSetting(ContractModel):
@@ -715,6 +795,16 @@ class ModelInput(ContractModel):
     untrusted: list[UntrustedContent]
 
 
+class ModelFailed(ContractModel):
+    """
+    The model was asked and paid, but refused, was cut off, or gave something that does not match output_schema.
+    """
+
+    outcome: Literal['failed']
+    reason: NonEmptyText
+    cost_microusd: Microusd
+
+
 class ModelUnavailable(ContractModel):
     """
     No assigned model is usable.
@@ -725,10 +815,10 @@ class ModelUnavailable(ContractModel):
 
 
 type ModelOutcome = Annotated[
-    ModelCompleted | ModelUnavailable, Field(discriminator='outcome')
+    ModelCompleted | ModelFailed | ModelUnavailable, Field(discriminator='outcome')
 ]
 """
-no_usable_model means the work was skipped, and the caller records that.
+failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.
 """
 
 
@@ -779,20 +869,30 @@ class ParseFailure(ContractModel):
 
 class ParsedBatch(ContractModel):
     """
-    Events parsed from one raw object, staged for commit to the events table. Written by Parsers.
+    What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
     """
 
     schema_version: SchemaVersion
     trace_id: TraceId
+    source_id: SourceId
     raw_object_id: Id
+    raw_object_path: BlobPath
     parser_id: Id
     promotion_seq: Annotated[int, Field(ge=0)]
     """
     Increases with every parser promotion or rollback. The highest value wins.
     """
     staged_path: BlobPath
+    """
+    The events.
+    """
+    failures_path: BlobPath
     event_count: Annotated[int, Field(ge=0)]
     failure_count: Annotated[int, Field(ge=0)]
+    record_states: RecordStates
+    """
+    What this parser made of each record: p if it gave events, or else w.
+    """
     is_replay: bool | None = None
     """
     True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
@@ -814,6 +914,10 @@ class RawObjectRef(ContractModel):
     """
     Digest of the stored object's bytes, after framing and compression.
     """
+    is_replay: bool | None = None
+    """
+    True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.
+    """
 
 
 class RawObjectStatus(ContractModel):
@@ -827,9 +931,10 @@ class RawObjectStatus(ContractModel):
     """
     The time to live counts from here.
     """
-    record_states: Annotated[str, Field(pattern='^[wpd]*$')]
+    record_states: RecordStates
+    promotion_seq: Annotated[int, Field(ge=0)]
     """
-    One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+    The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.
     """
     deletion_started: bool
     """
@@ -851,6 +956,10 @@ class RegisteredModel(ContractModel):
     schema_version: SchemaVersion
     name: NonEmptyText
     provider: NonEmptyText
+    model_id: NonEmptyText
+    """
+    What the provider calls it.
+    """
     endpoint: NonEmptyText
     credential_ref: NonEmptyText
     """
@@ -858,7 +967,7 @@ class RegisteredModel(ContractModel):
     """
     input_microusd_per_million_tokens: Microusd
     output_microusd_per_million_tokens: Microusd
-    context_limit_tokens: Annotated[int, Field(ge=1)]
+    context_limit_tokens: TokenCount
     features: list[ModelFeature]
     enabled: bool
     may_receive_log_content: bool
@@ -935,22 +1044,6 @@ class SpendContext(ContractModel):
     """
 
 
-class StagedFile(ContractModel):
-    """
-    Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.
-    """
-
-    schema_version: SchemaVersion
-    trace_id: TraceId
-    batch_id: Id
-    """
-    Same on every retry of the same rows, so Storage can tell whether they already landed.
-    """
-    table: TableName
-    staged_path: BlobPath
-    row_count: Annotated[int, Field(ge=0)]
-
-
 class SupportedClaim(ContractModel):
     """
     A statement and the queries that support it. A claim without a query is not allowed.
@@ -971,7 +1064,7 @@ class TimeWindow(ContractModel):
 
 class Verdict(ContractModel):
     """
-    A person's judgment of a case. Written by Console.
+    A person's judgment of a case. Written by Console, and applied by Scoring.
     """
 
     schema_version: SchemaVersion
@@ -981,6 +1074,10 @@ class Verdict(ContractModel):
     decided_at: Timestamp
     label: VerdictLabel
     note: str
+    changes_seen: Annotated[int, Field(ge=0)]
+    """
+    How often the case had got new signals when the person saw it. If it has got more since, the verdict does not close it.
+    """
 
 
 class CaseRequest(ContractModel):
@@ -1027,6 +1124,12 @@ class Event(ContractModel):
     """
 
 
+class ExpectedEvent(ContractModel):
+    event_time: Timestamp
+    ocsf: OcsfFields
+    unmapped: dict[str, Any]
+
+
 class ModelRequest(ContractModel):
     context: SpendContext
     purpose: ModelTask
@@ -1035,9 +1138,32 @@ class ModelRequest(ContractModel):
     """
     JSON Schema the output must satisfy.
     """
+    max_output_tokens: TokenCount
+    """
+    The model stops here, and its reasoning counts too. An answer that is cut off is a failed one, so leave room.
+    """
     max_cost_microusd: Microusd
     """
     A call that could cost more is refused with a permanent error before it spends anything.
+    """
+
+
+class ParserTest(ContractModel):
+    """
+    A record, and what every later parser of the source must make of it. Tests are only added, and never changed or removed.
+    """
+
+    schema_version: SchemaVersion
+    source_id: SourceId
+    content_type: NonEmptyText
+    received_at: Timestamp
+    base64: str
+    """
+    The body of the record.
+    """
+    expected_events: list[ExpectedEvent]
+    """
+    In order. A parser may return more fields than these. An empty list means that it must refuse the record.
     """
 
 
@@ -1046,6 +1172,10 @@ class QueryRequest(ContractModel):
     sql: NonEmptyText
     """
     One read-only statement in DuckDB's dialect. Storage translates it for the large engines.
+    """
+    about: Entity | None = None
+    """
+    If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.
     """
     max_cost_microusd: Microusd
     """

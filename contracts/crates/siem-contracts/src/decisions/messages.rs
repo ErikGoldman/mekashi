@@ -4,6 +4,7 @@
 //! Times are Unix milliseconds. Money is in millionths of a US dollar.
 
 use borsh::{BorshDeserialize, BorshSerialize};
+use serde::Deserialize;
 
 use super::Decision;
 
@@ -111,10 +112,132 @@ message! {
     pub enum RetentionDecision { Keep, Delete }
 }
 
+decision! {
+    /// V32. If the program fails, the caller changes nothing, hands on nothing, and retries.
+    ///
+    /// Decides what to note about the records of a raw object. The caller asks twice for each parser: with
+    /// nothing parsed before it hands on the results, and with the results once they are in the table. It
+    /// writes the answer only if the status is still the one that it read.
+    RecordMarking, "record_marker", MarkFacts => MarkDecision
+}
+
+message! {
+    pub struct MarkFacts {
+        pub deletion_started: bool,
+        /// The parser that `states` is about.
+        pub marked_seq: u64,
+        pub states: Vec<RecordState>,
+        /// The parser that `parsed` is about.
+        pub batch_seq: u64,
+        /// True for each record that gave events.
+        pub parsed: Vec<bool>,
+    }
+}
+
+message! {
+    pub enum MarkDecision {
+        /// A newer parser is noted already.
+        Older,
+        /// Discarded records stay discarded.
+        Write { states: Vec<RecordState> },
+        /// The two lists are not about the same raw object.
+        Mismatch,
+        /// The raw object is deleted, or about to be.
+        Gone,
+    }
+}
+
+decision! {
+    /// V34. If the program fails, the caller changes nothing, and retries.
+    ///
+    /// Decides whether a case is closed. The caller writes the answer only if the case is still as it was read.
+    CaseStatusRule, "case_status", CaseFacts => CaseDecision
+}
+
+message! {
+    pub struct CaseFacts {
+        /// How often the case has got new signals.
+        pub changes: u64,
+        pub event: CaseEvent,
+    }
+}
+
+message! {
+    pub enum CaseEvent {
+        /// Scoring named signals, and this many of them are new to the case.
+        Named { new_signals: u64 },
+        /// A person who saw the case after this many changes gave a verdict.
+        Judged { changes_seen: u64 },
+    }
+}
+
+message! {
+    pub enum CaseDecision {
+        /// The case stays open or closed, as it is.
+        Keep,
+        Open { changes: u64 },
+        Close,
+    }
+}
+
 message! {
     pub struct ParserVersion {
         pub parser_id: String,
         pub promotion_seq: u64,
+    }
+}
+
+decision! {
+    /// V8. Chooses the model for a call. If the program fails, the caller asks no model, and retries.
+    ModelSelection, "model_choice", ModelFacts => ModelDecision
+}
+
+message! {
+    pub struct ModelFacts {
+        pub task: Task,
+        /// The most that the call can use, so that the limit on its cost holds.
+        pub input_tokens: u32,
+        pub output_tokens: u32,
+        pub max_cost_microusd: u64,
+        /// The primary and then the fallback of the task.
+        pub models: Vec<ModelCandidate>,
+    }
+}
+
+message! {
+    pub enum Task {
+        ParserRepair,
+        GroupReview,
+        InvestigateSimple,
+        InvestigateComplex,
+        /// The only one that sees no log content.
+        DraftAlertPayload,
+    }
+}
+
+message! {
+    pub struct ModelCandidate {
+        pub enabled: bool,
+        pub may_receive_log_content: bool,
+        pub has_structured_output: bool,
+        pub has_tool_use: bool,
+        /// Its provider did not answer this call.
+        pub is_down: bool,
+        pub context_limit_tokens: u32,
+        pub input_microusd_per_million_tokens: u64,
+        pub output_microusd_per_million_tokens: u64,
+    }
+}
+
+message! {
+    pub enum ModelDecision {
+        /// The place in `models`.
+        Use { index: u32 },
+        NoUsableModel,
+        /// Each usable model could cost more than the limit.
+        TooExpensive,
+        /// Every model that could be used is down.
+        AllDown,
     }
 }
 
@@ -145,44 +268,6 @@ message! {
     pub enum PromotionDecision {
         Promote { promotion_seq: u64 },
         Refuse,
-    }
-}
-
-decision! {
-    /// V6. If the program fails, the caller leaves the group unreviewed and retries.
-    ///
-    /// It does not know about `mandatory_alert`. Detection has already sent those alerts, and the
-    /// signals are scored like any other.
-    Escalation, "escalation", EscalationFacts => NextStep
-}
-
-message! {
-    pub struct EscalationFacts {
-        pub math_score: u8,
-        /// A group at or above this score is investigated when no model reviewed it.
-        pub investigate_at: u8,
-        pub review: ModelReview,
-    }
-}
-
-message! {
-    pub enum ModelReview {
-        /// Not reviewed yet, or no model is usable.
-        NotRun,
-        /// The model failed, or its output did not match the schema.
-        Failed,
-        Escalate,
-        Dismiss,
-    }
-}
-
-message! {
-    pub enum NextStep {
-        Investigate,
-        /// Record that no model reviewed it. It must never look benign.
-        LeaveUnreviewed,
-        /// Only after a model reviewed the group and dismissed it.
-        Dismiss,
     }
 }
 
@@ -221,6 +306,168 @@ message! {
 message! {
     #[derive(Copy)]
     pub enum InboxDecision { Keep, Delete }
+}
+
+decision! {
+    /// V13. If the program fails, the caller changes nothing, asks again later and raises an alarm.
+    ///
+    /// Decides whether somebody who should send logs has gone silent. The caller stores what it notes with
+    /// compare-and-set, and only then sends the signal.
+    SilenceCheck, "silence_check", SilenceFacts => SilenceDecision
+}
+
+message! {
+    pub struct SilenceFacts {
+        pub now: u64,
+        /// When its last log arrived.
+        pub last_seen: u64,
+        /// It is silent once nothing arrived for this many milliseconds.
+        pub limit: u64,
+        pub is_retired: bool,
+        /// What was noted by an earlier check.
+        pub silence: Option<NotedSilence>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct NotedSilence {
+        pub noticed_at: u64,
+        /// Its signal was sent.
+        pub is_told: bool,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum SilenceDecision {
+        /// Note that it is not silent.
+        NotSilent,
+        /// What is noted stays.
+        GoesOn,
+        /// Note a silence from `last_seen` that was noticed `now` and that nobody was told of.
+        Begins,
+    }
+}
+
+decision! {
+    /// V14. If the program fails, the caller reads every file and raises an alarm.
+    ///
+    /// Decides which files of events a query about one entity has to read.
+    QueryRoute, "query_route", RouteFacts => RouteDecision
+}
+
+message! {
+    pub struct RouteFacts {
+        pub files: Vec<FileFacts>,
+    }
+}
+
+message! {
+    /// What the value index says about a file.
+    #[derive(Copy, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FileFacts {
+        /// It does not have the file yet.
+        NotIndexed,
+        /// No event in the file is about the entity.
+        HasNothing,
+        HasSomething,
+    }
+}
+
+message! {
+    pub struct RouteDecision {
+        /// Whether to read each file, in the same order.
+        pub reads: Vec<bool>,
+    }
+}
+
+decision! {
+    /// V36. If the program fails, the caller changes nothing, asks again later and raises an alarm.
+    ///
+    /// Decides whether many weak signals about one entity, spread over weeks, get a signal of their own. The
+    /// caller stores a finding with compare-and-set, and only then sends its signal.
+    SlowAttackRule, "slow_attack", SlowAttackFacts => SlowAttackDecision
+}
+
+message! {
+    pub struct SlowAttackFacts {
+        pub now: u64,
+        /// How many weak signals there were about the entity.
+        pub signals: u64,
+        pub least_signals: u64,
+        /// How many different rules they are from.
+        pub rules: u64,
+        pub least_rules: u64,
+        /// The least time between two findings about one entity, in milliseconds.
+        pub pause: u64,
+        /// A person marked the entity as common, such as the shared address of a gateway.
+        pub is_common: bool,
+        /// What was noted by an earlier look.
+        pub finding: Option<NotedFinding>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct NotedFinding {
+        pub found_at: u64,
+        /// Its signal was sent.
+        pub is_told: bool,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum SlowAttackDecision {
+        Nothing,
+        /// Send the signal about what is noted.
+        Tell,
+        /// Note a finding of `now` that nobody was told of.
+        Found,
+    }
+}
+
+decision! {
+    /// V37. If the program fails, the caller changes nothing, asks again later and raises an alarm.
+    ///
+    /// Decides whether a source suddenly sends far fewer or far more logs than usual. The caller stores a finding
+    /// with compare-and-set, and only then sends its signal.
+    VolumeCheck, "volume_check", VolumeFacts => VolumeDecision
+}
+
+message! {
+    pub struct VolumeFacts {
+        pub now: u64,
+        /// How many logs came from the source in the period that is checked.
+        pub logs: u64,
+        /// Fewer logs than this are never compared.
+        pub least_logs: u64,
+        /// How many times as many logs are far more.
+        pub factor: u64,
+        /// A source is left alone until it is known for so many days.
+        pub least_days: u64,
+        /// The least time between two findings about one source, in milliseconds.
+        pub pause: u64,
+        /// How many logs came in the same period of each earlier day on which the source was known.
+        pub usual: Vec<u64>,
+        /// What was noted by an earlier look.
+        pub finding: Option<NotedFinding>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum VolumeDecision {
+        Nothing,
+        /// Send the signal about what is noted.
+        Tell,
+        /// Note that at `now` there were far fewer logs than on every earlier day, and that nobody was told.
+        Drop,
+        /// The same for far more logs.
+        Surge,
+    }
 }
 
 decision! {

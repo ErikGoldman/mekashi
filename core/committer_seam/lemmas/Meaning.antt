@@ -1,0 +1,142 @@
+-- Every step of the committer keeps to the protocol of the table.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use lengths
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use
+    Step, Version, announced_after, contains, follows, follows_from, is_allowed, is_newest, newest, past_after, seen_at,
+    sent_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use
+    all_announced, all_past, all_sent, announced_in, same_as_itself, seen_before, sent_in
+from Rattle.commit_protocol.specs.Lemmas.OneMore use may_follow
+from Rattle.committer_seam.specs use MayFollow, SeesTable, looks, or_none, snapshots, step_of
+from Rattle.committing.specs use
+    Batch, Item, Message, OwnVersion, Receives, can_add, contains as is_among, destination, is_addable,
+    is_in_table, item_of, stored_at, version_of
+from Rattle.committing.specs.Lemmas.Meaning use
+    Announced, Effect, Happened, IsSettled, Looked, WasAnnounced, each_is_addable, is_sound, last_table,
+    succeeded_is_settled
+
+-- ---- The first snapshot is empty
+
+abbrev StartsEmpty : List (Option Version) → Type 0
+StartsEmpty past = (0 < length past) × (seen_at past 0 ≡ None)
+
+one_more_snapshot : (past : List (Option Version)) (more : Option Version) → StartsEmpty past
+    → StartsEmpty (past ++ [ more ])
+one_more_snapshot past more (some, first) = (grind (lengths, some), seen_before past more 0 some ∙ first)
+
+still_starts_empty : (past : List (Option Version)) (steps : List Step) → StartsEmpty past
+    → StartsEmpty (all_past past steps)
+still_starts_empty past [] empty = empty
+still_starts_empty past (step ∷ rest) empty = still_starts_empty (past_after step past) rest (by_kind _ refl _ refl)
+  where
+    by_kind : (is_other : Bool) → eqb step.kind 2 ≡ is_other
+        → (lands : Bool) → (eqb step.kind 1 && is_newest past step.snapshot) ≡ lands
+        → StartsEmpty (past_after step past)
+    by_kind true is _ _ =
+        let after : past_after step past ≡ past ++ [ newest past ] = grind (is) in
+        subst StartsEmpty (sym after) (one_more_snapshot past _ empty)
+    by_kind false is true lands =
+        let after : past_after step past ≡ past ++ [ Some step.version ] = grind (is, lands) in
+        subst StartsEmpty (sym after) (one_more_snapshot past _ empty)
+    by_kind false is false stays =
+        let after : past_after step past ≡ past = grind (is, stays) in
+        subst StartsEmpty (sym after) empty
+
+-- What the last look saw was in the table.
+last_look_was_true : (index : ℕ) (seen : ℕ → ℕ) (steps : List Step) (run : List Effect)
+    → SeesTable index seen steps run
+    → (seen (looks run) < length (snapshots steps))
+      × (seen_at (snapshots steps) (seen (looks run)) ≡ or_none (stored_at (last_table run) index))
+last_look_was_true index seen steps [] is =
+    let (some, empty) = still_starts_empty [ None ] (steps) (grind, refl) in
+    ( subst (λ at. at < length (snapshots steps)) (sym is) some
+    , ap (seen_at (snapshots steps)) is ∙ empty)
+last_look_was_true index seen steps (Looked _ ∷ _) (inside, is, _) = (inside, is)
+last_look_was_true index seen steps (Announced _ ∷ run) sees = last_look_was_true index seen steps run sees
+
+-- ---- Each step is allowed
+
+-- The committer may try to commit the message, whatever others did since its last look. If the table has changed,
+-- it refuses.
+pub committer_may_commit : (start batch : Batch) (index : ℕ)
+    (seen : ℕ → ℕ) (item : Item) (adds : List ℕ) (run : List Effect) (steps : List Step)
+    → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
+    → can_add batch adds ≡ true → is_among index adds ≡ true
+    → follows steps ≡ true → contains (sent_in steps) (version_of item.version) ≡ true
+    → SeesTable index seen steps run
+    → MayFollow steps (step_of 1 seen run (version_of item.version))
+committer_may_commit start batch index seen item adds run steps fresh happened is_item can has so asked
+  sees =
+    let (same, table, _) = is_sound start fresh run batch happened in
+    let (inside, was) = last_look_was_true index seen steps run sees in
+    let addable : is_addable batch index ≡ true = each_is_addable batch adds index can has in
+    may_follow steps _ so
+      (by_stored (stored_at (last_table run) index) refl inside was addable same table)
+  where
+    by_stored : (stored : Option OwnVersion) → stored_at (last_table run) index ≡ stored
+        → seen (looks run) < length (snapshots steps)
+        → seen_at (snapshots steps) (seen (looks run)) ≡ or_none (stored_at (last_table run) index)
+        → is_addable batch index ≡ true → batch.messages ≡ start.messages → batch.table ≡ last_table run
+        → is_allowed (sent_in steps) (announced_in steps) (snapshots steps)
+            (record { kind = 1; snapshot = seen (looks run); version = version_of item.version; }) ≡ true
+    by_stored None is inside was addable same table = grind (is, inside, was, addable, same, table, is_item, asked)
+    by_stored (Some _) is inside was addable same table = grind (is, inside, was, addable, same, table, is_item, asked)
+
+-- So is every announcement.
+pub committer_may_announce : (start batch : Batch) (index : ℕ)
+    (seen : ℕ → ℕ) (item : Item) (run : List Effect) (steps : List Step)
+    → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
+    → is_in_table batch index ≡ true → follows steps ≡ true → SeesTable index seen steps run
+    → MayFollow steps (step_of 3 seen run (version_of item.version))
+committer_may_announce start batch index seen item run steps fresh happened is_item there so sees =
+    let (same, table, _) = is_sound start fresh run batch happened in
+    let (_, was) = last_look_was_true index seen steps run sees in
+    may_follow steps _ so
+      (by_stored (stored_at (last_table run) index) refl was same table)
+  where
+    by_stored : (stored : Option OwnVersion) → stored_at (last_table run) index ≡ stored
+        → seen_at (snapshots steps) (seen (looks run)) ≡ or_none (stored_at (last_table run) index)
+        → batch.messages ≡ start.messages → batch.table ≡ last_table run
+        → is_allowed (sent_in steps) (announced_in steps) (snapshots steps)
+            (record { kind = 3; snapshot = seen (looks run); version = version_of item.version; }) ≡ true
+    by_stored None is was same table = absurd (grind (is, there, same, table, is_item))
+    by_stored (Some _) is was same table = grind (is, was, there, same, table, is_item)
+
+-- And so is the last step, which tells the queue that the message succeeded. The history has every announcement that
+-- was confirmed to the run.
+pub committer_may_finish : (start batch : Batch) (index : ℕ)
+    (seen : ℕ → ℕ) (item : Item) (message : Message) (run : List Effect) (steps : List Step)
+    → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
+    → destination batch index message ≡ 0
+    → (WasAnnounced index run → contains (announced_in steps) (version_of item.version) ≡ true) → follows steps ≡ true
+    → contains (sent_in steps) (version_of item.version) ≡ true → SeesTable index seen steps run
+    → MayFollow steps (step_of 4 seen run (version_of item.version))
+committer_may_finish start batch index seen item message run steps fresh happened is_item succeeded
+  heard so asked sees =
+    may_follow steps _ so
+      (by_settled (succeeded_is_settled start batch run index message fresh happened succeeded)
+        (last_look_was_true index seen steps run sees).1)
+  where
+    IsAllowedNow : Type 0
+    IsAllowedNow =
+        is_allowed (sent_in steps) (announced_in steps) (snapshots steps)
+          (record { kind = 4; snapshot = seen (looks run); version = version_of item.version; }) ≡ true
+    by_age : (stored : OwnVersion) → stored_at (last_table run) index ≡ Some stored
+        → seen_at (snapshots steps) (seen (looks run)) ≡ or_none (stored_at (last_table run) index)
+        → (item.version.promotion_seq < stored.promotion_seq) ⊎ ((stored ≡ item.version) × WasAnnounced index run)
+        → IsAllowedNow
+    by_age stored is was (inl newer) = grind (is, was, newer, asked)
+    by_age stored is was (inr (same, announced)) =
+        grind (is, was, same, asked, heard announced, same_as_itself (version_of item.version))
+    by_settled : IsSettled start index run
+        → seen_at (snapshots steps) (seen (looks run)) ≡ or_none (stored_at (last_table run) index) → IsAllowedNow
+    by_settled (found, stored, is_found, is_stored, age) was =
+        let same : found ≡ item = grind (is_found, is_item) in
+        by_age stored is_stored was (subst (λ it. (it.version.promotion_seq < stored.promotion_seq)
+          ⊎ ((stored ≡ it.version) × WasAnnounced index run)) same age)

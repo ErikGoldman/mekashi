@@ -20,6 +20,7 @@ export interface ContractRecords {
   GroupingSetting: contracts.GroupingSetting;
   ParseFailure: contracts.ParseFailure;
   ParsedBatch: contracts.ParsedBatch;
+  ParserTest: contracts.ParserTest;
   RawObjectRef: contracts.RawObjectRef;
   RawTtlSetting: contracts.RawTtlSetting;
   RegisteredModel: contracts.RegisteredModel;
@@ -31,7 +32,6 @@ export interface ContractRecords {
   ActiveParser: contracts.ActiveParser;
   Source: contracts.Source;
   StageStat: contracts.StageStat;
-  StagedFile: contracts.StagedFile;
   TaskAssignment: contracts.TaskAssignment;
   Verdict: contracts.Verdict;
 }

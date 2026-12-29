@@ -1,0 +1,63 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleOwnership.References use RefValue
+from Rattle.messages.specs use All, Splits
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+from Rattle.model_choice.crate.needs use
+    facts-read_each_model-loop-_i-preserved-goal, facts-read_each_model-returns-in_err-model-goal, facts-read_models-returns-in_err-models-goal,
+    facts-read_models-returns-then-len-gt0-goal
+from Rattle.model_choice.crate.proofs.Bytes use model_shows_end, models_show_end
+from Rattle.model_choice.specs use ModelFits, ModelsFit, ReadsList, ReadsOne, model_bytes, models_bytes
+
+pub facts-read_each_model-loop-_i-preserved {𝓁} : facts-read_each_model-loop-_i-preserved-goal {𝓁}
+facts-read_each_model-loop-_i-preserved known =
+    let read = subst (ReadsOne model_bytes ModelFits _) known.in_ok-model.is
+          known.read_model-model.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more model_bytes ModelFits model_shows_end _ _ _ _ _ before.1 read.0 before.2 read.1 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub facts-read_each_model-returns-in_err-model {𝓁} : facts-read_each_model-returns-in_err-model-goal {𝓁}
+facts-read_each_model-returns-in_err-model known =
+    let none = subst (ReadsOne model_bytes ModelFits _) known.in_err-model.is
+          known.read_model-model.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left model_bytes ModelFits model_shows_end _ _ _ _ before.1 (grind (before.0, known.loop-_i-test.is)) before.2
+      none
+
+pub facts-read_models-returns-in_err-models {𝓁} : facts-read_models-returns-in_err-models-goal {𝓁}
+facts-read_models-returns-in_err-models known models fits same =
+    let count = subst (Splits 4 _) known.in_ok-count.is known.split_u32-count.ensures.value in
+    let none = subst (ReadsList model_bytes ModelFits _ _) known.in_err-models.is
+          known.read_each_model-models.ensures.value in
+    let after = same_u32 _ (length models) _ _ count.1.1 fits.0 (sym count.1.0 ∙ same) in
+    none models [] (sym after.0) fits.1 (grind (after.1, append-nil))
+
+pub facts-read_models-returns-then-len-gt0 {𝓁} : facts-read_models-returns-then-len-gt0-goal {𝓁}
+facts-read_models-returns-then-len-gt0 known models fits same =
+    let count = subst (Splits 4 _) known.in_ok-count.is known.split_u32-count.ensures.value in
+    let read = subst (ReadsList model_bytes ModelFits _ _) known.in_ok-models.is
+          known.read_each_model-models.ensures.value in
+    let left = models_show_end known.in_ok-models.field-0.0 models known.in_ok-models.field-0.1.now []
+          (grind (read.0, count.1.1), read.1) fits
+          (grind (read.0, read.2, count.1.0, same, append_assoc, append-nil)) in
+    absurd (grind (left.1, known.if-len-gt0.is, known.len.ensures.value))

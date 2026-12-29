@@ -1,0 +1,316 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.scoring.types use
+    Connected, HasCase, HasNoCase, Joined, Listed, Merged, Reviewed, Settled, Told, facts-Fact as Fact,
+    outside-Batch as Batch, outside-Case as Case, outside-Group as Group, outside-OtherCases as OtherCases,
+    outside-Parent as Parent, outside-Signal as Signal, score-Counts as Counts
+from Rattle.scoring.types use Into, NotMerged, Unknown
+from RattleOwnership.References use RefValue
+from std.Option use map as option_map
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
+
+-- ---- The score of a group
+
+abbrev pub points : (count at_most each : ℕ) → ℕ
+points count at_most each = cond (ltb at_most count) at_most count * each
+
+abbrev pub all_points : Counts → ℕ
+all_points counts =
+    points counts.informational 5 1 + points counts.low 4 5 + points counts.medium 3 20 + points counts.high 2 50
+    + points counts.critical 2 80
+
+abbrev pub score : Counts → (is_common : Bool) → ℕ
+score counts is_common =
+    let most = cond (ltb 100 (all_points counts)) 100 (all_points counts) in
+    cond is_common (most / 2) most
+
+-- It stops at the largest number that fits.
+abbrev pub one_more : ℕ → ℕ
+one_more count = cond (eqb count (2 ^ 64 - 1)) count (count + 1)
+
+abbrev pub with_one_more : Counts → (severity : ℕ) → Counts
+with_one_more counts severity = record {
+  informational = cond (eqb severity 0) (one_more counts.informational) counts.informational;
+  low = cond (eqb severity 1) (one_more counts.low) counts.low;
+  medium = cond (eqb severity 2) (one_more counts.medium) counts.medium;
+  high = cond (eqb severity 3) (one_more counts.high) counts.high;
+  critical = cond (ltb 3 severity) (one_more counts.critical) counts.critical;
+}
+
+-- Before the first one that is not more severe.
+abbrev pub place_in : (severities : List ℕ) → (severity : ℕ) → ℕ
+place_in [] _ = 0
+place_in (first ∷ rest) severity = cond (leb first severity) 0 (suc (place_in rest severity))
+
+-- ---- What is confirmed about a message
+
+abbrev pub are_same : (a b : Fact) → Bool
+are_same (Joined a) (Joined b) = eqb a b
+are_same (HasNoCase a) (HasNoCase b) = eqb a b
+are_same (HasCase a x) (HasCase b y) = eqb a b && eqb x y
+are_same (Reviewed a) (Reviewed b) = eqb a b
+are_same (Listed a x) (Listed b y) = eqb a b && eqb x y
+are_same (Connected a x) (Connected b y) = eqb a b && eqb x y
+are_same (Settled a) (Settled b) = eqb a b
+are_same (Merged a x) (Merged b y) = eqb a b && eqb x y
+are_same (Told a) (Told b) = eqb a b
+are_same _ _ = false
+
+abbrev pub contains : List Fact → Fact → Bool
+contains [] _ = false
+contains (known ∷ rest) fact = are_same known fact || contains rest fact
+
+abbrev pub has_joined_all : List Fact → (groups : ℕ) → Bool
+has_joined_all _ zero = true
+has_joined_all log (suc group) = has_joined_all log group && contains log (Joined group)
+
+-- The signals from 1 to `count`. Signal 0 is that of the message.
+abbrev pub are_connected : List Fact → (group count : ℕ) → Bool
+are_connected _ _ zero = true
+are_connected log group (suc count) = are_connected log group count && contains log (Connected group (count + 1))
+
+-- Either people can see that nobody looked into the group, or its case has all its signals.
+-- After a review asked for a case, only a case will do.
+abbrev pub is_finished : List Fact → (needs_case : Bool) → (group : ℕ) → Bool
+is_finished log needs_case group =
+    contains log (Joined group)
+    && (((not needs_case && contains log (HasNoCase group)) && contains log (Reviewed group))
+      || (contains log (Connected group 0) && (contains log (Settled group) && contains log (Told group))))
+
+abbrev pub are_finished : List Fact → (needs_case : Bool) → (groups : ℕ) → Bool
+are_finished _ _ zero = true
+are_finished log needs_case (suc group) = are_finished log needs_case group && is_finished log needs_case group
+
+-- For a check that stops at the first thing that is missing.
+abbrev pub Tells : (is_so : Bool) → (result : Bool) → Type 0
+Tells is_so true = is_so ≡ true
+Tells _ false = ⊤
+
+-- ---- Which cases are one
+
+abbrev pub parent_in : List Fact → (case : ℕ) → Option ℕ
+parent_in [] _ = None
+parent_in (Merged child parent ∷ rest) case = cond (eqb child case) (Some parent) (parent_in rest case)
+parent_in (_ ∷ rest) case = parent_in rest case
+
+abbrev pub parent_or_itself : (parent : Option ℕ) → (case : ℕ) → ℕ
+parent_or_itself (Some parent) _ = parent
+parent_or_itself None case = case
+
+abbrev pub root_in : List Fact → (steps : ℕ) → (case : ℕ) → ℕ
+root_in _ zero case = case
+root_in log (suc steps) case =
+    let root = root_in log steps case in parent_or_itself (parent_in log root) root
+
+abbrev pub are_one_case : List Fact → (a b : ℕ) → Bool
+are_one_case log a b = eqb (root_in log (length log) a) (root_in log (length log) b)
+
+abbrev pub are_all_one_case : List Fact → (case : ℕ) → (others : List ℕ) → Bool
+are_all_one_case _ _ [] = true
+are_all_one_case log case (other ∷ rest) = are_one_case log case other && are_all_one_case log case rest
+
+-- ---- What a step changes. A step that is not confirmed never brings a message closer to its end.
+
+abbrev pub now_of : {A : Type 0} → Option (RefValue A) → Option A
+now_of None = None
+now_of (Some it) = Some it.now
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = (batch.ended ≡ []) × (batch.signal ≡ None)
+
+abbrev pub batch_with : List End → Option Signal → List Fact → Option Group → Batch → Batch
+batch_with ended signal log seen batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = ended;
+  signal = signal;
+  log = log;
+  seen = seen;
+}
+
+abbrev pub with_seen : Option Group → Batch → Batch
+with_seen seen batch = batch_with batch.ended batch.signal batch.log seen batch
+
+abbrev pub with_log : List Fact → Batch → Batch
+with_log log batch = batch_with batch.ended batch.signal log batch.seen batch
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = batch_with (batch.ended ++ [ end ]) None batch.log batch.seen batch
+
+abbrev pub Loads : Batch → (is_done : Bool) → Batch → Type 0
+Loads batch true after = (signal : Signal) × (after ≡ batch_with batch.ended (Some signal) [] None batch)
+Loads batch false after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+-- Nothing is known from an older look.
+abbrev pub IsFresh : (group : ℕ) → Group → Type 0
+IsFresh group seen = (seen.place ≡ group) × (seen.is_member ≡ None) × (seen.is_ready ≡ false)
+
+abbrev pub ReadsGroup : (group : ℕ) → Option Group → Type 0
+ReadsGroup _ None = ⊤
+ReadsGroup group (Some seen) = IsFresh group seen
+
+abbrev pub Looks : (group : ℕ) → Batch → (is_done : Bool) → Batch → Type 0
+Looks group batch true after = (seen : Group) × IsFresh group seen × (after ≡ with_seen (Some seen) batch)
+Looks _ batch false after = after ≡ batch
+
+abbrev pub asked : Option Bool → Group → Group
+asked answer seen = record {
+  place = seen.place;
+  counts = seen.counts;
+  severities = seen.severities;
+  remembers_it = seen.remembers_it;
+  is_common = seen.is_common;
+  case = seen.case;
+  is_member = answer;
+  is_ready = seen.is_ready;
+}
+
+abbrev pub Asks : Batch → Batch → Type 0
+Asks batch after = (answer : Option Bool) × (after ≡ with_seen (option_map (asked answer) batch.seen) batch)
+
+abbrev pub made_ready : Bool → Group → Group
+made_ready is_done seen = record {
+  place = seen.place;
+  counts = seen.counts;
+  severities = seen.severities;
+  remembers_it = seen.remembers_it;
+  is_common = seen.is_common;
+  case = seen.case;
+  is_member = seen.is_member;
+  is_ready = is_done;
+}
+
+abbrev pub Keeps : Batch → Bool → Batch → Type 0
+Keeps batch is_done after = after ≡ with_seen (option_map (made_ready is_done) batch.seen) batch
+
+abbrev pub is_true : Option Bool → Bool
+is_true (Some true) = true
+is_true _ = false
+
+abbrev pub shows_counted : Option Group → (group : ℕ) → Bool
+shows_counted None _ = false
+shows_counted (Some seen) group = eqb seen.place group && (seen.remembers_it || is_true seen.is_member)
+
+-- The last look, or the question after it, showed that the signal is counted in the group.
+abbrev pub is_counted : Batch → (group : ℕ) → Bool
+is_counted batch group = shows_counted batch.seen group
+
+abbrev pub has_no_case : Option Case → Bool
+has_no_case None = true
+has_no_case (Some _) = false
+
+-- A group gets a case when its score reaches the limit, and never a second one.
+abbrev pub opens_case : Signal → Group → Counts → Bool
+opens_case signal seen counts = has_no_case seen.case && leb signal.investigate_at (score counts seen.is_common)
+
+-- A signal is counted only if it was not counted before, and only in its right place.
+abbrev pub CanAdd : Batch → Counts → (place : ℕ) → (opens : Bool) → Type 0
+CanAdd batch counts place opens =
+    (seen : Group) × (signal : Signal) × (batch.seen ≡ Some seen) × (batch.signal ≡ Some signal)
+    × (seen.remembers_it ≡ false) × (seen.is_member ≡ Some false) × (seen.is_ready ≡ true)
+    × (counts ≡ with_one_more seen.counts signal.severity) × (place ≡ place_in seen.severities signal.severity)
+    × (opens ≡ opens_case signal seen counts)
+
+-- Only a review can ask for a case regardless of the score.
+abbrev pub CanOpen : Batch → Type 0
+CanOpen batch =
+    (seen : Group) × (signal : Signal) × (batch.seen ≡ Some seen) × (batch.signal ≡ Some signal)
+    × (signal.needs_case ≡ true) × (has_no_case seen.case ≡ true)
+
+abbrev pub after : (is_done : Bool) → Fact → Batch → Batch
+after is_done fact batch = cond is_done (with_log (batch.log ++ [ fact ]) batch) batch
+
+abbrev pub has_joined : Option Signal → List Fact → Bool
+has_joined None _ = false
+has_joined (Some signal) log = has_joined_all log signal.groups
+
+abbrev pub has_joined_its_groups : Batch → Bool
+has_joined_its_groups batch = has_joined batch.signal batch.log
+
+abbrev pub facts_about : (group : ℕ) → Option Case → List Fact
+facts_about group None = [ HasNoCase group ]
+facts_about group (Some case) =
+    HasCase group case.number ∷ cond case.is_settled [ Settled group ] []
+
+abbrev pub LooksForCase : (group : ℕ) → Batch → (is_done : Bool) → Batch → Type 0
+LooksForCase group batch true after =
+    (seen : Group) × IsFresh group seen
+    × (after ≡ with_log (batch.log ++ facts_about group seen.case) (with_seen (Some seen) batch))
+LooksForCase _ batch false after = after ≡ batch
+
+-- The score is that of the group at the last look.
+abbrev pub IsScore : Batch → (group score : ℕ) → Type 0
+IsScore batch group score =
+    (seen : Group) × (batch.seen ≡ Some seen) × (seen.place ≡ group)
+    × (score ≡ Rattle.scoring.specs.score seen.counts seen.is_common)
+
+abbrev pub NeedsNoCase : Option Signal → Type 0
+NeedsNoCase None = ⊥
+NeedsNoCase (Some signal) = signal.needs_case ≡ false
+
+-- Only of a group without a case, and not if a review has asked for one. Otherwise a failed attempt to open it
+-- would make a model review the group once more.
+abbrev pub CanReview : Batch → (group : ℕ) → (score : ℕ) → Type 0
+CanReview batch group score =
+  (contains batch.log (HasNoCase group) ≡ true) × IsScore batch group score × NeedsNoCase batch.signal
+
+abbrev pub IsScoreIfAny : Batch → (group : ℕ) → Option ℕ → Type 0
+IsScoreIfAny _ _ None = ⊤
+IsScoreIfAny batch group (Some score) = IsScore batch group score
+
+abbrev pub Lists : (group : ℕ) → Batch → Option ℕ → Batch → Type 0
+Lists group batch (Some count) after = after ≡ with_log (batch.log ++ [ Listed group count ]) batch
+Lists _ batch None after = after ≡ batch
+
+abbrev pub FindsCases : (group signal : ℕ) → Option OtherCases → Type 0
+FindsCases _ _ None = ⊤
+FindsCases group signal (Some others) = (others.group ≡ group) × (others.signal ≡ signal)
+
+abbrev pub CanFile : Batch → OtherCases → (case : ℕ) → Type 0
+CanFile batch others case =
+    (contains batch.log (HasCase others.group case) ≡ true) × (are_all_one_case batch.log case others.cases ≡ true)
+
+abbrev pub CanSettle : Batch → (group members : ℕ) → Type 0
+CanSettle batch group members =
+    (contains batch.log (Listed group members) ≡ true) × (are_connected batch.log group members ≡ true)
+
+abbrev pub after_parent : (case : ℕ) → Parent → Batch → Batch
+after_parent case (Into parent) batch = with_log (batch.log ++ [ Merged case parent ]) batch
+after_parent _ NotMerged batch = batch
+after_parent _ Unknown batch = batch
+
+-- A case is only ever merged into an older one, which has a smaller number.
+abbrev pub IsOlder : (case : ℕ) → Parent → Type 0
+IsOlder case (Into parent) = parent < case
+IsOlder _ NotMerged = ⊤
+IsOlder _ Unknown = ⊤
+
+abbrev pub FindsParent : (case : ℕ) → Batch → Parent → Batch → Type 0
+FindsParent case batch parent after = IsOlder case parent × (after ≡ after_parent case parent batch)
+
+abbrev pub Adopts : (case : ℕ) → Batch → Batch → Type 0
+Adopts case batch after = (parent : Parent) × FindsParent case batch parent after
+
+abbrev pub has_finished : Option Signal → List Fact → Bool
+has_finished None _ = false
+has_finished (Some signal) log = are_finished log signal.needs_case signal.groups
+
+abbrev pub IsFinished : Batch → Type 0
+IsFinished batch = has_finished batch.signal batch.log ≡ true
+
+abbrev pub after_counting : (is_done : Bool) → Batch → Batch
+after_counting is_done batch = cond is_done (after_end HandedOn batch) batch

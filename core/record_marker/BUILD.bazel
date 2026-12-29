@@ -1,0 +1,10 @@
+load("//:programs.bzl", "program_with_library")
+
+program_with_library(
+    name = "record_marker",
+    library = "marking",
+    deps = [
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,86 @@
+//! Repairs parsers. A model proposes a new parser for logs that the active one cannot read. `specs/Lib.antt` has the
+//! rules, and `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod outside;
+
+use outside::{
+    Batch, MAX_QUESTIONS, Phase, Repair, ask, claim, close, finish_batch, give_up, load, look, receive_batch, replay,
+    set_aside, tell, try_out, warn,
+};
+use stages::destinations;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        while batch.ended().len() < batch.attempts().len() {
+            handle_next(&mut batch);
+        }
+        let destinations = destinations(batch.attempts(), batch.ended());
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// A source that fails does not hold back the next one.
+#[partial]
+#[unconfined]
+fn handle_next(batch: &mut Batch)
+    requires { length batch.old.ended < length batch.old.attempts }
+{
+    let Some(mut repair) = load(batch) else {
+        return;
+    };
+    if is_up_to_date(&mut repair) {
+        close(batch, repair);
+    } else {
+        set_aside(batch);
+    }
+}
+
+/// True if a newer parser reads all logs again that the older ones could not read. Otherwise the source still waits,
+/// also if only a person can help.
+#[partial]
+#[unconfined]
+fn is_up_to_date(repair: &mut Repair) -> bool
+    requires { (repair.old.phase ≡ specs.Loaded) × (repair.old.asked ≡ 0) }
+    ensures { specs.Finishes result repair.new }
+{
+    if repair.request().now < repair.request().not_before || !claim(repair) || !look(repair) {
+        return false;
+    }
+    if matches!(repair.phase(), Phase::Broken) {
+        find_repair(repair);
+    }
+    if matches!(repair.phase(), Phase::Outdated) {
+        return replay(repair) && tell(repair);
+    }
+    let is_over = matches!(repair.phase(), Phase::Broken) && repair.asked() == MAX_QUESTIONS;
+    if (is_over || matches!(repair.phase(), Phase::NoRepair)) && warn(repair) {
+        give_up(repair);
+    }
+    false
+}
+
+/// Goes on until a proposal passes all checks, or until the model or the patience is at its end. If a step fails, the
+/// source is tried again later.
+#[partial]
+#[unconfined]
+fn find_repair(repair: &mut Repair)
+    requires { (repair.old.phase ≡ specs.Broken) × (repair.old.asked ≡ 0) }
+    ensures { specs.Searches repair.new }
+{
+    while repair.asked() < MAX_QUESTIONS && matches!(repair.phase(), Phase::Broken) {
+        if !ask(repair) {
+            return;
+        }
+        if matches!(repair.phase(), Phase::Proposed) && !try_out(repair) {
+            return;
+        }
+    }
+}

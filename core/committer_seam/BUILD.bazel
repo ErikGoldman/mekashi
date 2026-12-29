@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins the committer with the protocol of a table.
+rattle_library(
+    name = "committer_seam",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//committer:committing",
+        "//messages",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

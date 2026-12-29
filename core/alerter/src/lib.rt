@@ -1,0 +1,68 @@
+//! Sends each alert to every channel that a person has enabled. `specs/Lib.antt` has the rules, and
+//! `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod outside;
+
+use outside::{Batch, finish, finish_batch, load, receive_batch, set_aside, tell};
+use stages::destinations;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        while batch.ended().len() < batch.attempts().len() {
+            handle_next(&mut batch);
+        }
+        let destinations = destinations(batch.attempts(), batch.ended());
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// An alert that fails does not hold back the next one.
+#[partial]
+#[unconfined]
+fn handle_next(batch: &mut Batch)
+    requires { (length batch.old.ended < length batch.old.attempts) × (batch.old.is_loaded ≡ false) }
+    ensures { batch.new.is_loaded ≡ false }
+{
+    if load(batch) {
+        tell_all(batch);
+        if is_known_everywhere(batch.told()) {
+            finish(batch);
+        } else {
+            set_aside(batch);
+        }
+    }
+}
+
+/// A channel that fails does not hold back the next one, and nobody who was told is told again.
+#[partial]
+#[unconfined]
+fn tell_all(batch: &mut Batch)
+    requires { batch.old.is_loaded ≡ true }
+    ensures { batch.new.is_loaded ≡ true }
+{
+    for channel in 0..batch.told().len() {
+        if channel < batch.told().len() && !batch.told()[channel] {
+            tell(batch, channel);
+        }
+    }
+}
+
+/// An alert without a channel is known to nobody.
+fn is_known_everywhere(told: &[bool]) -> bool
+    ensures { result ≡ specs.is_known_everywhere told.now }
+{
+    for &is_told in told {
+        if !is_told {
+            return false;
+        }
+    }
+    told.len() > 0
+}

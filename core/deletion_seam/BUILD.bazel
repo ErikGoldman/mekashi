@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins what Storage, the record marker and the raw retention promise.
+rattle_library(
+    name = "deletion_seam",
+    deps = [
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//messages",
+        "//raw_retention:retention",
+        "//record_marker:marking",
+        "@rattle//library/std",
+    ],
+)

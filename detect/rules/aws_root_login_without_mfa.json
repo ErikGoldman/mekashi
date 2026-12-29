@@ -1,0 +1,17 @@
+{
+  "rule_id": "aws_root_login_without_mfa",
+  "rule_version": 1,
+  "title": "Root login without a second factor",
+  "source_id": "cloudtrail",
+  "severity": "medium",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "fields": {
+      "class_uid": 3002,
+      "status_id": 1,
+      "user.type": "Root",
+      "is_mfa": false
+    }
+  }
+}

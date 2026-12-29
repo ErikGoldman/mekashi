@@ -1,0 +1,97 @@
+-- What the channels have after any number of deliveries, by any number of processes that can stop at any point. The
+-- receipts are what one delivery knows of another.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.alerting.specs use Batch, Receives, destination
+from Rattle.alerting.specs.Lemmas.Lists use is_inside
+from Rattle.alerting.specs.Lemmas.Meaning use Did, Effect, Happened, Loaded, Told, succeeded_is_known_everywhere
+from Rattle.stages.specs.Lemmas.Ends use end_of
+
+-- Channels and alerts are named by their IDs here.
+pub data Fact : Type 0 where
+  Accepted : (channel alert : ℕ) → Fact
+  Noted : (channel alert : ℕ) → Fact
+  Dropped : (alert : ℕ) → (enabled : List ℕ) → Fact
+
+abbrev pub Is : List Fact → Fact → Type 0
+Is [] _ = ⊥
+Is (newest ∷ world) fact = (newest ≡ fact) ⊎ Is world fact
+
+-- What the service says about the alert at this place is true. It says that a channel has the alert only if that is
+-- noted, and that a channel was told only if it accepted the alert.
+abbrev pub IsHonest : (alert index : ℕ) → (enabled : List ℕ) → List Effect → List Fact → Type 0
+IsHonest alert index enabled past world =
+    ((told : List Bool) → Did past (Loaded index told)
+      → (length told ≡ length enabled)
+        × ((place channel : ℕ) → get_elem? enabled place ≡ Some channel → get_elem? told place ≡ Some true
+          → Is world (Noted channel alert)))
+    × ((place channel : ℕ) → Did past (Told index place) → get_elem? enabled place ≡ Some channel
+      → Is world (Accepted channel alert))
+
+-- Everything that can happen, in any order. A process that stops only leaves out what would have come next.
+pub data World : List Fact → Type 0 where
+  nothing : World []
+  accepts : (world : List Fact) (channel alert : ℕ) → World world → World (Accepted channel alert ∷ world)
+  notes : (world : List Fact) (channel alert : ℕ) → World world → Is world (Accepted channel alert)
+      → World (Noted channel alert ∷ world)
+  drops : (world : List Fact) (alert index attempt : ℕ) (enabled : List ℕ) (start batch : Batch) (past : List Effect)
+      → World world → Receives (Some start) → Happened start past batch
+      → destination attempt (end_of batch.ended index) ≡ 0 → IsHonest alert index enabled past world
+      → World (Dropped alert enabled ∷ world)
+
+pub a_receipt_is_true : (world : List Fact) → World world → (channel alert : ℕ) → Is world (Noted channel alert)
+    → Is world (Accepted channel alert)
+a_receipt_is_true _ nothing channel alert is = absurd is
+a_receipt_is_true _ (accepts world _ _ before) channel alert is =
+    elim is [ inl other ↦ absurd (grind (other)) | inr was ↦ inr (a_receipt_is_true world before channel alert was) ]
+a_receipt_is_true _ (notes world its_channel its_alert before accepted) channel alert is =
+    elim is
+      [ inl same ↦ inr (by_names (grind (same)) (grind (same)))
+      | inr was ↦ inr (a_receipt_is_true world before channel alert was) ]
+  where
+    by_names : its_channel ≡ channel → its_alert ≡ alert → Is world (Accepted channel alert)
+    by_names one two =
+        subst (λ it. Is world (Accepted it alert)) one (subst (λ it. Is world (Accepted its_channel it)) two accepted)
+a_receipt_is_true _ (drops world _ _ _ _ _ _ _ before _ _ _ _) channel alert is =
+    elim is [ inl other ↦ absurd (grind (other)) | inr was ↦ inr (a_receipt_is_true world before channel alert was) ]
+
+-- Once the queue has dropped an alert as sent, every channel that was enabled has accepted it.
+pub a_dropped_alert_is_everywhere : (world : List Fact) → World world → (alert : ℕ) (enabled : List ℕ)
+    → Is world (Dropped alert enabled) → (place channel : ℕ) → get_elem? enabled place ≡ Some channel
+    → Is world (Accepted channel alert)
+a_dropped_alert_is_everywhere _ nothing alert enabled is place channel at = absurd is
+a_dropped_alert_is_everywhere _ (accepts world _ _ before) alert enabled is place channel at =
+    elim is
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ inr (a_dropped_alert_is_everywhere world before alert enabled was place channel at) ]
+a_dropped_alert_is_everywhere _ (notes world _ _ before _) alert enabled is place channel at =
+    elim is
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ inr (a_dropped_alert_is_everywhere world before alert enabled was place channel at) ]
+a_dropped_alert_is_everywhere _
+    (drops world its_alert index attempt its_enabled start batch past before fresh happened succeeded honest)
+    alert enabled is place channel at =
+    elim is
+      [ inl same ↦ inr (subst (λ it. Is world (Accepted channel it)) (grind (same))
+          (accepted_now (subst (λ it. get_elem? it place ≡ Some channel) (sym (grind (same))) at)))
+      | inr was ↦ inr (a_dropped_alert_is_everywhere world before alert enabled was place channel at) ]
+  where
+    accepted_now : get_elem? its_enabled place ≡ Some channel → Is world (Accepted channel its_alert)
+    accepted_now here =
+        let (told, was_loaded, _, has) =
+          succeeded_is_known_everywhere start batch past index attempt fresh happened succeeded in
+        let (as_long, noted) = honest.0 told was_loaded in
+        elim (has place (grind (as_long, is_inside its_enabled place channel here)))
+          [ inl before_this ↦ a_receipt_is_true world before channel its_alert (noted place channel here before_this)
+          | inr told_now ↦ honest.1 place channel told_now here ]

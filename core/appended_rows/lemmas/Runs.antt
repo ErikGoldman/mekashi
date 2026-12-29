@@ -1,0 +1,63 @@
+-- Whatever the committer does, and whoever asks for the row, the history of a row stays one.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.appended_rows.specs use IsHistory, IsOneVersion, Step, Version, more, none, was_asked_for
+from Rattle.commit_protocol.specs use contains, follows
+from Rattle.commit_protocol.specs.Lemmas.Meaning use announced_in
+from Rattle.committer_seam.specs use MayFollow, SeesTable, step_of
+use Rattle.committer_seam.specs.Lemmas.Meaning as seam
+from Rattle.committing.specs use
+    Batch, Item, Message, Receives, can_add, contains as is_among, destination, is_in_table, item_of, version_of
+from Rattle.committing.specs.Lemmas.Meaning use Effect, Happened, WasAnnounced
+
+longer : (only : Version) (steps : List Step) (step : Step) → IsOneVersion only steps → step.version ≡ only
+    → IsOneVersion only (steps ++ [ step ])
+longer only _ step none is_only = more step [] is_only none
+longer only _ step (more first rest is_first others) is_only =
+    more first (rest ++ [ step ]) is_first (longer only rest step others is_only)
+
+one_more : (only : Version) (steps : List Step) (step : Step) → IsHistory only steps → MayFollow steps step
+    → step.version ≡ only → IsHistory only (steps ++ [ step ])
+one_more only steps step (_, one) may is_only = (may, longer only steps step one is_only)
+
+-- The message at `index` asks for the row. Each lemma is about the next thing that the run does with it.
+
+pub a_commit_keeps_the_history : (start batch : Batch) (index : ℕ) (seen : ℕ → ℕ) (item : Item) (adds : List ℕ)
+    (run : List Effect) (steps : List Step)
+    → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
+    → can_add batch adds ≡ true → is_among index adds ≡ true → IsHistory (version_of item.version) steps
+    → was_asked_for (version_of item.version) steps ≡ true → SeesTable index seen steps run
+    → IsHistory (version_of item.version) (steps ++ [ step_of 1 seen run (version_of item.version) ])
+a_commit_keeps_the_history start batch index seen item adds run steps fresh happened is_item can has history
+  asked sees =
+    one_more (version_of item.version) steps _ history
+      (seam.committer_may_commit start batch index seen item adds run steps fresh happened is_item can has history.0
+        asked sees) refl
+
+pub an_announcement_keeps_the_history : (start batch : Batch) (index : ℕ) (seen : ℕ → ℕ) (item : Item)
+    (run : List Effect) (steps : List Step)
+    → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
+    → is_in_table batch index ≡ true → IsHistory (version_of item.version) steps → SeesTable index seen steps run
+    → IsHistory (version_of item.version) (steps ++ [ step_of 3 seen run (version_of item.version) ])
+an_announcement_keeps_the_history start batch index seen item run steps fresh happened is_item there history sees =
+    one_more (version_of item.version) steps _ history
+      (seam.committer_may_announce start batch index seen item run steps fresh happened is_item there history.0 sees)
+      refl
+
+pub a_finish_keeps_the_history : (start batch : Batch) (index : ℕ) (seen : ℕ → ℕ) (item : Item) (message : Message)
+    (run : List Effect) (steps : List Step)
+    → Receives (Some start) → Happened start run batch → item_of start.messages index ≡ Some item
+    → destination batch index message ≡ 0
+    → (WasAnnounced index run → contains (announced_in steps) (version_of item.version) ≡ true)
+    → IsHistory (version_of item.version) steps → was_asked_for (version_of item.version) steps ≡ true
+    → SeesTable index seen steps run
+    → IsHistory (version_of item.version) (steps ++ [ step_of 4 seen run (version_of item.version) ])
+a_finish_keeps_the_history start batch index seen item message run steps fresh happened is_item succeeded heard history
+  asked sees =
+    one_more (version_of item.version) steps _ history
+      (seam.committer_may_finish start batch index seen item message run steps fresh happened is_item succeeded heard
+        history.0 asked sees) refl

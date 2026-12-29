@@ -22,6 +22,7 @@ async fn fixture(stored: &[u8], promised: &[u8]) -> Fixture {
         source_id: SourceId::try_from("syslog").unwrap(),
         record_count: 1,
         sha256: sha256(promised),
+        is_replay: None,
     };
     let blobs = Arc::new(MemoryBlobStore::default());
     blobs.put_new(&raw_object.path, stored).await.unwrap();

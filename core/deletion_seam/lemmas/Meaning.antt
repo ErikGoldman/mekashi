@@ -1,0 +1,305 @@
+-- Once a raw file is deleted, and forever after, the events table has the events of each of its records, except of
+-- those that a person gave up.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use
+    announced_after, are_same, contains, follows as storage_follows, seen_at, sent_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use
+    OneParserPerNumber, all_announced, all_past, all_sent, announced_in, announced_was_sent, announced_was_stored, at_most,
+    same_version, seen_is_inside, sent_in, still_contains, table_after, table_has_what_was_sent, table_never_goes_back
+from Rattle.deletion_seam.specs use
+    AtStorage, Deleted, Discarded, Follows, MarkFacts, Noted, RetentionFacts, Step, StorageStep, Version, at_storage,
+    discard, next, note, note_after, start
+from Rattle.marking.specs use are_below, mark
+from Rattle.retention.specs use are_finished
+
+-- ---- The promise
+
+abbrev pub WasDiscarded : (index : ℕ) → (past : List Step) → Type 0
+WasDiscarded _ [] = ⊥
+WasDiscarded index (step ∷ past) = (step ≡ Discarded index) ⊎ WasDiscarded index past
+
+abbrev pub WasDeleted : (past : List Step) → Type 0
+WasDeleted [] = ⊥
+WasDeleted (Deleted _ ∷ _) = ⊤
+WasDeleted (AtStorage _ ∷ past) = WasDeleted past
+WasDeleted (Noted _ _ ∷ past) = WasDeleted past
+WasDeleted (Discarded _ ∷ past) = WasDeleted past
+
+-- ---- One record
+
+marked_as_parsed : (states parsed : List ℕ) (index : ℕ) → get_elem? (mark states parsed) index ≡ Some 1
+    → get_elem? parsed index ≡ Some 1
+marked_as_parsed [] _ index is = absurd (grind (is))
+marked_as_parsed (_ ∷ _) [] index is = absurd (grind (is))
+marked_as_parsed (state ∷ states) (is_parsed ∷ parsed) zero is = by_state (eqb state 2) refl
+  where
+    by_state : (is_discarded : Bool) → eqb state 2 ≡ is_discarded
+        → get_elem? (is_parsed ∷ parsed) zero ≡ Some 1
+    by_state true so = absurd (grind (is, so))
+    by_state false so = grind (is, so)
+marked_as_parsed (_ ∷ states) (_ ∷ parsed) (suc index) is = marked_as_parsed states parsed index is
+
+marked_as_discarded : (states parsed : List ℕ) (index : ℕ) → are_below 2 parsed ≡ true
+    → get_elem? (mark states parsed) index ≡ Some 2 → get_elem? states index ≡ Some 2
+marked_as_discarded [] _ index _ is = absurd (grind (is))
+marked_as_discarded (_ ∷ _) [] index _ is = absurd (grind (is))
+marked_as_discarded (state ∷ states) (is_parsed ∷ parsed) zero low is = by_state (eqb state 2) refl
+  where
+    by_state : (is_discarded : Bool) → eqb state 2 ≡ is_discarded → get_elem? (state ∷ states) zero ≡ Some 2
+    by_state true so = grind (so)
+    by_state false so = absurd (grind (is, so, low))
+marked_as_discarded (_ ∷ states) (_ ∷ parsed) (suc index) low is =
+    marked_as_discarded states parsed index (grind (low)) is
+
+discarded_or_same : (other : ℕ) (states : List ℕ) (index state : ℕ) → get_elem? (discard other states) index ≡ Some state
+    → (get_elem? states index ≡ Some state) ⊎ ((other ≡ index) × (state ≡ 2))
+discarded_or_same other [] index state is = absurd (grind (is))
+discarded_or_same zero (_ ∷ _) zero state is = inr (refl, grind (is))
+discarded_or_same zero (_ ∷ _) (suc _) state is = inl is
+discarded_or_same (suc _) (_ ∷ _) zero state is = inl is
+discarded_or_same (suc other) (_ ∷ states) (suc index) state is =
+    elim (discarded_or_same other states index state is)
+      [ inl same ↦ inl same
+      | inr (at, two) ↦ inr (ap suc at, two) ]
+
+all_pending : (count index state : ℕ) → get_elem? (replicate count 0) index ≡ Some state → state ≡ 0
+unfolding replicate
+all_pending zero index state is = absurd (grind (is))
+all_pending (suc _) zero state is = grind (is)
+all_pending (suc count) (suc index) state is = all_pending count index state is
+
+each_is_finished : (states : List ℕ) (index : ℕ) → are_finished states ≡ true → index < length states
+    → (get_elem? states index ≡ Some 1) ⊎ (get_elem? states index ≡ Some 2)
+each_is_finished [] index _ inside = absurd (grind (inside))
+each_is_finished (state ∷ states) zero done _ = by_state (eqb state 1) refl
+  where
+    by_state : (is_parsed : Bool) → eqb state 1 ≡ is_parsed
+        → (get_elem? (state ∷ states) zero ≡ Some 1) ⊎ (get_elem? (state ∷ states) zero ≡ Some 2)
+    by_state true is = inl (grind (is))
+    by_state false is = inr (grind (is, done))
+each_is_finished (_ ∷ states) (suc index) done inside =
+    each_is_finished states index (grind (done)) (grind (inside))
+
+still_finished : (other : ℕ) (states : List ℕ) → are_finished states ≡ true
+    → (length (discard other states) ≡ length states) × (are_finished (discard other states) ≡ true)
+still_finished other [] done = (refl, done)
+still_finished zero (_ ∷ _) done = (refl, grind (done))
+still_finished (suc other) (_ ∷ states) done =
+    let rest = still_finished other states (grind (done)) in
+    (grind (rest.0), grind (rest.1, done))
+
+-- ---- What Storage heard and said stays
+
+announced_of_more : (announced : List Version) (steps : List StorageStep) (step : StorageStep)
+    → all_announced announced (steps ++ [ step ]) ≡ announced_after step (all_announced announced steps)
+announced_of_more announced [] step = refl
+announced_of_more announced (first ∷ rest) step = announced_of_more (announced_after first announced) rest step
+
+still_announced : (steps : List StorageStep) (step : StorageStep) (version : Version)
+    → contains (announced_in steps) version ≡ true → contains (announced_in (steps ++ [ step ])) version ≡ true
+still_announced steps step version there =
+    subst (λ it. contains it version ≡ true) (sym (announced_of_more [] steps step)) (by_kind (eqb step.kind 3) refl)
+  where
+    by_kind : (is_announced : Bool) → eqb step.kind 3 ≡ is_announced
+        → contains (announced_after step (announced_in steps)) version ≡ true
+    by_kind true is =
+        subst (λ it. contains it version ≡ true) (grind (is)) (still_contains (announced_in steps) step.version version there)
+    by_kind false is = subst (λ it. contains it version ≡ true) (grind (is)) there
+
+sent_of_more : (sent : List Version) (steps : List StorageStep) (step : StorageStep)
+    → all_sent sent (steps ++ [ step ]) ≡ sent_after step (all_sent sent steps)
+sent_of_more sent [] step = refl
+sent_of_more sent (first ∷ rest) step = sent_of_more (sent_after first sent) rest step
+
+contained_or_new : (versions : List Version) (more version : Version)
+    → contains (versions ++ [ more ]) version ≡ true → (contains versions version ≡ true) ⊎ (more ≡ version)
+contained_or_new [] more version there = inr (same_version more version (grind (there)))
+contained_or_new (first ∷ rest) more version there =
+    by_first (are_same first version) refl (contained_or_new rest more version)
+  where
+    by_first : (is_first : Bool) → are_same first version ≡ is_first
+        → (contains (rest ++ [ more ]) version ≡ true → (contains rest version ≡ true) ⊎ (more ≡ version))
+        → (contains (first ∷ rest) version ≡ true) ⊎ (more ≡ version)
+    by_first true is _ = inl (grind (is))
+    by_first false is in_rest =
+        elim (in_rest (grind (is, there)))
+          [ inl known ↦ inl (grind (known))
+          | inr new ↦ inr new ]
+
+sent_before_or_now : (steps : List StorageStep) (step : StorageStep) (version : Version)
+    → contains (sent_in (steps ++ [ step ])) version ≡ true
+    → (contains (sent_in steps) version ≡ true) ⊎ ((step.kind ≡ 0) × (step.version ≡ version))
+sent_before_or_now steps step version there =
+    by_kind (eqb step.kind 0) refl (subst (λ it. contains it version ≡ true) (sent_of_more [] steps step) there)
+  where
+    by_kind : (is_sent : Bool) → eqb step.kind 0 ≡ is_sent → contains (sent_after step (sent_in steps)) version ≡ true
+        → (contains (sent_in steps) version ≡ true) ⊎ ((step.kind ≡ 0) × (step.version ≡ version))
+    by_kind true is now =
+        elim (contained_or_new (sent_in steps) step.version version (grind (is, now)))
+          [ inl known ↦ inl known
+          | inr new ↦ inr (grind (is), new) ]
+    by_kind false is now = inl (grind (is, now))
+
+-- ---- The note is true
+
+mod _ (record_count : ℕ) (outcome : Version → List ℕ) where
+  storage_kept_to_it : (past : List Step) → Follows record_count outcome past → storage_follows (at_storage past) ≡ true
+  storage_kept_to_it _ start = refl
+  storage_kept_to_it _ (next past (AtStorage step) so allowed) = allowed.0
+  storage_kept_to_it _ (next past (Noted _ _) so _) = storage_kept_to_it past so
+  storage_kept_to_it _ (next past (Discarded _) so _) = storage_kept_to_it past so
+  storage_kept_to_it _ (next past (Deleted _) so _) = storage_kept_to_it past so
+
+  -- Nothing was sent to Storage before it was noted. So Storage has nothing that is newer than the note.
+  noted_before_sent : (past : List Step) → Follows record_count outcome past → (version : Version)
+      → contains (sent_in (at_storage past)) version ≡ true → version.promotion_seq ≤ (note record_count past).seq
+  noted_before_sent _ start version there = absurd (grind (there))
+  noted_before_sent _ (next past (AtStorage step) so (_, low)) version there =
+      elim (sent_before_or_now (at_storage past) step version there)
+        [ inl before ↦ noted_before_sent past so version before
+        | inr (is, same) ↦ grind (low is, same) ]
+  noted_before_sent _ (next past (Noted noted facts) so (_, _, _, about, _)) version there =
+      grind (noted_before_sent past so version there, about.1)
+  noted_before_sent _ (next past (Discarded _) so _) version there = noted_before_sent past so version there
+  noted_before_sent _ (next past (Deleted _) so _) version there = noted_before_sent past so version there
+
+  -- Storage announced the version that the note is about, and its parser gave events for this record.
+  abbrev pub WasParsed : (index : ℕ) → (past : List Step) → Type 0
+  WasParsed index past =
+      (version : Version) × (contains (announced_in (at_storage past)) version ≡ true)
+      × (version.promotion_seq ≡ (note record_count past).seq) × (get_elem? (outcome version) index ≡ Some 1)
+
+  parsed_is_true : (past : List Step) → Follows record_count outcome past → (index : ℕ)
+      → get_elem? (note record_count past).states index ≡ Some 1 → WasParsed index past
+  parsed_is_true _ start index is = absurd (grind (all_pending record_count index 1 is))
+  parsed_is_true _ (next past (AtStorage step) so _) index is =
+      let (version, there, same, gave) = parsed_is_true past so index is in
+      (version, still_announced (at_storage past) step version there, same, gave)
+  parsed_is_true _ (next past (Noted version facts) so (_, _, number, _, made)) index is =
+      by_age (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) refl (parsed_is_true past so index)
+    where
+      by_age : (stays : Bool) → (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) ≡ stays
+          → (get_elem? (note record_count past).states index ≡ Some 1 → WasParsed index past)
+          → WasParsed index (Noted version facts ∷ past)
+      by_age true old earlier =
+          let (before, there, same, gave) = earlier (grind (is, old)) in
+          (before, there, grind (same, old), gave)
+      by_age false new _ =
+          let gave = marked_as_parsed facts.states.now facts.parsed.now index (grind (is, new)) in
+          elim made
+            [ inl nothing ↦
+                absurd (grind (all_pending record_count index 1 (subst (λ it. get_elem? it index ≡ Some 1) nothing gave)))
+            | inr (there, all) ↦
+                (version, there, grind (number, new), subst (λ it. get_elem? it index ≡ Some 1) all gave) ]
+  parsed_is_true _ (next past (Discarded other) so _) index is =
+      elim (discarded_or_same other (note record_count past).states index 1 is)
+        [ inl same ↦ parsed_is_true past so index same
+        | inr (_, wrong) ↦ absurd (grind (wrong)) ]
+  parsed_is_true _ (next past (Deleted _) so _) index is = parsed_is_true past so index is
+
+  discarded_is_true : (past : List Step) → Follows record_count outcome past → (index : ℕ)
+      → get_elem? (note record_count past).states index ≡ Some 2 → WasDiscarded index past
+  discarded_is_true _ start index is = absurd (grind (all_pending record_count index 2 is))
+  discarded_is_true _ (next past (AtStorage _) so _) index is = inr (discarded_is_true past so index is)
+  discarded_is_true _ (next past (Noted version facts) so (valid, _, _, about, _)) index is =
+      by_age (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) refl (discarded_is_true past so index)
+    where
+      by_age : (stays : Bool) → (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) ≡ stays
+          → (get_elem? (note record_count past).states index ≡ Some 2 → WasDiscarded index past)
+          → WasDiscarded index (Noted version facts ∷ past)
+      by_age true old earlier = inr (earlier (grind (is, old)))
+      by_age false new earlier =
+          inr (earlier
+            (subst (λ it. get_elem? it index ≡ Some 2) about.2
+              (marked_as_discarded facts.states.now facts.parsed.now index valid.5 (grind (is, new)))))
+  discarded_is_true _ (next past (Discarded other) so _) index is =
+      elim (discarded_or_same other (note record_count past).states index 2 is)
+        [ inl same ↦ inr (discarded_is_true past so index same)
+        | inr (at, _) ↦ inl (ap Discarded at) ]
+  discarded_is_true _ (next past (Deleted _) so _) index is = inr (discarded_is_true past so index is)
+
+  -- Nobody takes back that the deletion started.
+  stays_going : (past : List Step) → Follows record_count outcome past → WasDeleted past
+      → (note record_count past).is_going ≡ true
+  stays_going _ start gone = absurd gone
+  stays_going _ (next past (AtStorage _) so _) gone = stays_going past so gone
+  stays_going _ (next past (Noted _ _) so (_, _, _, about, _)) gone = grind (stays_going past so gone, about.0)
+  stays_going _ (next past (Discarded _) so _) gone = stays_going past so gone
+  stays_going _ (next past (Deleted _) so _) _ = refl
+
+  abbrev pub IsAllDone : (past : List Step) → Type 0
+  IsAllDone past =
+      (length (note record_count past).states ≡ record_count) × (are_finished (note record_count past).states ≡ true)
+
+  done_when_going : (past : List Step) → Follows record_count outcome past
+      → (note record_count past).is_going ≡ true → IsAllDone past
+  done_when_going _ start going = absurd (grind (going))
+  done_when_going _ (next past (AtStorage _) so _) going = done_when_going past so going
+  done_when_going _ (next past (Noted version facts) so (_, _, _, about, _)) going =
+      by_age (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) refl (done_when_going past so)
+    where
+      by_age : (stays : Bool) → (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) ≡ stays
+          → ((note record_count past).is_going ≡ true → IsAllDone past) → IsAllDone (Noted version facts ∷ past)
+      by_age true old earlier =
+          let before = earlier (grind (going, old)) in
+          (grind (before.0, old), grind (before.1, old))
+      by_age false new _ = absurd (grind (going, new))
+  done_when_going _ (next past (Discarded other) so _) going =
+      let before = done_when_going past so going in
+      let after = still_finished other (note record_count past).states before.1 in
+      (grind (after.0, before.0), after.1)
+  done_when_going _ (next past (Deleted facts) so (may, count, looked_at)) _ =
+      (grind (may.1, count, ap length looked_at), subst (λ it. are_finished it ≡ true) looked_at may.2)
+
+  -- ---- What the table has
+
+  -- The table has the rows of this version now, and not only at some time.
+  is_in_table : (past : List Step) → Follows record_count outcome past → OneParserPerNumber (sent_in (at_storage past))
+      → (version : Version) → contains (announced_in (at_storage past)) version ≡ true
+      → version.promotion_seq ≡ (note record_count past).seq → table_after (at_storage past) ≡ Some version
+  is_in_table past so one version there number =
+      let rules = storage_kept_to_it past so in
+      let (snapshot, seen) = announced_was_stored (at_storage past) version rules there in
+      let all = all_past [ None ] (at_storage past) in
+      let inside = seen_is_inside all snapshot version seen in
+      let rises = table_never_goes_back (at_storage past) rules snapshot (length all - 1) (omega inside) (omega inside) in
+      by_last (table_after (at_storage past)) refl
+        (subst (λ it. at_most it (table_after (at_storage past))) seen rises)
+        (announced_was_sent (at_storage past) version rules there)
+    where
+      by_last : (last : Option Version) → table_after (at_storage past) ≡ last
+          → at_most (Some version) (table_after (at_storage past))
+          → contains (sent_in (at_storage past)) version ≡ true → table_after (at_storage past) ≡ Some version
+      by_last None is none _ = absurd (subst (at_most (Some version)) is none)
+      by_last (Some last) is low sent =
+          let last_sent = table_has_what_was_sent (at_storage past) last (storage_kept_to_it past so) is in
+          let high = noted_before_sent past so last last_sent in
+          let order = subst (at_most (Some version)) is low in
+          is ∙ ap Some (one last version last_sent sent (omega (high, order, number)))
+
+  pub every_record_is_safe : (past : List Step) → Follows record_count outcome past
+      → OneParserPerNumber (sent_in (at_storage past)) → WasDeleted past
+      → (index : ℕ) → index < record_count
+      → WasDiscarded index past
+        ⊎ ((version : Version) × (table_after (at_storage past) ≡ Some version)
+          × (get_elem? (outcome version) index ≡ Some 1))
+  every_record_is_safe past so one gone index inside =
+      let (count, done) = done_when_going past so (stays_going past so gone) in
+      elim (each_is_finished (note record_count past).states index done (grind (inside, count)))
+        [ inl parsed ↦
+            (let (version, there, number, gave) = parsed_is_true past so index parsed in
+            inr (version, is_in_table past so one version there number, gave))
+        | inr discarded ↦ inl (discarded_is_true past so index discarded) ]

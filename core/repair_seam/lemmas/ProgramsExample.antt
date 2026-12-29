@@ -1,0 +1,59 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.repairing.specs as repairing
+from Rattle.repairing.specs use CanClaim, Claimed, Loaded, Looks, Outdated, Repair, in_phase
+from Rattle.parsing.specs use AwaitsFailures, AwaitsParser, Batch, Output, after_parsing, after_step
+use Rattle.repair_seam.specs as seam
+from Rattle.repair_seam.specs use HandedOn, Noted, Promoted, Read, Replayed, Settled, Step, state
+from Rattle.repair_seam.specs.Lemmas.ParseWorker use HasFailures, Parses, parses, saves_failures, starts
+from Rattle.repair_seam.specs.Lemmas.Programs use
+    World, a_repairer_claims, a_repairer_closes, a_repairer_replays, a_worker_hands_on, a_worker_notes, a_worker_reads,
+    begins, goes_live
+from Rattle.repair_seam.specs.Lemmas.Repairer use Repairs, claims, loads, looks, others, replays, tells
+
+-- The assumptions can hold. A worker cannot read a file with parser 1 and says so, parser 2 goes live, and a repairer
+-- sees to it that the file is read again.
+mod _ (batch : Batch) (output : Output) (can_parse : AwaitsParser batch)
+    (can_save : AwaitsFailures (after_parsing output batch))
+    (repair : Repair) (can_claim : CanClaim repair) where
+
+  abbrev handed_on : List Step
+  handed_on = HandedOn 1 ∷ Noted 1 ∷ Read 1 ∷ []
+
+  abbrev everything : List Step
+  everything = Settled 2 ∷ Replayed 1 2 ∷ Promoted 2 ∷ seam.Claimed 1 ∷ handed_on
+
+  parsed : Parses (Read 1 ∷ []) (after_step true (after_parsing output batch)) 1
+  parsed =
+      let begun = starts _ batch (grind (can_parse.0)) in
+      saves_failures _ _ 1 (parses _ batch 0 1 output begun can_parse (inl refl)) can_save
+
+  after_the_worker : World handed_on (state 1 1 0 true 1 1)
+  after_the_worker =
+      a_worker_hands_on _ (state 1 1 0 true 1 1)
+        (a_worker_notes _ _ _ 1 (a_worker_reads [] _ 1 (begins 1) grind) parsed refl) (inl refl)
+
+  found : Repairs (Promoted 2 ∷ seam.Claimed 1 ∷ handed_on) (in_phase Outdated repair) 1 0
+  found =
+      looks _ (in_phase Claimed repair) _ 1 0
+        (others _ _ _ 1 0 (claims handed_on repair 0 0 1 (loads _ repair can_claim.0) can_claim)) refl
+        (refl, inr (inl refl))
+
+  pub it_can_happen : World everything (state 2 1 2 false 2 1)
+  it_can_happen =
+      let live = goes_live _ _ 2 (a_repairer_claims _ _ after_the_worker refl) grind in
+      let again = a_repairer_replays _ _ (in_phase Outdated repair) 1 0 2 live found refl grind in
+      a_repairer_closes _ _ (in_phase repairing.Told repair) 1 2 again
+        (tells _ (in_phase repairing.Replayed repair) 1 2
+          (replays _ (in_phase Outdated repair) 1 0 2 found refl) refl) refl

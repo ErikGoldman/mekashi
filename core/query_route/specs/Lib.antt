@@ -1,0 +1,60 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.query_route.types use facts-Facts as Facts
+
+-- ---- The rule
+
+-- A file is 0 if the value index does not have it, 1 if the index says that nothing in it is about the thing, and 2 if
+-- the index says that something is. Only what is known to have nothing is skipped.
+abbrev pub is_read : (file : ℕ) → Bool
+is_read file = not (eqb file 1)
+
+abbrev pub choose : (files : List ℕ) → List ℕ
+choose [] = []
+choose (file ∷ rest) = cond (is_read file) 1 0 ∷ choose rest
+
+-- ---- The bytes of a request
+
+abbrev pub are_known : List ℕ → Bool
+are_known [] = true
+are_known (file ∷ rest) = ltb file 3 && are_known rest
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts = little_endian 4 (length facts.files.now) ++ facts.files.now
+
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = (length facts.files.now < 2 ^ 32) × (are_known facts.files.now ≡ true)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ little_endian 4 (length facts.files.now) ++ choose facts.files.now
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

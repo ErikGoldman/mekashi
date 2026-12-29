@@ -1,0 +1,81 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.case_status.types use facts-Event as Event, facts-Facts as Facts, Judged, Named
+from RattleOwnership.References use RefValue
+
+pub mod Lemmas
+
+-- ---- The rule
+
+pub data Decision : Type 0 where
+  keeps : Decision
+  -- With the new number of changes.
+  opens : ℕ → Decision
+  closes : Decision
+
+abbrev pub largest : ℕ
+largest = 2 ^ 64 - 1
+
+-- New signals open a case. A verdict closes it only if the case has not changed since the person saw it. The largest
+-- number stands for any larger one too, so nobody knows whether a person saw that case.
+abbrev pub decide_event : (changes : ℕ) → Event → Decision
+decide_event changes (Named new_signals) = cond (eqb new_signals 0) keeps (opens (min (changes + 1) largest))
+decide_event changes (Judged changes_seen) = cond (eqb changes_seen changes && ltb changes largest) closes keeps
+
+abbrev pub decide : Facts → Decision
+decide facts = decide_event facts.changes facts.event
+
+-- ---- The bytes of a request
+
+abbrev pub event_bytes : Event → List ℕ
+event_bytes (Named new_signals) = 0 ∷ little_endian 8 new_signals
+event_bytes (Judged changes_seen) = 1 ∷ little_endian 8 changes_seen
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts = little_endian 8 facts.changes ++ event_bytes facts.event
+
+abbrev pub number_of : Event → ℕ
+number_of (Named new_signals) = new_signals
+number_of (Judged changes_seen) = changes_seen
+
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = (facts.changes < 2 ^ 64) × (number_of facts.event < 2 ^ 64)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- What the program answers
+
+abbrev pub decision_bytes : Decision → List ℕ
+decision_bytes keeps = [ 0 ]
+decision_bytes (opens changes) = 1 ∷ little_endian 8 changes
+decision_bytes closes = [ 2 ]
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ decision_bytes (decide facts)
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

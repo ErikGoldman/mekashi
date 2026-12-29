@@ -1,0 +1,219 @@
+-- What the rules of the scorer mean.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.scoring.specs use
+    Connected, Counts, Fact, HasCase, HasNoCase, Joined, Listed, Merged, Reviewed, Settled, Told, all_points, are_finished, are_one_case,
+    contains, is_finished, one_more, parent_in, parent_or_itself, place_in, points, root_in, score, with_one_more
+
+-- ---- The score
+
+pub score_is_at_most_100 : (counts : Counts) (is_common : Bool) → score counts is_common ≤ 100
+score_is_at_most_100 counts false = grind
+score_is_at_most_100 counts true = grind
+
+pub one_critical_signal_is_urgent : (counts : Counts) → 0 < counts.critical → 80 ≤ score counts false
+one_critical_signal_is_urgent counts some = grind (some)
+
+-- However many there are.
+pub weak_signals_alone_are_not_urgent : (counts : Counts) (is_common : Bool)
+    → counts.medium ≡ 0 → counts.high ≡ 0 → counts.critical ≡ 0 → score counts is_common ≤ 25
+weak_signals_alone_are_not_urgent counts false medium high critical = grind (medium, high, critical)
+weak_signals_alone_are_not_urgent counts true medium high critical = grind (medium, high, critical)
+
+abbrev at_most : (most count : ℕ) → ℕ
+at_most most count = cond (ltb most count) most count
+
+grows : (most before now : ℕ) → before ≤ now → at_most most before ≤ at_most most now
+grows most before now more = grind (more)
+
+next_count : (is_it : Bool) (count : ℕ) → count ≤ cond is_it (one_more count) count
+next_count true count = grind
+next_count false count = grind
+
+pub a_new_signal_never_lowers_it : (counts : Counts) (severity : ℕ) (is_common : Bool)
+    → score counts is_common ≤ score (with_one_more counts severity) is_common
+a_new_signal_never_lowers_it counts severity is_common = by_kind is_common
+  where
+    first : at_most 5 counts.informational ≤ at_most 5 (with_one_more counts severity).informational
+    first = grows 5 _ _ (next_count (eqb severity 0) counts.informational)
+    second : at_most 4 counts.low ≤ at_most 4 (with_one_more counts severity).low
+    second = grows 4 _ _ (next_count (eqb severity 1) counts.low)
+    third : at_most 3 counts.medium ≤ at_most 3 (with_one_more counts severity).medium
+    third = grows 3 _ _ (next_count (eqb severity 2) counts.medium)
+    fourth : at_most 2 counts.high ≤ at_most 2 (with_one_more counts severity).high
+    fourth = grows 2 _ _ (next_count (eqb severity 3) counts.high)
+    fifth : at_most 2 counts.critical ≤ at_most 2 (with_one_more counts severity).critical
+    fifth = grows 2 _ _ (next_count (ltb 3 severity) counts.critical)
+    all : all_points counts ≤ all_points (with_one_more counts severity)
+    all = omega (first, second, third, fourth, fifth)
+    most : at_most 100 (all_points counts) ≤ at_most 100 (all_points (with_one_more counts severity))
+    most = grows 100 _ _ all
+    by_kind : (is_common : Bool) → score counts is_common ≤ score (with_one_more counts severity) is_common
+    by_kind false = most
+    by_kind true = omega (most)
+
+-- ---- The most severe signals
+
+abbrev pub insert_at : (place new : ℕ) → List ℕ → List ℕ
+insert_at zero new all = new ∷ all
+insert_at (suc place) new [] = [ new ]
+insert_at (suc place) new (first ∷ rest) = first ∷ insert_at place new rest
+
+abbrev pub AreAtMost : (most : ℕ) → List ℕ → Type 0
+AreAtMost _ [] = ⊤
+AreAtMost most (one ∷ rest) = (one ≤ most) × AreAtMost most rest
+
+-- The most severe is first.
+abbrev pub IsSorted : List ℕ → Type 0
+IsSorted [] = ⊤
+IsSorted (first ∷ rest) = AreAtMost first rest × IsSorted rest
+
+at_most_more : (low high : ℕ) (all : List ℕ) → low ≤ high → AreAtMost low all → AreAtMost high all
+at_most_more low high [] _ _ = tt
+at_most_more low high (one ∷ rest) more (is, others) = (omega (more, is), at_most_more low high rest more others)
+
+insert_at_most : (most place new : ℕ) (all : List ℕ) → new ≤ most → AreAtMost most all
+    → AreAtMost most (insert_at place new all)
+insert_at_most most zero new all is others = (is, others)
+insert_at_most most (suc place) new [] is others = (is, tt)
+insert_at_most most (suc place) new (first ∷ rest) is (first_is, others) =
+    (first_is, insert_at_most most place new rest is others)
+
+pub stays_sorted : (all : List ℕ) (new : ℕ) → IsSorted all → IsSorted (insert_at (place_in all new) new all)
+stays_sorted [] new _ = (tt, tt)
+stays_sorted (first ∷ rest) new (others, sorted) =
+    by_order (leb first new) refl (stays_sorted rest new sorted)
+  where
+    by_order : (is_before : Bool) → leb first new ≡ is_before → IsSorted (insert_at (place_in rest new) new rest)
+        → IsSorted (insert_at (cond (leb first new) 0 (suc (place_in rest new))) new (first ∷ rest))
+    by_order true is _ =
+        let low : first ≤ new = grind (is) in
+        subst (λ place. IsSorted (insert_at place new (first ∷ rest)))
+          (sym (ap (λ it. cond it 0 (suc (place_in rest new))) is))
+          ((low, at_most_more first new rest low others), (others, sorted))
+    by_order false is in_rest =
+        let low : new ≤ first = grind (is) in
+        subst (λ place. IsSorted (insert_at place new (first ∷ rest)))
+          (sym (ap (λ it. cond it 0 (suc (place_in rest new))) is))
+          (insert_at_most first (place_in rest new) new rest low others, in_rest)
+
+-- A group keeps the first `keep` signals. None that it forgets is more severe than one that it keeps.
+pub the_least_severe_are_forgotten : (all : List ℕ) (keep place kept : ℕ) → IsSorted all
+    → get_elem? (take keep all) place ≡ Some kept → AreAtMost kept (drop keep all)
+the_least_severe_are_forgotten [] zero place kept _ is = absurd (grind (is))
+the_least_severe_are_forgotten [] (suc keep) place kept _ is = tt
+the_least_severe_are_forgotten (first ∷ rest) zero place kept _ is = absurd (grind (is))
+the_least_severe_are_forgotten (first ∷ rest) (suc keep) zero kept (others, _) is =
+    subst (λ it. AreAtMost it (drop keep rest)) (grind (is)) (dropped keep rest others)
+  where
+    dropped : (keep : ℕ) (all : List ℕ) → AreAtMost first all → AreAtMost first (drop keep all)
+    dropped zero all are = are
+    dropped (suc keep) [] are = tt
+    dropped (suc keep) (_ ∷ rest) (_, are) = dropped keep rest are
+the_least_severe_are_forgotten (first ∷ rest) (suc keep) (suc place) kept (_, sorted) is =
+    the_least_severe_are_forgotten rest keep place kept sorted (grind (is))
+
+-- ---- What is confirmed when a message is finished
+
+abbrev pub WaitsForReview : List Fact → (group : ℕ) → Type 0
+WaitsForReview log group = (contains log (HasNoCase group) ≡ true) × (contains log (Reviewed group) ≡ true)
+
+abbrev pub IsInCase : List Fact → (group : ℕ) → Type 0
+IsInCase log group =
+    (contains log (Connected group 0) ≡ true) × (contains log (Settled group) ≡ true) × (contains log (Told group) ≡ true)
+
+each_is_finished : (log : List Fact) (needs_case : Bool) (groups group : ℕ) → are_finished log needs_case groups ≡ true
+    → group < groups → is_finished log needs_case group ≡ true
+each_is_finished log needs_case zero group _ none = absurd (grind (none))
+each_is_finished log needs_case (suc groups) group all inside =
+    elim (last_or_before)
+      [ inl is ↦ subst (λ it. is_finished log needs_case it ≡ true) (sym is) (grind (all))
+      | inr before ↦ each_is_finished log needs_case groups group (grind (all)) before ]
+  where
+    last_or_before : (group ≡ groups) ⊎ (group < groups)
+    last_or_before = grind (inside)
+
+pub finished_is_followed_up : (log : List Fact) (groups group : ℕ) → are_finished log false groups ≡ true
+    → group < groups → (contains log (Joined group) ≡ true) × (WaitsForReview log group ⊎ IsInCase log group)
+finished_is_followed_up log groups group all inside =
+    by_way (contains log (HasNoCase group)) (contains log (Reviewed group)) refl refl
+      (each_is_finished log false groups group all inside)
+  where
+    by_way : (has_none reviewed : Bool) → contains log (HasNoCase group) ≡ has_none
+        → contains log (Reviewed group) ≡ reviewed → is_finished log false group ≡ true
+        → (contains log (Joined group) ≡ true) × (WaitsForReview log group ⊎ IsInCase log group)
+    by_way true true none seen is = (grind (is), inl (none, seen))
+    by_way true false none seen is =
+        (grind (is), inr (grind (is, none, seen), grind (is, none, seen), grind (is, none, seen)))
+    by_way false seen none was is = (grind (is), inr (grind (is, none), grind (is, none), grind (is, none)))
+
+-- What a review asked for is done only when Investigation knows of the case, whatever the score is.
+pub a_granted_request_has_a_case : (log : List Fact) (groups group : ℕ) → are_finished log true groups ≡ true
+    → group < groups → IsInCase log group
+a_granted_request_has_a_case log groups group all inside =
+    let is = each_is_finished log true groups group all inside in (grind (is), grind (is), grind (is))
+
+-- ---- Cases that are known to be one
+
+abbrev pub Known : Fact → List Fact → Type 0
+Known _ [] = ⊥
+Known fact (first ∷ rest) = (first ≡ fact) ⊎ Known fact rest
+
+-- Every step on the way was confirmed by the database.
+pub data Leads (log : List Fact) : (case root : ℕ) → Type 0 where
+  here : (case : ℕ) → Leads log case case
+  onward : (case parent root : ℕ) → Leads log case parent → Known (Merged parent root) log → Leads log case root
+
+pub parent_is_known : (log : List Fact) (case parent : ℕ) → parent_in log case ≡ Some parent → Known (Merged case parent) log
+parent_is_known [] case parent none = absurd (grind (none))
+parent_is_known (Merged child to ∷ rest) case parent is =
+    by_child (eqb child case) refl (parent_is_known rest case parent)
+  where
+    by_child : (is_it : Bool) → eqb child case ≡ is_it
+        → (parent_in rest case ≡ Some parent → Known (Merged case parent) rest)
+        → Known (Merged case parent) (Merged child to ∷ rest)
+    by_child true same _ =
+        let child_is : child ≡ case = grind (same) in
+        let parent_is : to ≡ parent = grind (is, same) in
+        inl (ap (λ it. Merged it to) child_is ∙ ap (Merged case) parent_is)
+    by_child false other in_rest = inr (in_rest (grind (is, other)))
+parent_is_known (Joined _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (HasNoCase _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (HasCase _ _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (Reviewed _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (Listed _ _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (Connected _ _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (Settled _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+parent_is_known (Told _ ∷ rest) case parent is = inr (parent_is_known rest case parent is)
+
+leads_to_root : (log : List Fact) (steps case : ℕ) → Leads log case (root_in log steps case)
+leads_to_root log zero case = here case
+leads_to_root log (suc steps) case =
+    by_parent (parent_in log (root_in log steps case)) refl (leads_to_root log steps case)
+  where
+    by_parent : (parent : Option ℕ) → parent_in log (root_in log steps case) ≡ parent
+        → Leads log case (root_in log steps case)
+        → Leads log case (parent_or_itself (parent_in log (root_in log steps case)) (root_in log steps case))
+    by_parent None is so_far =
+        subst (λ it. Leads log case (parent_or_itself it (root_in log steps case))) (sym is) so_far
+    by_parent (Some parent) is so_far =
+        subst (λ it. Leads log case (parent_or_itself it (root_in log steps case))) (sym is)
+          (onward case (root_in log steps case) parent so_far (parent_is_known log (root_in log steps case) parent is))
+
+-- The scorer takes two cases for one only if confirmed merges lead from both to the same case.
+pub one_case_is_real : (log : List Fact) (a b : ℕ) → are_one_case log a b ≡ true
+    → (root : ℕ) × Leads log a root × Leads log b root
+one_case_is_real log a b same =
+    let is : root_in log (length log) b ≡ root_in log (length log) a = grind (same) in
+    (root_in log (length log) a, leads_to_root log (length log) a, subst (Leads log b) is (leads_to_root log (length log) b))

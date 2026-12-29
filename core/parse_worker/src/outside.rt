@@ -6,12 +6,12 @@
 //! says what must be confirmed before.
 
 use crate::calls::{
-    ANNOUNCE_EVENTS, ANNOUNCE_FAILURES, COUNT_RECORDS, LOAD, OUTPUT, PARSE, RAW_FILE, SAVE_EVENTS, SAVE_FAILURES,
+    ANNOUNCE_EVENTS, NOTE_FAILURES, COUNT_RECORDS, LOAD, OUTPUT, PARSE, RAW_FILE, SAVE_EVENTS, SAVE_FAILURES,
 };
 use crate::output::{Output, read_output};
 use messages::{split_text, split_u8, split_u64};
 use raw_files::MAGIC;
-use stages::{UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
 
 /// Messages of the queue, and what is confirmed so far. They are handled in order, so the first one that has
 /// not ended is the current one. Each names one raw file.
@@ -22,23 +22,13 @@ pub struct Batch {
     attempts: Vec<u32>,
     ended: Vec<End>,
     /// How far the current message is. 0 is not loaded, 1 loaded, 2 parsed, 3 failures saved, 4 failures
-    /// announced, 5 events saved, 6 events announced.
+    /// noted, 5 events saved, 6 events announced.
     step: u8,
     /// Of the current message, from step 1 on.
     file: RawFile,
     /// Of the current message, from step 2 on.
     output: Output,
     ghost few: { length attempts < 2 ^ 32 },
-}
-
-#[derive(Clone, Copy)]
-pub enum End {
-    /// Every step is confirmed.
-    HandedOn,
-    /// Some step is not.
-    Failed,
-    /// Nobody can ever read the message.
-    Unusable,
 }
 
 #[derive(Drop)]
@@ -152,7 +142,7 @@ pub fn parse(batch: &mut Batch) -> bool
     true
 }
 
-/// Writes the failures to a file for Storage. Without failures there is nothing to do.
+/// Writes the failures to a file for Storage, also when there are none.
 #[partial]
 #[unconfined]
 pub fn save_failures(batch: &mut Batch) -> bool
@@ -162,14 +152,14 @@ pub fn save_failures(batch: &mut Batch) -> bool
     advance(batch, SAVE_FAILURES)
 }
 
-/// Tells Storage of that file.
+/// Leaves a note for the repairer if there are failures. Not done if a newer parser is live by then.
 #[partial]
 #[unconfined]
-pub fn announce_failures(batch: &mut Batch) -> bool
-    requires { specs.AwaitsFailureNotice batch.old }
+pub fn note_failures(batch: &mut Batch) -> bool
+    requires { specs.AwaitsFailureNote batch.old }
     ensures { batch.new ≡ specs.after_step result batch.old }
 {
-    advance(batch, ANNOUNCE_FAILURES)
+    advance(batch, NOTE_FAILURES)
 }
 
 /// Writes the events to a file for Storage.
@@ -182,7 +172,7 @@ pub fn save_events(batch: &mut Batch) -> bool
     advance(batch, SAVE_EVENTS)
 }
 
-/// Tells Storage of that file. Storage takes it that the failures are there already.
+/// Tells Storage of both files.
 #[partial]
 #[unconfined]
 pub fn announce_events(batch: &mut Batch) -> bool

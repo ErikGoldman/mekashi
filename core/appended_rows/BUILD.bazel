@@ -1,0 +1,18 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins the committer with those who ask for rows.
+rattle_library(
+    name = "appended_rows",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//committer:committing",
+        "//committer_seam",
+        "//detection_seam",
+        "//detector:detecting",
+        "//messages",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

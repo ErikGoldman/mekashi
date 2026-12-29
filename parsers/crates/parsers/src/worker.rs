@@ -5,11 +5,13 @@ use async_trait::async_trait;
 use siem_contracts::batch::run_stage;
 use siem_contracts::decisions::{Parsing, StageProgram};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
+use siem_contracts::raw_object::RawRecord;
 use siem_contracts::settings::find_record;
 use siem_contracts::{ActiveParser, Id, InterfaceError, SourceId, kv_keys};
 
 use crate::parse_services::ParseServices;
-use crate::runtime::Parser;
+use crate::record_marker::RecordMarker;
+use crate::sandbox::{RecordResult, Sandbox, SandboxedParser};
 
 /// Parses each announced raw object and stages the result for Storage.
 ///
@@ -23,12 +25,13 @@ pub struct ParseWorker {
     pub blobs: Arc<dyn BlobStore>,
     /// Receives a [`ParsedBatch`](siem_contracts::ParsedBatch) for every raw object. Read by Storage.
     pub parsed: Arc<dyn Queue>,
-    /// Receives a [`StagedFile`](siem_contracts::StagedFile) for failures. Read by Storage.
-    pub staged_files: Arc<dyn Queue>,
     /// Receives a [`StageStat`](siem_contracts::StageStat) for every raw object. Read by Storage.
     pub stats: Arc<dyn Queue>,
+    pub marker: RecordMarker,
     pub program: Arc<dyn StageProgram<Parsing>>,
     pub compiled: CompiledParsers,
+    /// Where the programs of the parsers run.
+    pub sandbox: Sandbox,
 }
 
 /// Keeps the newest parser of each source, because compiling takes longer than most records do.
@@ -39,7 +42,38 @@ pub(crate) struct ParserVersion {
     pub parser_id: Id,
     pub promotion_seq: u64,
     /// The error says why no record can be parsed.
-    pub parser: Result<Parser, String>,
+    pub parser: Result<SandboxedParser, String>,
+}
+
+impl ParserVersion {
+    /// Fails only if there is no sandbox.
+    pub async fn compile(sandbox: &Sandbox, parser: &ActiveParser) -> Result<Self, InterfaceError> {
+        let compiled = sandbox.compile(&parser.program).await?;
+        Ok(Self {
+            parser_id: parser.parser_id.clone(),
+            promotion_seq: parser.promotion_seq.get(),
+            parser: compiled.map_err(|report| format!("the parser does not compile: {report}")),
+        })
+    }
+
+    pub fn none() -> Self {
+        Self {
+            parser_id: Id::try_from("none").expect("a valid ID"),
+            promotion_seq: 0,
+            parser: Err("the source has no parser".to_owned()),
+        }
+    }
+
+    /// Has a result for each record, in the same order.
+    pub async fn read_all(
+        &self,
+        records: &[RawRecord],
+    ) -> Result<Vec<RecordResult>, InterfaceError> {
+        match &self.parser {
+            Ok(parser) => parser.parse_all(records).await,
+            Err(reason) => Ok(records.iter().map(|_| Err(reason.clone())).collect()),
+        }
+    }
 }
 
 #[async_trait]
@@ -50,6 +84,12 @@ impl Handler for ParseWorker {
     }
 }
 
+/// 0 if the source has no parser.
+pub(crate) async fn active_seq(kv: &dyn Kv, source_id: &SourceId) -> Result<u64, InterfaceError> {
+    let active: Option<ActiveParser> = find_record(kv, &kv_keys::active_parser(source_id)).await?;
+    Ok(active.map_or(0, |parser| parser.promotion_seq.get()))
+}
+
 impl ParseWorker {
     pub(crate) async fn active_version(
         &self,
@@ -57,11 +97,7 @@ impl ParseWorker {
     ) -> Result<Arc<ParserVersion>, InterfaceError> {
         let key = kv_keys::active_parser(source_id);
         let Some(active) = find_record::<ActiveParser>(&*self.kv, &key).await? else {
-            return Ok(Arc::new(ParserVersion {
-                parser_id: Id::try_from("none").expect("a valid ID"),
-                promotion_seq: 0,
-                parser: Err("the source has no parser".to_owned()),
-            }));
+            return Ok(Arc::new(ParserVersion::none()));
         };
         let promotion_seq = active.promotion_seq.get();
         let known = self.compiled.0.lock().unwrap().get(source_id).cloned();
@@ -70,12 +106,7 @@ impl ParseWorker {
         {
             return Ok(known);
         }
-        let version = Arc::new(ParserVersion {
-            parser_id: active.parser_id,
-            promotion_seq,
-            parser: Parser::compile(&active.program)
-                .map_err(|report| format!("the parser does not compile: {report}")),
-        });
+        let version = Arc::new(ParserVersion::compile(&self.sandbox, &active).await?);
         self.compiled
             .0
             .lock()

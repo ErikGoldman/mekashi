@@ -7,25 +7,37 @@ use serde_json::{Value, json};
 use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
 use siem_contracts::testing::{FaultTiming, Faulty, MemoryQueue};
-use siem_contracts::{BatchCommitted, ErrorKind, StageStat, StagedFile, TableName};
+use siem_contracts::{BatchCommitted, ErrorKind, StageStat, TableName};
 use storage::testing::MemoryTables;
-use storage::{AppendCommitter, EventCommitter};
+use storage::{AppendCommitter, EventCommitter, FailureCommitter};
 
 struct Storage {
     tables: Arc<Faulty<MemoryTables>>,
-    committed: Arc<MemoryQueue>,
+    queues: Queues,
     events: EventCommitter,
+}
+
+#[derive(Default)]
+struct Queues {
+    committed: Arc<MemoryQueue>,
+    stored: Arc<MemoryQueue>,
+    failures: Arc<MemoryQueue>,
 }
 
 impl Storage {
     fn new() -> Self {
         let tables = Arc::new(Faulty::new(Arc::new(MemoryTables::default())));
-        let committed = Arc::new(MemoryQueue::default());
+        let queues = Queues::default();
         Self {
-            events: event_committer(&tables, &committed),
+            events: event_committer(&tables, &queues, &built_programs()),
             tables,
-            committed,
+            queues,
         }
+    }
+
+    /// It remembers nothing of the others.
+    fn new_event_committer(&self) -> EventCommitter {
+        event_committer(&self.tables, &self.queues, &built_programs())
     }
 
     async fn commit(&self, bodies: &[Value]) -> Disposition {
@@ -33,14 +45,22 @@ impl Storage {
     }
 
     fn visible(&self) -> Vec<String> {
-        let files = self.tables.inner().files(TableName::Events);
+        self.files_of(TableName::Events)
+    }
+
+    fn visible_failures(&self) -> Vec<String> {
+        self.files_of(TableName::ParseFailures)
+    }
+
+    fn files_of(&self, table: TableName) -> Vec<String> {
+        let files = self.tables.inner().files(table);
         files.iter().map(|file| file.path.to_string()).collect()
     }
 
     /// The raw objects that later stages heard of, with the snapshot that holds them.
     async fn announced(&self) -> Vec<(String, String)> {
         let heard = Heard::default();
-        self.committed.deliver(&heard, 100).await.unwrap();
+        self.queues.committed.deliver(&heard, 100).await.unwrap();
         heard.0.into_inner().unwrap()
     }
 }
@@ -68,12 +88,15 @@ impl Handler for Heard {
 
 fn event_committer(
     tables: &Arc<Faulty<MemoryTables>>,
-    committed: &Arc<MemoryQueue>,
+    queues: &Queues,
+    programs: &Path,
 ) -> EventCommitter {
     EventCommitter::new(
         tables.clone(),
-        program_in(&built_programs()),
-        committed.clone(),
+        program_in(programs),
+        queues.committed.clone(),
+        queues.stored.clone(),
+        queues.failures.clone(),
     )
 }
 
@@ -85,17 +108,25 @@ fn batch(raw_object: &str, parser: &str, promotion_seq: u64) -> Value {
     json!({
         "schema_version": 1,
         "trace_id": "00000000000000000000000000000001",
+        "source_id": "syslog",
         "raw_object_id": raw_object,
+        "raw_object_path": format!("raw/syslog/{raw_object}.zst"),
         "parser_id": parser,
         "promotion_seq": promotion_seq,
         "staged_path": path(raw_object, promotion_seq),
+        "failures_path": failures_path(raw_object, promotion_seq),
         "event_count": 1,
         "failure_count": 0,
+        "record_states": "p",
     })
 }
 
 fn path(raw_object: &str, promotion_seq: u64) -> String {
     format!("staged/events/{raw_object}/{promotion_seq}.parquet")
+}
+
+fn failures_path(raw_object: &str, promotion_seq: u64) -> String {
+    format!("staged/parse_failures/{raw_object}/{promotion_seq}.parquet")
 }
 
 fn stat(stat_id: &str) -> Value {
@@ -184,11 +215,11 @@ async fn a_commit_that_did_not_land_is_tried_again() {
 #[tokio::test]
 async fn a_batch_is_not_finished_before_it_is_announced() {
     let storage = Storage::new();
-    let faults = &storage.committed.faults;
+    let faults = &storage.queues.committed.faults;
     faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
     assert_eq!(storage.commit(&[batch("a", "p", 1)]).await.retry, ["0"]);
 
-    let restarted = event_committer(&storage.tables, &storage.committed);
+    let restarted = storage.new_event_committer();
     let result = restarted.handle(&messages(&[batch("a", "p", 1)])).await;
     assert_eq!(result.succeeded, ["0"]);
     assert_eq!(storage.announced().await, [("a".into(), "1".into())]);
@@ -198,7 +229,7 @@ async fn a_batch_is_not_finished_before_it_is_announced() {
 #[tokio::test]
 async fn two_committers_do_not_store_a_batch_twice() {
     let storage = Storage::new();
-    let other = event_committer(&storage.tables, &storage.committed);
+    let other = storage.new_event_committer();
     storage.commit(&[batch("a", "p", 1)]).await;
     other.handle(&messages(&[batch("b", "p", 1)])).await;
     let result = storage
@@ -264,23 +295,43 @@ async fn two_parsers_with_one_number_change_nothing() {
 #[tokio::test]
 async fn nothing_is_committed_while_the_program_is_down() {
     let storage = Storage::new();
-    let program = program_in(Path::new("/nowhere"));
-    let events = EventCommitter::new(storage.tables.clone(), program, storage.committed.clone());
+    let events = event_committer(&storage.tables, &storage.queues, Path::new("/nowhere"));
     let result = events.handle(&messages(&[batch("a", "p", 1)])).await;
     assert_eq!(result.retry, ["0"]);
     assert!(storage.visible().is_empty());
 }
 
+/// The marker notes a record as parsed because of it, so it must be about what the table has.
+#[tokio::test]
+async fn parsers_get_back_what_is_stored_and_nothing_else() {
+    let storage = Storage::new();
+    storage.commit(&[batch("a", "q", 2)]).await;
+    storage.commit(&[batch("a", "p", 1)]).await;
+    let stored = Bodies::default();
+    storage.queues.stored.deliver(&stored, 100).await.unwrap();
+    assert_eq!(*stored.0.lock().unwrap(), [batch("a", "q", 2)]);
+}
+
+#[derive(Default)]
+struct Bodies(std::sync::Mutex<Vec<Value>>);
+
+#[async_trait::async_trait]
+impl Handler for Bodies {
+    async fn handle(&self, messages: &[Message]) -> Disposition {
+        let bodies = messages.iter().map(|it| serde_json::from_str(&it.body));
+        self.0.lock().unwrap().extend(bodies.map(Result::unwrap));
+        Disposition {
+            succeeded: ids(messages),
+            ..Disposition::default()
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_repeated_stat_is_counted_once() {
     let storage = Storage::new();
-    let committer = || {
-        AppendCommitter::<StageStat>::new(
-            storage.tables.clone(),
-            TableName::StageStats,
-            program_in(&built_programs()),
-        )
-    };
+    let committer =
+        || AppendCommitter::<StageStat>::new(storage.tables.clone(), program_in(&built_programs()));
     let bodies = [stat("1"), stat("2"), stat("1")];
     let first = committer().handle(&messages(&bodies)).await;
     assert_eq!(first.succeeded, ["0", "1", "2"]);
@@ -291,26 +342,55 @@ async fn a_repeated_stat_is_counted_once() {
 }
 
 #[tokio::test]
-async fn a_file_for_another_table_and_an_unreadable_message_are_not_committed() {
+async fn failures_of_an_older_parser_disappear_and_never_come_back() {
     let storage = Storage::new();
-    let committer = AppendCommitter::<StagedFile>::new(
-        storage.tables.clone(),
-        TableName::ParseFailures,
-        program_in(&built_programs()),
+    let committer = || FailureCommitter::new(storage.tables.clone(), program_in(&built_programs()));
+    let old = messages(&[batch("a", "p", 1), batch("b", "p", 1)]);
+    let result = committer().handle(&old).await;
+    assert_eq!(result.succeeded, ["0", "1"]);
+    let newer = messages(&[batch("a", "q", 2), json!({})]);
+    let result = committer().handle(&newer).await;
+    assert_eq!(
+        (result.succeeded, result.dead_letter),
+        (vec!["0".into()], vec!["1".into()])
     );
-    let file = |table: &str, batch_id: &str| {
-        json!({
-            "schema_version": 1,
-            "trace_id": "00000000000000000000000000000001",
-            "batch_id": batch_id,
-            "table": table,
-            "staged_path": format!("staged/{table}/a/{batch_id}.parquet"),
-            "row_count": 1,
-        })
-    };
-    let bodies = [file("signals", "1"), file("parse_failures", "2"), json!({})];
-    let result = committer.handle(&messages(&bodies)).await;
-    assert_eq!(result.retry, ["0"]);
-    assert_eq!(result.succeeded, ["1"]);
-    assert_eq!(result.dead_letter, ["2"]);
+    let expected = [failures_path("b", 1), failures_path("a", 2)];
+    assert_eq!(storage.visible_failures(), expected);
+
+    let late_again = committer().handle(&old).await;
+    assert_eq!(late_again.succeeded, ["0", "1"]);
+    assert_eq!(storage.visible_failures(), expected);
+}
+
+/// Otherwise the two tables could end with what different parsers made of a raw object.
+#[tokio::test]
+async fn failures_follow_the_events_and_never_without_them() {
+    let storage = Storage::new();
+    let committer = FailureCommitter::new(storage.tables.clone(), program_in(&built_programs()));
+    let faults = &storage.tables.faults;
+    faults.fail_next("tables.commit", ErrorKind::Retryable, FaultTiming::Before);
+    storage.commit(&[batch("a", "p", 1)]).await;
+    assert_eq!(storage.queues.failures.waiting(), 0);
+
+    storage.commit(&[batch("a", "p", 1)]).await;
+    storage
+        .queues
+        .failures
+        .deliver(&committer, 100)
+        .await
+        .unwrap();
+    assert_eq!(storage.visible_failures(), [failures_path("a", 1)]);
+
+    let faults = &storage.queues.failures.faults;
+    faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
+    let unsent = storage.commit(&[batch("a", "q", 2)]).await;
+    assert_eq!(unsent.retry, ["0"]);
+    storage.commit(&[batch("a", "q", 2)]).await;
+    storage
+        .queues
+        .failures
+        .deliver(&committer, 100)
+        .await
+        .unwrap();
+    assert_eq!(storage.visible_failures(), [failures_path("a", 2)]);
 }

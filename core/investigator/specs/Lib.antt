@@ -1,0 +1,183 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.investigating.types use
+    outside-Batch as Batch, outside-Investigation as Investigation, outside-Money as Money, outside-Phase as Phase,
+    outside-Request as Request, outside-Wish as Wish, report-Claim as Claim, report-Draft as Draft,
+    report-Outcome as Outcome
+pub from Rattle.investigating.types use
+    Claimed, Filed, FoundRootCause, Inconclusive, Loaded, Settled, Open, Saved, Told, Unfinished
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
+
+-- ---- V12
+
+abbrev pub are_saved : List ℕ → (saved : ℕ) → Bool
+are_saved [] _ = true
+are_saved (query ∷ rest) saved = ltb query saved && are_saved rest saved
+
+abbrev pub is_backed : Claim → (saved : ℕ) → Bool
+is_backed claim saved = ltb 0 (length claim.queries) && are_saved claim.queries saved
+
+abbrev pub are_backed : List Claim → (saved : ℕ) → Bool
+are_backed [] _ = true
+are_backed (claim ∷ rest) saved = is_backed claim saved && are_backed rest saved
+
+abbrev pub is_supported : Draft → (saved : ℕ) → Bool
+is_supported draft saved = (not draft.names_cause || ltb 0 (length draft.claims)) && are_backed draft.claims saved
+
+abbrev pub outcome : Option Draft → (saved : ℕ) → Outcome
+outcome None _ = Unfinished
+outcome (Some draft) saved =
+    cond (is_supported draft saved) (cond draft.names_cause FoundRootCause Inconclusive) Unfinished
+
+-- ---- What a step changes. A step that is not confirmed never brings a case closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = batch.ended ≡ []
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended ++ [ end ];
+}
+
+abbrev pub IsNew : Batch → Investigation → Type 0
+IsNew batch case =
+    (case.phase ≡ Loaded) × (case.place ≡ length batch.ended) × (case.saved ≡ 0) × (case.draft ≡ None)
+
+abbrev pub Loads : Batch → Option Investigation → Batch → Type 0
+Loads batch (Some case) after = (after ≡ batch) × IsNew batch case
+Loads batch None after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+abbrev pub in_phase : Phase → Investigation → Investigation
+in_phase phase case = record {
+  request_id = case.request_id;
+  place = case.place;
+  request = case.request;
+  phase = phase;
+  money = case.money;
+  saved = case.saved;
+  draft = case.draft;
+}
+
+abbrev pub after : (is_done : Bool) → Phase → Investigation → Investigation
+after is_done phase case = cond is_done (in_phase phase case) case
+
+abbrev pub with_money : (spent reserved : ℕ) → Investigation → Investigation
+with_money spent reserved case = record {
+  request_id = case.request_id;
+  place = case.place;
+  request = case.request;
+  phase = case.phase;
+  money = record { spent = spent; reserved = reserved; };
+  saved = case.saved;
+  draft = case.draft;
+}
+
+abbrev pub with_answer : (spent : ℕ) → Option Draft → Investigation → Investigation
+with_answer spent draft case = record {
+  request_id = case.request_id;
+  place = case.place;
+  request = case.request;
+  phase = case.phase;
+  money = record { spent = spent; reserved = case.money.reserved; };
+  saved = case.saved;
+  draft = draft;
+}
+
+abbrev pub with_result : (spent saved : ℕ) → Investigation → Investigation
+with_result spent saved case = record {
+  request_id = case.request_id;
+  place = case.place;
+  request = case.request;
+  phase = case.phase;
+  money = record { spent = spent; reserved = case.money.reserved; };
+  saved = saved;
+  draft = case.draft;
+}
+
+-- What an earlier investigation had reserved counts as spent, because nobody knows better.
+abbrev pub looked : (reserved : ℕ) → Phase → Investigation → Investigation
+looked reserved phase case = with_money reserved reserved (in_phase phase case)
+
+abbrev pub Looks : Investigation → (is_done : Bool) → Investigation → Type 0
+Looks case true after =
+    (after ≡ looked after.money.reserved Settled case) ⊎ (after ≡ looked after.money.reserved Open case)
+Looks case false after = after ≡ case
+
+abbrev pub after_reserving : (is_done : Bool) → (total : ℕ) → Investigation → Investigation
+after_reserving is_done total case =
+    with_money case.money.spent (cond (is_done || ltb total case.money.reserved) total case.money.reserved) case
+
+-- Millionths of a dollar.
+abbrev pub question_cost : ℕ
+question_cost = 1000000
+
+abbrev pub query_cost : ℕ
+query_cost = 100000
+
+abbrev pub IsAnswer : Option (ℕ × Wish × Option Draft) → Type 0
+IsAnswer None = ⊤
+IsAnswer (Some (cost, _, _)) = cost ≤ question_cost
+
+abbrev pub IsResult : (saved : ℕ) → Option (ℕ × ℕ) → Type 0
+IsResult _ None = ⊤
+IsResult saved (Some (cost, saved_now)) = (cost ≤ query_cost) × (saved_now ≤ saved + 1)
+
+abbrev pub Costs : (most : ℕ) → Investigation → Investigation → Type 0
+Costs most case after = (case.money.spent ≤ after.money.spent) × (after.money.spent ≤ case.money.spent + most)
+
+-- If nobody knows whether it was paid, it counts as paid in full.
+abbrev pub Asks : Investigation → Option Wish → Investigation → Type 0
+Asks case None after = after ≡ with_answer (case.money.spent + question_cost) None case
+Asks case (Some _) after = (after ≡ with_answer after.money.spent after.draft case) × Costs question_cost case after
+
+abbrev pub Queries : Investigation → (is_done : Bool) → Investigation → Type 0
+Queries case false after = after ≡ with_result (case.money.spent + query_cost) case.saved case
+Queries case true after =
+    (after ≡ with_result after.money.spent after.saved case) × Costs query_cost case after
+    × (after.saved ≤ case.saved + 1)
+
+-- Only the case that is next in the batch can be done.
+abbrev pub Closes : Batch → Investigation → Batch → Type 0
+Closes batch case after =
+    ((case.place ≡ length batch.ended) × (after ≡ after_end HandedOn batch)) ⊎ (after ≡ after_end Failed batch)
+
+-- ---- What must be known before a step
+
+abbrev pub CanClaim : Investigation → Type 0
+CanClaim case = (case.phase ≡ Loaded) × (case.request.not_before ≤ case.request.now)
+
+abbrev pub has_left : Investigation → (cost : ℕ) → Bool
+has_left case cost = leb case.money.spent case.request.limit && leb cost (case.request.limit - case.money.spent)
+
+-- Nothing that was spent is ever forgotten, and nobody plans to spend more than the limit.
+abbrev pub CanReserve : Investigation → (total : ℕ) → Type 0
+CanReserve case total = (case.phase ≡ Open) × (case.money.spent ≤ total) × (total ≤ case.request.limit)
+
+-- The database says already that this money is gone.
+abbrev pub CanPay : Investigation → (cost : ℕ) → Type 0
+CanPay case cost =
+    (case.phase ≡ Open) × (case.money.spent + cost ≤ case.money.reserved) × (case.money.reserved ≤ case.request.limit)
+
+-- People were told of the report, unless another case has taken this one over or a person has closed it.
+abbrev pub IsOver : Phase → Type 0
+IsOver phase = (phase ≡ Settled) ⊎ (phase ≡ Told)
+
+abbrev pub Handles : (is_done : Bool) → Investigation → Type 0
+Handles true after = IsOver after.phase
+Handles false _ = ⊤

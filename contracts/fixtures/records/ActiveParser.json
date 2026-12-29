@@ -6,6 +6,23 @@
       "parser_id": "syslog-parser",
       "promotion_seq": 1,
       "program": "[]"
+    },
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "parser_id": "syslog-0123456789ab",
+      "promotion_seq": 4,
+      "program": "[]",
+      "promoted_at": "2026-01-15T10:00:00.000Z",
+      "restores": 2
+    },
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "parser_id": "syslog-parser",
+      "promotion_seq": 2,
+      "program": "[]",
+      "written_by_ai": true
     }
   ],
   "invalid": [
@@ -27,6 +44,17 @@
         "parser_id": "syslog-parser",
         "promotion_seq": 0,
         "program": "[]"
+      }
+    },
+    {
+      "why": "a restored version before the first promotion",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 2,
+        "program": "[]",
+        "restores": 0
       }
     }
   ]

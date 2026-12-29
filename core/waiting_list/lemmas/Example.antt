@@ -1,0 +1,56 @@
+-- The rules can be followed, also when the group changes during a run. Otherwise the promises would be empty.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.waiting_list.specs use
+    Asked, Changed, Claimed, Closed, Follows, Happened, Looked, Requested, Step, Waits, next, start
+from Rattle.waiting_list.specs.Lemmas.Claims use IsHandled, no_change_is_missed
+
+-- Change 2 comes while run 1 waits for the model. So run 1 closes nothing, and run 2 follows.
+abbrev pub everything : List Step
+everything =
+    Closed 2 ∷ Asked 2 ∷ Looked 2 ∷ Claimed 2 400 ∷ Requested 2 ∷ Changed 2 ∷ Asked 1 ∷ Looked 1 ∷ Claimed 1 100
+    ∷ Requested 1 ∷ Changed 1 ∷ []
+
+abbrev interrupted : List Step
+interrupted =
+    Requested 2 ∷ Changed 2 ∷ Asked 1 ∷ Looked 1 ∷ Claimed 1 100 ∷ Requested 1 ∷ Changed 1 ∷ []
+
+interrupted_follows : Follows 300 interrupted
+interrupted_follows =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start tt) (inl refl))
+      (tt, nobody, nobody_before)) (100, inl refl)) (inl refl, nobody_asked)) tt) (inl refl)
+  where
+    nobody : (other before : ℕ) → Happened (Claimed other before) (Requested 1 ∷ Changed 1 ∷ []) → before + 300 ≤ 100
+    nobody other before was = absurd (grind (was))
+    nobody_before : (before : ℕ) → Happened (Claimed 1 before) (Requested 1 ∷ Changed 1 ∷ []) → ⊥
+    nobody_before before was = grind (was)
+    nobody_asked : Happened (Asked 1) (Looked 1 ∷ Claimed 1 100 ∷ Requested 1 ∷ Changed 1 ∷ []) → ⊥
+    nobody_asked was = grind (was)
+
+everything_follows : Follows 300 everything
+everything_follows =
+    next _ _ (next _ _ (next _ _ (next _ _ interrupted_follows (tt, after_first, is_new)) (400, inl refl))
+      (inl refl, not_asked)) (inr (inl refl), refl)
+  where
+    after_first : (other before : ℕ) → Happened (Claimed other before) interrupted → before + 300 ≤ 400
+    after_first other before was = grind (was)
+    is_new : (before : ℕ) → Happened (Claimed 2 before) interrupted → ⊥
+    is_new before was = grind (was)
+    not_asked : Happened (Asked 2) (Looked 2 ∷ Claimed 2 400 ∷ interrupted) → ⊥
+    not_asked was = grind (was)
+
+pub the_interruption_is_handled : IsHandled 2 everything
+the_interruption_is_handled =
+    no_change_is_missed 300 2 everything everything_follows
+      (inr (inr (inr (inr (inl refl))))) (λ waits. waits)

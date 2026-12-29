@@ -1,0 +1,29 @@
+use findings::{Finding, read_finding, split_bool};
+use messages::split_u64;
+
+/// The question. `SlowAttackFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub now: u64,
+    pub signals: u64,
+    pub least_signals: u64,
+    pub rules: u64,
+    pub least_rules: u64,
+    pub pause: u64,
+    pub is_common: bool,
+    pub finding: Option<Finding>,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (signals, bytes) = split_u64(bytes)?;
+    let (least_signals, bytes) = split_u64(bytes)?;
+    let (rules, bytes) = split_u64(bytes)?;
+    let (least_rules, bytes) = split_u64(bytes)?;
+    let (pause, bytes) = split_u64(bytes)?;
+    let (is_common, bytes) = split_bool(bytes)?;
+    let finding = read_finding(bytes)?;
+    Some(Facts { now, signals, least_signals, rules, least_rules, pause, is_common, finding })
+}

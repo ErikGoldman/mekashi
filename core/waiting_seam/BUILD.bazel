@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins what the programs promise with the protocol of the notes about what waits.
+rattle_library(
+    name = "waiting_seam",
+    deps = [
+        "//group_reviewer:reviewing",
+        "//investigator:investigating",
+        "//messages",
+        "//stages",
+        "//waiting_list",
+        "@rattle//library/std",
+    ],
+)

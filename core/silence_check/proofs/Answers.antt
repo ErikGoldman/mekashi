@@ -1,0 +1,44 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.silence_check.specs use ReadsBool, bool_bytes
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.silence_check.crate.needs use
+    facts-read_silence-returns-in_err-is_there-goal, facts-read_silence-returns-in_err-is_told-goal
+from Rattle.messages.specs use Splits
+from Rattle.messages.specs.Lemmas.Numbers use same_u64
+
+pub facts-read_silence-returns-in_err-is_there {𝓁} : facts-read_silence-returns-in_err-is_there-goal {𝓁}
+facts-read_silence-returns-in_err-is_there known None fits same =
+    let none = subst (ReadsBool _) known.in_err-is_there.is known.read_bool-is_there.ensures.value in
+    none false [] same
+facts-read_silence-returns-in_err-is_there known (Some silence) fits same =
+    let none = subst (ReadsBool _) known.in_err-is_there.is known.read_bool-is_there.ensures.value in
+    none true (little_endian 8 silence.noticed_at ++ bool_bytes silence.is_told) same
+
+pub facts-read_silence-returns-in_err-is_told {𝓁} : facts-read_silence-returns-in_err-is_told-goal {𝓁}
+facts-read_silence-returns-in_err-is_told known None fits same =
+    let tag = subst (ReadsBool _) known.in_ok-is_there.is known.read_bool-is_there.ensures.value in
+    absurd (grind (tag, same, known.if-not-is_there.is))
+facts-read_silence-returns-in_err-is_told known (Some silence) fits same =
+    let tag = subst (ReadsBool _) known.in_ok-is_there.is known.read_bool-is_there.ensures.value in
+    let time = subst (Splits 8 _) known.in_ok-noticed_at.is known.split_u64-noticed_at.ensures.value in
+    let none = subst (ReadsBool _) known.in_err-is_told.is known.read_bool-is_told.ensures.value in
+    let left = same_u64 _ silence.noticed_at known.in_ok-noticed_at.field-0.1.now (bool_bytes silence.is_told) time.1.1 fits
+      (grind (time.1.0, tag, same, known.if-not-is_there.is)) in
+    none silence.is_told [] (grind (left.1, append-nil))

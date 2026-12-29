@@ -1,0 +1,52 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "entity": {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      "silent_after_minutes": 60,
+      "expected_since": "2026-01-15T12:00:00.000Z",
+      "is_retired": false
+    },
+    {
+      "schema_version": 1,
+      "source_id": "syslog",
+      "silent_after_minutes": 60,
+      "expected_since": "2026-01-15T12:00:00.000Z",
+      "is_retired": true
+    }
+  ],
+  "invalid": [
+    {
+      "why": "silent at once",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "entity": {
+          "type": "hostname",
+          "value": "web-1.example.com"
+        },
+        "silent_after_minutes": 0,
+        "expected_since": "2026-01-15T12:00:00.000Z",
+        "is_retired": false
+      }
+    },
+    {
+      "why": "longer than a year",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "entity": {
+          "type": "hostname",
+          "value": "web-1.example.com"
+        },
+        "silent_after_minutes": 525601,
+        "expected_since": "2026-01-15T12:00:00.000Z",
+        "is_retired": false
+      }
+    }
+  ]
+}

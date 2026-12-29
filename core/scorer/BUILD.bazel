@@ -1,0 +1,11 @@
+load("//:programs.bzl", "program_with_library")
+
+program_with_library(
+    name = "scorer",
+    library = "scoring",
+    deps = [
+        "//messages",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde_json::Value;
 
 use super::Faults;
 use crate::decisions::{
@@ -8,9 +9,13 @@ use crate::decisions::{
     StageProgram,
 };
 use crate::interfaces::{
-    BlobPage, BlobStore, Kv, KvKey, KvPage, KvRecord, Queue, Secrets, SendFailure,
+    BlobPage, BlobStore, Kv, KvKey, KvPage, KvRecord, ModelGateway, QueryEngine, Queue, Secrets,
+    SendFailure, Webhooks,
 };
-use crate::{BlobPath, Result, Timestamp};
+use crate::{
+    BlobPath, Id, ModelOutcome, ModelRequest, QueryEstimate, QueryPage, QueryRequest, QueryStatus,
+    Result, Timestamp,
+};
 
 /// Adds faults to anything behind an interface.
 pub struct Faulty<T> {
@@ -77,6 +82,48 @@ impl<T: Queue> Queue for Faulty<T> {
 }
 
 #[async_trait]
+impl<T: ModelGateway> ModelGateway for Faulty<T> {
+    async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome> {
+        let work = self.inner.complete(request);
+        self.faults.around("model.complete", work).await
+    }
+
+    async fn can_ask(&self, request: &ModelRequest) -> Result<bool> {
+        let work = self.inner.can_ask(request);
+        self.faults.around("model.can_ask", work).await
+    }
+}
+
+#[async_trait]
+impl<T: QueryEngine> QueryEngine for Faulty<T> {
+    async fn estimate(&self, request: &QueryRequest) -> Result<QueryEstimate> {
+        let work = self.inner.estimate(request);
+        self.faults.around("query.estimate", work).await
+    }
+
+    async fn run(&self, request: &QueryRequest) -> Result<Id> {
+        self.faults
+            .around("query.run", self.inner.run(request))
+            .await
+    }
+
+    async fn status(&self, query_id: &Id) -> Result<QueryStatus> {
+        let work = self.inner.status(query_id);
+        self.faults.around("query.status", work).await
+    }
+
+    async fn results(&self, query_id: &Id, page: Option<&str>) -> Result<QueryPage> {
+        let work = self.inner.results(query_id, page);
+        self.faults.around("query.results", work).await
+    }
+
+    async fn cancel(&self, query_id: &Id) -> Result<()> {
+        let work = self.inner.cancel(query_id);
+        self.faults.around("query.cancel", work).await
+    }
+}
+
+#[async_trait]
 impl<T: Kv> Kv for Faulty<T> {
     async fn get(&self, key: &KvKey) -> Result<KvRecord> {
         self.faults.around("kv.get", self.inner.get(key)).await
@@ -128,6 +175,14 @@ impl<T: Secrets> Secrets for Faulty<T> {
         self.faults
             .around("secrets.get", self.inner.get(name))
             .await
+    }
+}
+
+#[async_trait]
+impl<T: Webhooks> Webhooks for Faulty<T> {
+    async fn post(&self, url: &str, authorization: Option<&str>, body: &Value) -> Result<()> {
+        let work = self.inner.post(url, authorization, body);
+        self.faults.around("webhooks.post", work).await
     }
 }
 

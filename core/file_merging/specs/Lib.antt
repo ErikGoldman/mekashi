@@ -1,0 +1,81 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- Rows
+
+-- One event in the table. The numbers stand for the ID of the event, the raw file that it came from, and the promotion
+-- of the parser that made it. Everything else about the event follows from these.
+pub record Row : Type 0 where
+  event : ℕ
+  raw_file : ℕ
+  parser : ℕ
+
+abbrev pub count : (is_meant : Row → Bool) → List Row → ℕ
+count _ [] = 0
+count is_meant (row ∷ rest) = cond (is_meant row) 1 0 + count is_meant rest
+
+abbrev pub without : (raw_file : ℕ) → List Row → List Row
+without _ [] = []
+without raw_file (row ∷ rest) =
+    cond (eqb row.raw_file raw_file) (without raw_file rest) (row ∷ without raw_file rest)
+
+-- The same rows, each as often, in any order.
+abbrev pub SameRows : (one other : List Row) → Type 0
+SameRows one other = (is_meant : Row → Bool) → count is_meant one ≡ count is_meant other
+
+-- ---- What `events_current` shows
+
+-- Whether it shows this row, or another one like it. Of all rows of an event, it shows one of the latest parser, and of
+-- those the one of the first raw file.
+abbrev pub is_better : (row other : Row) → Bool
+is_better row other =
+    eqb other.event row.event
+    && (ltb row.parser other.parser || (eqb row.parser other.parser && ltb other.raw_file row.raw_file))
+
+abbrev pub is_like : (row other : Row) → Bool
+is_like row other = eqb other.event row.event && eqb other.raw_file row.raw_file && eqb other.parser row.parser
+
+abbrev pub is_shown : Row → List Row → Bool
+is_shown row rows = ltb 0 (count (is_like row) rows) && eqb (count (is_better row) rows) 0
+
+abbrev pub has_event : (event : ℕ) → List Row → Bool
+has_event event rows = ltb 0 (count (λ row. eqb row.event event) rows)
+
+-- ---- What can happen. `table_commits` shows that commits happen one after the other, each on top of the last.
+
+pub data Step : Type 0 where
+  -- All events of a raw file. They replace those that an older parser made of it.
+  Committed : (raw_file : ℕ) → (rows : List Row) → Step
+  -- Some files became one. The table has these rows now.
+  Merged : (rows : List Row) → Step
+
+-- The past has the newest step first.
+abbrev pub table : (past : List Step) → List Row
+table [] = []
+table (Committed raw_file rows ∷ past) = without raw_file (table past) ++ rows
+table (Merged rows ∷ _) = rows
+
+-- The same past, if nobody had ever merged anything.
+abbrev pub unmerged : (past : List Step) → List Row
+unmerged [] = []
+unmerged (Committed raw_file rows ∷ past) = without raw_file (unmerged past) ++ rows
+unmerged (Merged _ ∷ past) = unmerged past
+
+-- A merge writes the rows that it read. It drops none, not even a copy that nobody sees.
+abbrev pub Follows : (past : List Step) → Type 0
+Follows [] = ⊤
+Follows (Committed _ _ ∷ past) = Follows past
+Follows (Merged rows ∷ past) = SameRows (table past) rows × Follows past

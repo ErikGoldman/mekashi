@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It proves what follows if many scorers change the same groups and cases.
+rattle_library(
+    name = "shared_groups",
+    deps = ["@rattle//library/std"],
+)

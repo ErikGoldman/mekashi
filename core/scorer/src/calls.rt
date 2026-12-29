@@ -1,0 +1,37 @@
+//! The numbers of the calls and replies between this program and its service. Rust reads this very file, so
+//! it may hold only what both languages understand.
+
+pub const LOAD: u8 = 0;
+pub const LOOK: u8 = 1;
+pub const ASK: u8 = 2;
+pub const KEEP: u8 = 3;
+pub const ADD: u8 = 4;
+pub const JOIN: u8 = 5;
+pub const REVIEW: u8 = 6;
+pub const MEMBERS: u8 = 7;
+pub const OTHER_CASES: u8 = 8;
+pub const FILE: u8 = 9;
+pub const PARENT: u8 = 10;
+pub const ADOPT: u8 = 11;
+pub const SETTLE: u8 = 12;
+pub const TELL: u8 = 13;
+pub const COUNT: u8 = 14;
+pub const OPEN: u8 = 15;
+
+/// The other replies are in `stages/src/replies.rt`.
+pub const SIGNAL: u8 = 3;
+pub const GROUP: u8 = 4;
+pub const IS_MEMBER: u8 = 5;
+pub const IS_NO_MEMBER: u8 = 6;
+pub const MEMBER_COUNT: u8 = 7;
+pub const CASES: u8 = 8;
+pub const HAS_NO_PARENT: u8 = 9;
+pub const HAS_PARENT: u8 = 10;
+
+/// Whether a group has a case, and whether all its signals are in it.
+pub const NO_CASE: u8 = 0;
+pub const OPEN_CASE: u8 = 1;
+pub const SETTLED_CASE: u8 = 2;
+
+/// Which signal of a group a call is about. The members that were listed last have the numbers from 1 on.
+pub const OWN_SIGNAL: u32 = 0;

@@ -1,0 +1,39 @@
+-- Why a merge must keep the copies that nobody sees.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.file_merging.specs use Committed, Merged, Row, Step, has_event, is_shown, table, unmerged
+
+-- One event is in the raw files 1 and 2, because a crash made Ingest write it twice.
+abbrev pub from_file : (raw_file : ℕ) → Row
+from_file raw_file = record { event = 7; raw_file = raw_file; parser = 1; }
+
+abbrev pub both : List Step
+both = [ Committed 2 [ from_file 2 ], Committed 1 [ from_file 1 ] ]
+
+pub the_copy_is_hidden : is_shown (from_file 2) (table both) ≡ false
+the_copy_is_hidden = refl
+
+-- So a merge that drops it changes no answer at first.
+abbrev pub dropped : List Step
+dropped = Merged [ from_file 1 ] ∷ both
+
+pub nobody_notices : is_shown (from_file 1) (table dropped) ≡ is_shown (from_file 1) (table both)
+nobody_notices = refl
+
+-- Then raw file 1 is read again by a parser that makes no event of it. The other copy would have stayed.
+pub without_the_merge_the_event_stays : has_event 7 (unmerged (Committed 1 [] ∷ dropped)) ≡ true
+without_the_merge_the_event_stays = refl
+
+pub after_the_merge_it_is_gone : has_event 7 (table (Committed 1 [] ∷ dropped)) ≡ false
+after_the_merge_it_is_gone = refl

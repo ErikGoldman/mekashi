@@ -7,7 +7,7 @@ use siem_contracts::decisions::{
     Committing, CommittingCall, CommittingReply, ParserVersion, Services, StageProgram,
 };
 use siem_contracts::interfaces::{Disposition, Message};
-use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName};
+use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId};
 
 use crate::commit_log::{Changes, CommitLog, Item, Landed, NewestState};
 
@@ -19,8 +19,6 @@ pub(crate) trait Committer: Sync {
     type Item: Item;
 
     fn log(&self) -> &CommitLog<Self::Item>;
-
-    fn table_of(request: &Self::Request) -> TableName;
 
     fn item(request: &Self::Request) -> Self::Item;
 
@@ -88,11 +86,6 @@ impl<C: Committer> CommitServices<'_, C> {
                 return CommittingReply::Unusable;
             }
         };
-        let (table, own_table) = (C::table_of(&request), self.committer.log().table());
-        if table != own_table {
-            tracing::error!(%table, %own_table, "alarm: rows came to the committer of another table");
-            return CommittingReply::NotDone;
-        }
         let item = C::item(&request);
         self.loaded.insert(message, request);
         CommittingReply::Item {

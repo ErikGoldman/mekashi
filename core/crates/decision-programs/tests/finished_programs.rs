@@ -158,6 +158,15 @@ where
 async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<RawRetention>().await;
     gives_the_known_answers::<InboxCleanup>().await;
+    gives_the_known_answers::<SilenceCheck>().await;
+    gives_the_known_answers::<SlowAttackRule>().await;
+    gives_the_known_answers::<VolumeCheck>().await;
+    gives_the_known_answers::<QueryRoute>().await;
+    gives_the_known_answers::<RecordMarking>().await;
+    gives_the_known_answers::<CaseStatusRule>().await;
+    gives_the_known_answers::<ModelSelection>().await;
+    gives_the_known_answers::<ParserPromotion>().await;
+    gives_the_known_answers::<SpendCounter>().await;
     gives_the_known_answers::<CommitTrace>().await;
     gives_the_known_answers::<IngestTrace>().await;
 }
@@ -166,6 +175,15 @@ async fn every_program_gives_the_known_answers() {
 async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<RawRetention>().await;
     refuses_damaged_requests_and_goes_on::<InboxCleanup>().await;
+    refuses_damaged_requests_and_goes_on::<SilenceCheck>().await;
+    refuses_damaged_requests_and_goes_on::<SlowAttackRule>().await;
+    refuses_damaged_requests_and_goes_on::<VolumeCheck>().await;
+    refuses_damaged_requests_and_goes_on::<QueryRoute>().await;
+    refuses_damaged_requests_and_goes_on::<RecordMarking>().await;
+    refuses_damaged_requests_and_goes_on::<CaseStatusRule>().await;
+    refuses_damaged_requests_and_goes_on::<ModelSelection>().await;
+    refuses_damaged_requests_and_goes_on::<ParserPromotion>().await;
+    refuses_damaged_requests_and_goes_on::<SpendCounter>().await;
     refuses_damaged_requests_and_goes_on::<CommitTrace>().await;
     refuses_damaged_requests_and_goes_on::<IngestTrace>().await;
 }

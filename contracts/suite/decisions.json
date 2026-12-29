@@ -176,6 +176,134 @@
     "reply": "07000000000000000001"
   },
   {
+    "program": "record_marker",
+    "name": "the first result",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 0, states: [Pending, Pending], batch_seq: 1, parsed: [true, false] }",
+    "answer": "Write { states: [Parsed, Pending] }",
+    "request": "010007000000000000000000000000000000000200000000000100000000000000020000000100",
+    "reply": "07000000000000000001020000000100"
+  },
+  {
+    "program": "record_marker",
+    "name": "a newer parser is on its way",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 1, states: [Parsed, Pending], batch_seq: 2, parsed: [false, false] }",
+    "answer": "Write { states: [Pending, Pending] }",
+    "request": "010007000000000000000001000000000000000200000001000200000000000000020000000000",
+    "reply": "07000000000000000001020000000000"
+  },
+  {
+    "program": "record_marker",
+    "name": "the same parser again",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 2, states: [Pending, Pending], batch_seq: 2, parsed: [true, true] }",
+    "answer": "Write { states: [Parsed, Parsed] }",
+    "request": "010007000000000000000002000000000000000200000000000200000000000000020000000101",
+    "reply": "07000000000000000001020000000101"
+  },
+  {
+    "program": "record_marker",
+    "name": "an older parser",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 2, states: [Pending], batch_seq: 1, parsed: [true] }",
+    "answer": "Older",
+    "request": "01000700000000000000000200000000000000010000000001000000000000000100000001",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "record_marker",
+    "name": "a discarded record",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 1, states: [Discarded, Pending], batch_seq: 2, parsed: [true, true] }",
+    "answer": "Write { states: [Discarded, Parsed] }",
+    "request": "010007000000000000000001000000000000000200000002000200000000000000020000000101",
+    "reply": "07000000000000000001020000000201"
+  },
+  {
+    "program": "record_marker",
+    "name": "other records",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 0, states: [Pending], batch_seq: 1, parsed: [true, true] }",
+    "answer": "Mismatch",
+    "request": "0100070000000000000000000000000000000001000000000100000000000000020000000101",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "record_marker",
+    "name": "no records",
+    "question": "MarkFacts { deletion_started: false, marked_seq: 0, states: [], batch_seq: 1, parsed: [] }",
+    "answer": "Write { states: [] }",
+    "request": "0100070000000000000000000000000000000000000000010000000000000000000000",
+    "reply": "0700000000000000000100000000"
+  },
+  {
+    "program": "record_marker",
+    "name": "the deletion started",
+    "question": "MarkFacts { deletion_started: true, marked_seq: 1, states: [Parsed], batch_seq: 2, parsed: [false] }",
+    "answer": "Gone",
+    "request": "01000700000000000000010100000000000000010000000102000000000000000100000000",
+    "reply": "07000000000000000003"
+  },
+  {
+    "program": "case_status",
+    "name": "the first signal",
+    "question": "CaseFacts { changes: 0, event: Named { new_signals: 1 } }",
+    "answer": "Open { changes: 1 }",
+    "request": "010007000000000000000000000000000000000100000000000000",
+    "reply": "070000000000000000010100000000000000"
+  },
+  {
+    "program": "case_status",
+    "name": "many signals at once",
+    "question": "CaseFacts { changes: 4, event: Named { new_signals: 200 } }",
+    "answer": "Open { changes: 5 }",
+    "request": "01000700000000000000040000000000000000c800000000000000",
+    "reply": "070000000000000000010500000000000000"
+  },
+  {
+    "program": "case_status",
+    "name": "only known signals",
+    "question": "CaseFacts { changes: 4, event: Named { new_signals: 0 } }",
+    "answer": "Keep",
+    "request": "010007000000000000000400000000000000000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "case_status",
+    "name": "the largest number",
+    "question": "CaseFacts { changes: 18446744073709551615, event: Named { new_signals: 1 } }",
+    "answer": "Open { changes: 18446744073709551615 }",
+    "request": "01000700000000000000ffffffffffffffff000100000000000000",
+    "reply": "07000000000000000001ffffffffffffffff"
+  },
+  {
+    "program": "case_status",
+    "name": "the person saw everything",
+    "question": "CaseFacts { changes: 4, event: Judged { changes_seen: 4 } }",
+    "answer": "Close",
+    "request": "010007000000000000000400000000000000010400000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "case_status",
+    "name": "the case has changed since",
+    "question": "CaseFacts { changes: 5, event: Judged { changes_seen: 4 } }",
+    "answer": "Keep",
+    "request": "010007000000000000000500000000000000010400000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "case_status",
+    "name": "a number that never was",
+    "question": "CaseFacts { changes: 4, event: Judged { changes_seen: 5 } }",
+    "answer": "Keep",
+    "request": "010007000000000000000400000000000000010500000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "case_status",
+    "name": "nobody can count any more",
+    "question": "CaseFacts { changes: 18446744073709551615, event: Judged { changes_seen: 18446744073709551615 } }",
+    "answer": "Keep",
+    "request": "01000700000000000000ffffffffffffffff01ffffffffffffffff",
+    "reply": "07000000000000000000"
+  },
+  {
     "program": "parser_promotion",
     "name": "every check passed",
     "question": "PromotionFacts { last_promotion_seq: 4, required_checks: [\"old_tests\", \"new_tests\"], results: [CheckResult { check: \"new_tests\", passed: true }, CheckResult { check: \"old_tests\", passed: true }] }",
@@ -232,52 +360,116 @@
     "reply": "07000000000000000001"
   },
   {
-    "program": "escalation",
-    "name": "the model escalates a low score",
-    "question": "EscalationFacts { math_score: 0, investigate_at: 70, review: Escalate }",
-    "answer": "Investigate",
-    "request": "01000700000000000000004602",
-    "reply": "07000000000000000000"
+    "program": "model_choice",
+    "name": "the primary, for exactly the limit",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }, ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "Use { index: 0 }",
+    "request": "01000700000000000000018403000064000000f00a000000000000020000000101010100e803000080841e000000000080969800000000000101010100e803000080841e00000000008096980000000000",
+    "reply": "0700000000000000000000000000"
   },
   {
-    "program": "escalation",
-    "name": "the model dismisses a high score",
-    "question": "EscalationFacts { math_score: 100, investigate_at: 70, review: Dismiss }",
-    "answer": "Dismiss",
-    "request": "01000700000000000000644603",
+    "program": "model_choice",
+    "name": "the primary is down",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: true, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }, ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "Use { index: 1 }",
+    "request": "01000700000000000000018403000064000000f00a000000000000020000000101010101e803000080841e000000000080969800000000000101010100e803000080841e00000000008096980000000000",
+    "reply": "0700000000000000000001000000"
+  },
+  {
+    "program": "model_choice",
+    "name": "the primary is disabled",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: false, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }, ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "Use { index: 1 }",
+    "request": "01000700000000000000018403000064000000f00a000000000000020000000001010100e803000080841e000000000080969800000000000101010100e803000080841e00000000008096980000000000",
+    "reply": "0700000000000000000001000000"
+  },
+  {
+    "program": "model_choice",
+    "name": "only the fallback is cheap enough",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2799, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }, ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 0 }] }",
+    "answer": "Use { index: 1 }",
+    "request": "01000700000000000000018403000064000000ef0a000000000000020000000101010100e803000080841e000000000080969800000000000101010100e803000080841e00000000000000000000000000",
+    "reply": "0700000000000000000001000000"
+  },
+  {
+    "program": "model_choice",
+    "name": "no model is assigned",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [] }",
+    "answer": "NoUsableModel",
+    "request": "01000700000000000000018403000064000000f00a00000000000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "model_choice",
+    "name": "a model that may not see logs",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: false, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "NoUsableModel",
+    "request": "01000700000000000000018403000064000000f00a000000000000010000000100010100e803000080841e00000000008096980000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "model_choice",
+    "name": "a payload has nothing from a log",
+    "question": "ModelFacts { task: DraftAlertPayload, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: false, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "Use { index: 0 }",
+    "request": "01000700000000000000048403000064000000f00a000000000000010000000100010100e803000080841e00000000008096980000000000",
+    "reply": "0700000000000000000000000000"
+  },
+  {
+    "program": "model_choice",
+    "name": "a review calls no tools",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: false, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "Use { index: 0 }",
+    "request": "01000700000000000000018403000064000000f00a000000000000010000000101010000e803000080841e00000000008096980000000000",
+    "reply": "0700000000000000000000000000"
+  },
+  {
+    "program": "model_choice",
+    "name": "an investigation calls tools",
+    "question": "ModelFacts { task: InvestigateSimple, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: false, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "NoUsableModel",
+    "request": "01000700000000000000028403000064000000f00a000000000000010000000101010000e803000080841e00000000008096980000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "model_choice",
+    "name": "a review needs a given form",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: false, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "NoUsableModel",
+    "request": "01000700000000000000018403000064000000f00a000000000000010000000101000100e803000080841e00000000008096980000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "model_choice",
+    "name": "an investigation needs none",
+    "question": "ModelFacts { task: InvestigateSimple, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: false, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "Use { index: 0 }",
+    "request": "01000700000000000000028403000064000000f00a000000000000010000000101000100e803000080841e00000000008096980000000000",
+    "reply": "0700000000000000000000000000"
+  },
+  {
+    "program": "model_choice",
+    "name": "one token too many",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 999, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "NoUsableModel",
+    "request": "01000700000000000000018403000064000000f00a000000000000010000000101010100e703000080841e00000000008096980000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "model_choice",
+    "name": "a microdollar too much",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2799, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }, ModelCandidate { enabled: false, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "TooExpensive",
+    "request": "01000700000000000000018403000064000000ef0a000000000000020000000101010100e803000080841e000000000080969800000000000001010100e803000080841e00000000008096980000000000",
     "reply": "07000000000000000002"
   },
   {
-    "program": "escalation",
-    "name": "a high score without a review",
-    "question": "EscalationFacts { math_score: 70, investigate_at: 70, review: NotRun }",
-    "answer": "Investigate",
-    "request": "01000700000000000000464600",
-    "reply": "07000000000000000000"
-  },
-  {
-    "program": "escalation",
-    "name": "a low score without a review",
-    "question": "EscalationFacts { math_score: 69, investigate_at: 70, review: NotRun }",
-    "answer": "LeaveUnreviewed",
-    "request": "01000700000000000000454600",
-    "reply": "07000000000000000001"
-  },
-  {
-    "program": "escalation",
-    "name": "a high score with a failed review",
-    "question": "EscalationFacts { math_score: 70, investigate_at: 70, review: Failed }",
-    "answer": "Investigate",
-    "request": "01000700000000000000464601",
-    "reply": "07000000000000000000"
-  },
-  {
-    "program": "escalation",
-    "name": "a low score with a failed review",
-    "question": "EscalationFacts { math_score: 69, investigate_at: 70, review: Failed }",
-    "answer": "LeaveUnreviewed",
-    "request": "01000700000000000000454601",
-    "reply": "07000000000000000001"
+    "program": "model_choice",
+    "name": "the only usable model is down",
+    "question": "ModelFacts { task: GroupReview, input_tokens: 900, output_tokens: 100, max_cost_microusd: 2800, models: [ModelCandidate { enabled: true, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: true, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }, ModelCandidate { enabled: false, may_receive_log_content: true, has_structured_output: true, has_tool_use: true, is_down: false, context_limit_tokens: 1000, input_microusd_per_million_tokens: 2000000, output_microusd_per_million_tokens: 10000000 }] }",
+    "answer": "AllDown",
+    "request": "01000700000000000000018403000064000000f00a000000000000020000000101010101e803000080841e000000000080969800000000000001010100e803000080841e00000000008096980000000000",
+    "reply": "07000000000000000003"
   },
   {
     "program": "inbox_cleanup",
@@ -326,6 +518,310 @@
     "answer": "Keep",
     "request": "01000700000000000000ffffffffffffffffffffffffffffffffffffffff0000000000000000",
     "reply": "07000000000000000000"
+  },
+  {
+    "program": "silence_check",
+    "name": "silent for exactly the limit",
+    "question": "SilenceFacts { now: 600, last_seen: 500, limit: 100, is_retired: false, silence: None }",
+    "answer": "Begins",
+    "request": "010007000000000000005802000000000000f40100000000000064000000000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "silence_check",
+    "name": "silent for less",
+    "question": "SilenceFacts { now: 599, last_seen: 500, limit: 100, is_retired: false, silence: None }",
+    "answer": "NotSilent",
+    "request": "010007000000000000005702000000000000f40100000000000064000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "silence_check",
+    "name": "a retired machine",
+    "question": "SilenceFacts { now: 600, last_seen: 500, limit: 100, is_retired: true, silence: None }",
+    "answer": "NotSilent",
+    "request": "010007000000000000005802000000000000f40100000000000064000000000000000100",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "silence_check",
+    "name": "a machine that retires while it is silent",
+    "question": "SilenceFacts { now: 600, last_seen: 500, limit: 100, is_retired: true, silence: Some(NotedSilence { noticed_at: 600, is_told: false }) }",
+    "answer": "NotSilent",
+    "request": "010007000000000000005802000000000000f40100000000000064000000000000000101580200000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "silence_check",
+    "name": "still silent",
+    "question": "SilenceFacts { now: 900, last_seen: 500, limit: 100, is_retired: false, silence: Some(NotedSilence { noticed_at: 600, is_told: true }) }",
+    "answer": "GoesOn",
+    "request": "010007000000000000008403000000000000f40100000000000064000000000000000001580200000000000001",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "silence_check",
+    "name": "back again",
+    "question": "SilenceFacts { now: 900, last_seen: 850, limit: 100, is_retired: false, silence: Some(NotedSilence { noticed_at: 600, is_told: true }) }",
+    "answer": "NotSilent",
+    "request": "010007000000000000008403000000000000520300000000000064000000000000000001580200000000000001",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "silence_check",
+    "name": "back again, but nobody was told",
+    "question": "SilenceFacts { now: 900, last_seen: 850, limit: 100, is_retired: false, silence: Some(NotedSilence { noticed_at: 600, is_told: false }) }",
+    "answer": "GoesOn",
+    "request": "010007000000000000008403000000000000520300000000000064000000000000000001580200000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "silence_check",
+    "name": "a log that arrived before the silence was noticed",
+    "question": "SilenceFacts { now: 900, last_seen: 600, limit: 100, is_retired: false, silence: Some(NotedSilence { noticed_at: 600, is_told: true }) }",
+    "answer": "GoesOn",
+    "request": "010007000000000000008403000000000000580200000000000064000000000000000001580200000000000001",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "silence_check",
+    "name": "back again and silent again",
+    "question": "SilenceFacts { now: 900, last_seen: 700, limit: 100, is_retired: false, silence: Some(NotedSilence { noticed_at: 600, is_told: true }) }",
+    "answer": "Begins",
+    "request": "010007000000000000008403000000000000bc0200000000000064000000000000000001580200000000000001",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "silence_check",
+    "name": "the clock is behind",
+    "question": "SilenceFacts { now: 0, last_seen: 500, limit: 100, is_retired: false, silence: None }",
+    "answer": "NotSilent",
+    "request": "010007000000000000000000000000000000f40100000000000064000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "silence_check",
+    "name": "the largest numbers do not overflow",
+    "question": "SilenceFacts { now: 18446744073709551615, last_seen: 18446744073709551615, limit: 100, is_retired: false, silence: None }",
+    "answer": "NotSilent",
+    "request": "01000700000000000000ffffffffffffffffffffffffffffffff64000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "slow_attack",
+    "name": "just enough signals and rules",
+    "question": "SlowAttackFacts { now: 1000, signals: 5, least_signals: 5, rules: 3, least_rules: 3, pause: 100, is_common: false, finding: None }",
+    "answer": "Found",
+    "request": "01000700000000000000e803000000000000050000000000000005000000000000000300000000000000030000000000000064000000000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "slow_attack",
+    "name": "one signal too few",
+    "question": "SlowAttackFacts { now: 1000, signals: 4, least_signals: 5, rules: 3, least_rules: 3, pause: 100, is_common: false, finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000040000000000000005000000000000000300000000000000030000000000000064000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "slow_attack",
+    "name": "one rule too few",
+    "question": "SlowAttackFacts { now: 1000, signals: 500, least_signals: 5, rules: 2, least_rules: 3, pause: 100, is_common: false, finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000f40100000000000005000000000000000200000000000000030000000000000064000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "slow_attack",
+    "name": "a common entity",
+    "question": "SlowAttackFacts { now: 1000, signals: 5, least_signals: 5, rules: 3, least_rules: 3, pause: 100, is_common: true, finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000050000000000000005000000000000000300000000000000030000000000000064000000000000000100",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "slow_attack",
+    "name": "found shortly before",
+    "question": "SlowAttackFacts { now: 1000, signals: 5, least_signals: 5, rules: 3, least_rules: 3, pause: 100, is_common: false, finding: Some(NotedFinding { found_at: 901, is_told: true }) }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000050000000000000005000000000000000300000000000000030000000000000064000000000000000001850300000000000001",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "slow_attack",
+    "name": "found exactly the pause before",
+    "question": "SlowAttackFacts { now: 1000, signals: 5, least_signals: 5, rules: 3, least_rules: 3, pause: 100, is_common: false, finding: Some(NotedFinding { found_at: 900, is_told: true }) }",
+    "answer": "Found",
+    "request": "01000700000000000000e803000000000000050000000000000005000000000000000300000000000000030000000000000064000000000000000001840300000000000001",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "slow_attack",
+    "name": "nobody was told, and the signals are gone by now",
+    "question": "SlowAttackFacts { now: 1000, signals: 0, least_signals: 5, rules: 0, least_rules: 3, pause: 100, is_common: true, finding: Some(NotedFinding { found_at: 500, is_told: false }) }",
+    "answer": "Tell",
+    "request": "01000700000000000000e803000000000000000000000000000005000000000000000000000000000000030000000000000064000000000000000101f40100000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "slow_attack",
+    "name": "the clock went back",
+    "question": "SlowAttackFacts { now: 1000, signals: 5, least_signals: 5, rules: 3, least_rules: 3, pause: 100, is_common: false, finding: Some(NotedFinding { found_at: 18446744073709551615, is_told: true }) }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000050000000000000005000000000000000300000000000000030000000000000064000000000000000001ffffffffffffffff01",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "as many logs as usual",
+    "question": "VolumeFacts { now: 1000, logs: 500, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000f4010000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "just under a third of the quietest day",
+    "question": "VolumeFacts { now: 1000, logs: 99, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Drop",
+    "request": "01000700000000000000e80300000000000063000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "volume_check",
+    "name": "a third of the quietest day",
+    "question": "VolumeFacts { now: 1000, logs: 100, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e80300000000000064000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "no logs at all",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Drop",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "volume_check",
+    "name": "one day was as quiet",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 0, 900], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000000000000000000000840300000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "one day had hardly enough logs",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [100, 100, 100], finding: None }",
+    "answer": "Drop",
+    "request": "01000700000000000000e803000000000000000000000000000064000000000000000300000000000000030000000000000032000000000000000300000064000000000000006400000000000000640000000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "volume_check",
+    "name": "one day had too few logs to compare",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 99, 900], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000006300000000000000840300000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "just over three times the busiest day",
+    "question": "VolumeFacts { now: 1000, logs: 2701, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Surge",
+    "request": "01000700000000000000e8030000000000008d0a0000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000003"
+  },
+  {
+    "program": "volume_check",
+    "name": "three times the busiest day",
+    "question": "VolumeFacts { now: 1000, logs: 2700, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e8030000000000008c0a0000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "enough logs after days with none",
+    "question": "VolumeFacts { now: 1000, logs: 100, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [0, 0, 0], finding: None }",
+    "answer": "Surge",
+    "request": "01000700000000000000e803000000000000640000000000000064000000000000000300000000000000030000000000000032000000000000000300000000000000000000000000000000000000000000000000000000",
+    "reply": "07000000000000000003"
+  },
+  {
+    "program": "volume_check",
+    "name": "a few logs after days with none",
+    "question": "VolumeFacts { now: 1000, logs: 99, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [0, 0, 0], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e803000000000000630000000000000064000000000000000300000000000000030000000000000032000000000000000300000000000000000000000000000000000000000000000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "a source that is not known for long",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600], finding: None }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000020000002c01000000000000580200000000000000",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "more days than needed",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900, 300], finding: None }",
+    "answer": "Drop",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000040000002c01000000000000580200000000000084030000000000002c0100000000000000",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "volume_check",
+    "name": "a product of more than 64 bits",
+    "question": "VolumeFacts { now: 1000, logs: 18446744073709551615, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: None }",
+    "answer": "Surge",
+    "request": "01000700000000000000e803000000000000ffffffffffffffff6400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000000",
+    "reply": "07000000000000000003"
+  },
+  {
+    "program": "volume_check",
+    "name": "found shortly before",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: Some(NotedFinding { found_at: 951, is_told: true }) }",
+    "answer": "Nothing",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000001b70300000000000001",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "volume_check",
+    "name": "found exactly the pause before",
+    "question": "VolumeFacts { now: 1000, logs: 0, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [300, 600, 900], finding: Some(NotedFinding { found_at: 950, is_told: true }) }",
+    "answer": "Drop",
+    "request": "01000700000000000000e80300000000000000000000000000006400000000000000030000000000000003000000000000003200000000000000030000002c010000000000005802000000000000840300000000000001b60300000000000001",
+    "reply": "07000000000000000002"
+  },
+  {
+    "program": "volume_check",
+    "name": "nobody was told, and all is as usual by now",
+    "question": "VolumeFacts { now: 1000, logs: 500, least_logs: 100, factor: 3, least_days: 3, pause: 50, usual: [], finding: Some(NotedFinding { found_at: 1, is_told: false }) }",
+    "answer": "Tell",
+    "request": "01000700000000000000e803000000000000f40100000000000064000000000000000300000000000000030000000000000032000000000000000000000001010000000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "query_route",
+    "name": "no file",
+    "question": "RouteFacts { files: [] }",
+    "answer": "RouteDecision { reads: [] }",
+    "request": "0100070000000000000000000000",
+    "reply": "07000000000000000000000000"
+  },
+  {
+    "program": "query_route",
+    "name": "only what is known to have nothing is skipped",
+    "question": "RouteFacts { files: [NotIndexed, HasNothing, HasSomething, HasNothing, NotIndexed] }",
+    "answer": "RouteDecision { reads: [true, false, true, false, true] }",
+    "request": "01000700000000000000050000000001020100",
+    "reply": "070000000000000000050000000100010001"
   },
   {
     "program": "commit_trace",

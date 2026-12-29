@@ -38,6 +38,13 @@ pub fn split_u64(bytes: &[u8]) -> Option<(u64, &[u8])>
     Some((u64::from_le_bytes(*front), rest))
 }
 
+pub fn split_u128(bytes: &[u8]) -> Option<(u128, &[u8])>
+    ensures { specs.Splits 16 bytes.now result }
+{
+    let (front, rest) = bytes.split_first_chunk::<16>()?;
+    Some((u128::from_le_bytes(*front), rest))
+}
+
 /// A length and as many bytes.
 pub fn split_text(bytes: &[u8]) -> Option<(&[u8], &[u8])>
     ensures { specs.SplitsText bytes.now result }

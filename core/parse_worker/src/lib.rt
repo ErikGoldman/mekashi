@@ -11,13 +11,11 @@ mod outside;
 use messages::{are_equal, split_u32};
 use output::is_complete;
 use outside::{
-    Batch, End, RawFile, announce_events, announce_failures, count_records, finish_batch, load, parse,
+    Batch, RawFile, announce_events, note_failures, count_records, finish_batch, load, parse,
     receive_batch, save_events, save_failures, set_aside,
 };
 use raw_files::{MAGIC, is_record_list};
-
-/// The data was acknowledged, so it gets many tries before a person must look at it.
-const MAX_ATTEMPTS: u32 = 20;
+use stages::destinations;
 
 #[partial]
 #[unconfined]
@@ -26,7 +24,7 @@ pub fn run() {
         while batch.ended().len() < batch.attempts().len() {
             handle_next(&mut batch);
         }
-        let destinations = destinations(&batch);
+        let destinations = destinations(batch.attempts(), batch.ended());
         if !finish_batch(batch, &destinations) {
             return;
         }
@@ -54,7 +52,7 @@ fn hand_on(batch: &mut Batch) -> bool
         && parse(batch)
         && is_complete(batch.file().record_count, batch.output())
         && save_failures(batch)
-        && announce_failures(batch)
+        && note_failures(batch)
         && save_events(batch)
         && announce_events(batch)
         && count_records(batch)
@@ -71,24 +69,4 @@ fn is_whole(file: &RawFile) -> bool
         return false;
     };
     count > 0 && count as u64 == file.record_count && are_equal(magic, &MAGIC) && is_record_list(list)
-}
-
-fn destinations(batch: &Batch) -> Vec<u8>
-    ensures { result ≡ specs.destinations batch.now.attempts batch.now.ended }
-{
-    let mut destinations = Vec::new();
-    for (&attempt, &end) in batch.attempts().iter().zip(batch.ended()) {
-        destinations.push(destination(attempt, end));
-    }
-    destinations
-}
-
-fn destination(attempt: u32, end: End) -> u8
-    ensures { result ≡ specs.destination attempt end }
-{
-    match end {
-        End::HandedOn => 0,
-        End::Unusable => 2,
-        End::Failed => if attempt >= MAX_ATTEMPTS { 2 } else { 1 },
-    }
 }

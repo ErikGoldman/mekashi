@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins the checks with the tables of signals.
+rattle_library(
+    name = "findings_seam",
+    deps = [
+        "//appended_rows",
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//findings",
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

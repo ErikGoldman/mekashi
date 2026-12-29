@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins what Storage promises with what the detector promises.
+rattle_library(
+    name = "detection_seam",
+    deps = [
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//detector:detecting",
+        "//messages",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,5 @@
+//! Many scorers at once keep the rules of `shared_groups`, if the services tell the truth. `specs/Lib.antt` says what that
+//! means, and `lemmas/` has what follows. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

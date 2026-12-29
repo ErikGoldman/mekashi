@@ -1,0 +1,5 @@
+//! What the committer means for a table that only grows: every row that somebody asked for gets into it, and only once.
+//! `specs/Lib.antt` says what may happen to a row, and `lemmas/Meaning.antt` proves it. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

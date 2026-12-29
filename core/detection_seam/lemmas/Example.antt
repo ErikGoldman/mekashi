@@ -1,0 +1,103 @@
+-- The rules can be followed to the end, and there is a match then. Otherwise the promise would be empty.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use contains
+from Rattle.commit_protocol.specs.Lemmas.Meaning use AllFinished, announced_in, same_version
+from Rattle.detection_seam.specs use
+    AtStorage, Brings, Candidate, Detected, Earlier, Follows, Group, IsRead, Step, StorageStep, Switched, Version,
+    at_storage, before, is_on, is_there, next, now, start
+from Rattle.detection_seam.specs.Lemmas.Meaning use Happened, IsAllDone, IsReported, every_match_reaches_everybody
+from Rattle.detecting.specs.Lemmas.Meaning use
+    Effect, IsHandedOn, IsKnown, Loaded, PeopleTold, ScoringTold, StorageTold
+
+-- One failed login and then one that works, both from file 0.
+abbrev pub example_group : Group
+example_group = record {
+  is_mandatory = true;
+  at_least = 1;
+  entries = record { kind = 0; held_by = [ (0, 1) ]; } ∷ record { kind = 1; held_by = [ (0, 1) ]; } ∷ [];
+}
+
+abbrev version : Version
+version = record { parser_id = record { now = []; }; promotion_seq = 1; }
+
+abbrev step : (kind snapshot : ℕ) → StorageStep
+step kind snapshot = record { kind = kind; snapshot = snapshot; version = version; }
+
+abbrev found : Candidate
+found = record { is_mandatory = true; at_least = 1; events = 0 ∷ 1 ∷ []; }
+
+abbrev effects : List Effect
+effects = StorageTold 0 0 1 ∷ ScoringTold 0 0 1 ∷ PeopleTold 0 0 1 ∷ Loaded 0 [ found ] ∷ []
+
+abbrev all_told : IsHandedOn 0 effects
+all_told = ([ found ], inr (inr (inr (inl refl))), everybody_knows)
+  where
+    everybody_knows : (candidate : ℕ) → IsKnown 0 [ found ] effects candidate
+    everybody_knows zero last is =
+        let one : 1 ≡ last = grind (is) in
+        ( (λ _. inr (inr (inl (ap (PeopleTold 0 0) one)))), inr (inl (ap (ScoringTold 0 0) one))
+        , inl (ap (StorageTold 0 0) one) )
+    everybody_knows (suc candidate) last is = absurd (grind (is))
+
+abbrev rule_is_on : List Step
+rule_is_on = Switched true ∷ []
+
+abbrev stored : List Step
+stored = AtStorage 0 (step 4 1) ∷ AtStorage 0 (step 3 1) ∷ AtStorage 0 (step 1 0) ∷ AtStorage 0 (step 0 0) ∷ rule_is_on
+
+abbrev pub everything : List Step
+everything = Detected 0 version 0 effects ∷ stored
+
+is_no_longer : (seen past : List Step) → Earlier seen past → length seen ≤ length past
+is_no_longer seen _ (now _) = omega
+is_no_longer seen _ (before _ past step then) = omega (is_no_longer seen past then)
+
+it_is_followed : Follows example_group everything
+it_is_followed =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start tt) refl) refl) refl) refl)
+      (stored, stored, now stored, now stored, refl, (all_told, brings))
+  where
+    one_moment : IsRead stored stored (is_there stored)
+    one_moment = ((λ entry there _. there), λ entry there. (stored, now stored, now stored, there))
+    brings : Brings stored stored 0 example_group [ found ]
+    brings = (stored, now stored, now stored, λ _ _. (is_there stored, one_moment, (0, refl, refl)))
+
+no_message_is_left : IsAllDone everything
+no_message_is_left = (all_stored, all_detected)
+  where
+    all_stored : (file : ℕ) → AllFinished (at_storage file everything)
+    all_stored zero other there = grind (there)
+    all_stored (suc _) other there = absurd (grind (there))
+    all_detected : (file : ℕ) (other : Version) → contains (announced_in (at_storage file everything)) other ≡ true
+        → (index : ℕ) × (effects : List Effect) × Happened (Detected file other index effects) everything
+    all_detected zero other there =
+        (0, effects, inl (ap (λ it. Detected 0 it 0 effects) (same_version version other (grind (there)))))
+    all_detected (suc _) other there = absurd (grind (there))
+
+pub a_match_is_reported : IsReported example_group everything
+a_match_is_reported =
+    every_match_reaches_everybody example_group everything it_is_followed no_message_is_left rule_is_on
+      (all_later, always_on) (inl (refl, refl)) (λ none. absurd (grind (none)))
+  where
+    all_later : Earlier rule_is_on everything
+    all_later = before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))))
+    always_on : (moment : List Step) → Earlier rule_is_on moment → Earlier moment everything → is_on moment ≡ true
+    always_on _ _ (now _) = refl
+    always_on _ _ (before _ _ _ (now _)) = refl
+    always_on _ _ (before _ _ _ (before _ _ _ (now _))) = refl
+    always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))) = refl
+    always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))) = refl
+    always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))))) = refl
+    always_on _ was (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))))) = absurd (omega (is_no_longer rule_is_on [] was))

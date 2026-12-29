@@ -70,13 +70,12 @@ impl FakeModelGateway {
         Ok(next)
     }
 
+    fn has_model(&self, task: ModelTask) -> bool {
+        !self.without_model.lock().unwrap().contains(&task)
+    }
+
     async fn complete_and_record(&self, request: &ModelRequest) -> Result<ModelOutcome> {
-        if self
-            .without_model
-            .lock()
-            .unwrap()
-            .contains(&request.purpose)
-        {
+        if !self.has_model(request.purpose) {
             return Ok(ModelOutcome::NoUsableModel {
                 reason: NonEmptyText::try_from("no model is assigned").expect("not empty"),
             });
@@ -95,6 +94,14 @@ impl ModelGateway for FakeModelGateway {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome> {
         self.faults
             .around("model.complete", self.complete_and_record(request))
+            .await
+    }
+
+    async fn can_ask(&self, request: &ModelRequest) -> Result<bool> {
+        self.faults
+            .around("model.can_ask", async {
+                Ok(self.has_model(request.purpose))
+            })
             .await
     }
 }

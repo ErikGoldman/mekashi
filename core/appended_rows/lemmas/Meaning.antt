@@ -1,0 +1,136 @@
+-- Every row that somebody asked for gets into the table, and only once.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use lengths
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.appended_rows.specs use
+    IsHistory, IsOneVersion, Step, Version, copies, copies_after, more, none, takes_effect, was_asked_for
+from Rattle.commit_protocol.specs use
+    announced_after, contains, follows, follows_from, is_newest, newest, past_after, plan, seen_at, sent_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use
+    AllFinished, all_past, is_finished, no_message_is_lost, same_as_itself, seen_before, table_after,
+    table_has_what_was_sent
+
+-- ---- One step
+
+-- The table has no other version of the row, and as many copies as `count` says.
+data HasCopies (only : Version) (past : List (Option Version)) : (count : ℕ) → Type 0 where
+  has_none : newest past ≡ None → HasCopies only past 0
+  has_one : newest past ≡ Some only → HasCopies only past 1
+
+last_is_newest : (past : List (Option Version)) (last : Option Version) → newest (past ++ [ last ]) ≡ last
+last_is_newest [] last = refl
+last_is_newest (first ∷ rest) last = grind (at_end (first ∷ rest) last, lengths)
+  where
+    at_end : (all : List (Option Version)) (it : Option Version) → seen_at (all ++ [ it ]) (length all) ≡ it
+    at_end [] it = refl
+    at_end (_ ∷ others) it = at_end others it
+
+newest_is_at : (past : List (Option Version)) (snapshot : ℕ) → is_newest past snapshot ≡ true
+    → seen_at past snapshot ≡ newest past
+newest_is_at past snapshot is =
+    let inside : snapshot < length past = grind (is) in
+    let last : length past - snapshot ≡ 1 = grind (is) in
+    ap (seen_at past) (omega (inside, last))
+
+already_there : (only : Version) → plan (Some only) only ≡ 2
+already_there only = grind (same_as_itself only)
+
+one_step : (only : Version) (sent announced : List Version) (past : List (Option Version)) (step : Step) (count : ℕ)
+    → HasCopies only past count → step.version ≡ only
+    → Rattle.commit_protocol.specs.is_allowed sent announced past step ≡ true
+    → HasCopies only (past_after step past) (count + cond (takes_effect past step) 1 0)
+one_step only sent announced past step count has is_only allowed = by_kind _ refl _ refl
+  where
+    Goal : Type 0
+    Goal = HasCopies only (past_after step past) (count + cond (takes_effect past step) 1 0)
+    same_newest : (after : List (Option Version)) → newest after ≡ newest past → HasCopies only after count
+    same_newest after same = by_copies count has
+      where
+        by_copies : (some : ℕ) → HasCopies only past some → HasCopies only after some
+        by_copies _ (has_none is) = has_none (same ∙ is)
+        by_copies _ (has_one is) = has_one (same ∙ is)
+    lands : eqb step.kind 1 ≡ true → is_newest past step.snapshot ≡ true → (some : ℕ) → HasCopies only past some
+        → HasCopies only (past ++ [ Some step.version ]) (some + 1)
+    lands is_commit is_last _ (has_none is) =
+        has_one (last_is_newest past (Some step.version) ∙ ap Some is_only)
+    lands is_commit is_last _ (has_one is) =
+        let seen : seen_at past step.snapshot ≡ Some only = newest_is_at past step.snapshot is_last ∙ is in
+        absurd (grind (allowed, is_commit, seen, is_only, already_there only))
+    by_kind : (is_other : Bool) → eqb step.kind 2 ≡ is_other
+        → (is_landing : Bool) → (eqb step.kind 1 && is_newest past step.snapshot) ≡ is_landing → Goal
+    by_kind true is _ _ =
+        let after : past_after step past ≡ past ++ [ newest past ] = grind (is) in
+        let adds : count + cond (takes_effect past step) 1 0 ≡ count = grind (is) in
+        subst (λ it. HasCopies only it (count + cond (takes_effect past step) 1 0)) (sym after)
+          (subst (HasCopies only (past ++ [ newest past ])) (sym adds)
+            (same_newest (past ++ [ newest past ]) (last_is_newest past (newest past))))
+    by_kind false is true landing =
+        let after : past_after step past ≡ past ++ [ Some step.version ] = grind (is, landing) in
+        let adds : count + cond (takes_effect past step) 1 0 ≡ count + 1 = grind (is, landing) in
+        subst (λ it. HasCopies only it (count + cond (takes_effect past step) 1 0)) (sym after)
+          (subst (HasCopies only (past ++ [ Some step.version ])) (sym adds)
+            (lands (grind (landing)) (grind (landing)) count has))
+    by_kind false is false stays =
+        let after : past_after step past ≡ past = grind (is, stays) in
+        let adds : count + cond (takes_effect past step) 1 0 ≡ count = grind (is, stays) in
+        subst (λ it. HasCopies only it (count + cond (takes_effect past step) 1 0)) (sym after)
+          (subst (HasCopies only past) (sym adds) has)
+
+all_steps : (only : Version) (sent announced : List Version) (past : List (Option Version)) (steps : List Step)
+    (count : ℕ) → HasCopies only past count → IsOneVersion only steps
+    → follows_from sent announced past steps ≡ true
+    → HasCopies only (all_past past steps) (count + copies_after past steps)
+all_steps only sent announced past _ count has none _ =
+    subst (HasCopies only past) (omega) has
+all_steps only sent announced past _ count has (more step rest is_only others) so =
+    let first = one_step only sent announced past step count has is_only (grind (so)) in
+    let last = all_steps only (sent_after step sent) (announced_after step announced) (past_after step past) rest
+          (count + cond (takes_effect past step) 1 0) first others (grind (so)) in
+    subst (HasCopies only (all_past (past_after step past) rest)) (omega) last
+
+history_has : (only : Version) (steps : List Step) → IsHistory only steps
+    → HasCopies only (all_past [ None ] steps) (copies steps)
+history_has only steps (so, one) =
+    subst (HasCopies only (all_past [ None ] steps)) (omega)
+      (all_steps only [] [] [ None ] steps 0 (has_none refl) one so)
+
+-- ---- The promises
+
+-- However often a request is repeated, and however many committers there are.
+pub never_twice : (only : Version) (steps : List Step) → IsHistory only steps → copies steps ≤ 1
+never_twice only steps history = by_copies _ (history_has only steps history)
+  where
+    by_copies : (count : ℕ) → HasCopies only (all_past [ None ] steps) count → count ≤ 1
+    by_copies _ (has_none _) = omega
+    by_copies _ (has_one _) = omega
+
+-- As soon as one message about it is gone from the queue. This stays so, because a longer history has it too.
+pub finished_is_there_once : (only : Version) (steps : List Step) → IsHistory only steps
+    → is_finished steps only ≡ true → copies steps ≡ 1
+finished_is_there_once only steps (so, one) finished =
+    let (last, is, _, _) = no_message_is_lost steps only so finished in
+    by_copies _ (history_has only steps (so, one)) last is
+  where
+    by_copies : (count : ℕ) → HasCopies only (all_past [ None ] steps) count → (last : Version)
+        → table_after steps ≡ Some last → count ≡ 1
+    by_copies _ (has_none empty) last is = absurd (grind (sym empty ∙ is))
+    by_copies _ (has_one _) last is = refl
+
+pub every_row_arrives_once : (only : Version) (steps : List Step) → IsHistory only steps → AllFinished steps
+    → was_asked_for only steps ≡ true → copies steps ≡ 1
+every_row_arrives_once only steps history done asked =
+    finished_is_there_once only steps history (done only asked)
+
+pub no_row_from_nowhere : (only : Version) (steps : List Step) → IsHistory only steps → copies steps ≡ 1
+    → was_asked_for only steps ≡ true
+no_row_from_nowhere only steps (so, one) there = by_copies _ (history_has only steps (so, one)) there
+  where
+    by_copies : (count : ℕ) → HasCopies only (all_past [ None ] steps) count → count ≡ 1
+        → was_asked_for only steps ≡ true
+    by_copies _ (has_none _) wrong = absurd (grind (wrong))
+    by_copies _ (has_one is) _ = table_has_what_was_sent steps only so is

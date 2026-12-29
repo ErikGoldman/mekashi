@@ -1,0 +1,54 @@
+use messages::{split_u8, split_u64};
+
+/// The question. `SilenceFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub now: u64,
+    pub last_seen: u64,
+    pub limit: u64,
+    pub is_retired: bool,
+    pub silence: Option<Silence>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Silence {
+    pub noticed_at: u64,
+    pub is_told: bool,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (last_seen, bytes) = split_u64(bytes)?;
+    let (limit, bytes) = split_u64(bytes)?;
+    let (is_retired, bytes) = read_bool(bytes)?;
+    let silence = read_silence(bytes)?;
+    Some(Facts { now, last_seen, limit, is_retired, silence })
+}
+
+fn read_bool(bytes: &[u8]) -> Option<(bool, &[u8])>
+    ensures { specs.ReadsBool bytes.now result }
+{
+    match split_u8(bytes)? {
+        (0, rest) => Some((false, rest)),
+        (1, rest) => Some((true, rest)),
+        _ => None,
+    }
+}
+
+/// The last part of the question.
+fn read_silence(bytes: &[u8]) -> Option<Option<Silence>>
+    ensures { specs.ReadsSilence bytes.now result }
+{
+    let (is_there, bytes) = read_bool(bytes)?;
+    if !is_there {
+        return if bytes.len() == 0 { Some(None) } else { None };
+    }
+    let (noticed_at, bytes) = split_u64(bytes)?;
+    let (is_told, bytes) = read_bool(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Some(Silence { noticed_at, is_told }))
+}

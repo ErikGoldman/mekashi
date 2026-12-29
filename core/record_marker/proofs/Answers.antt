@@ -1,0 +1,82 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.marking.crate.needs use
+    facts-read_facts-returns-in_err-parsed-goal, facts-read_facts-returns-then-len-gt0-goal,
+    facts-read_facts-returns-then-not-are_known-goal
+from Rattle.marking.specs use Facts, IsValid, facts_bytes
+from Rattle.messages.specs use Splits, SplitsText, text_bytes
+from Rattle.messages.specs.Lemmas.Lists use same_text
+from Rattle.messages.specs.Lemmas.Numbers use same_u64
+
+-- The bytes have only one meaning, so what was read is what the facts say.
+is_what_was_read : (facts : Facts) (bytes start first second third : List ℕ) (flag marked_seq batch_seq : ℕ)
+    (states : List ℕ) → IsValid facts → bytes ≡ facts_bytes facts
+    → bytes ≡ little_endian 1 flag ++ start
+    → marked_seq < 2 ^ 64 → start ≡ little_endian 8 marked_seq ++ first
+    → length states < 2 ^ 32 → first ≡ text_bytes states ++ second
+    → batch_seq < 2 ^ 64 → second ≡ little_endian 8 batch_seq ++ third
+    → (states ≡ facts.states.now) × (third ≡ text_bytes facts.parsed.now)
+is_what_was_read facts bytes start first second third flag marked_seq batch_seq states valid is is_flag fits is_marked
+    short is_states fits_batch is_batch =
+    let after_flag : start ≡ little_endian 8 facts.marked_seq ++ (text_bytes facts.states.now
+          ++ (little_endian 8 facts.batch_seq ++ text_bytes facts.parsed.now)) = grind (is, is_flag) in
+    let one = same_u64 marked_seq facts.marked_seq first _ fits valid.0 (sym is_marked ∙ after_flag) in
+    let two = same_text states facts.states.now second _ short valid.1 (sym is_states ∙ one.1) in
+    let three = same_u64 batch_seq facts.batch_seq third _ fits_batch valid.2 (sym is_batch ∙ two.1) in
+    (two.0, three.1)
+
+pub facts-read_facts-returns-in_err-parsed {𝓁} : facts-read_facts-returns-in_err-parsed-goal {𝓁}
+facts-read_facts-returns-in_err-parsed known facts valid same =
+    let flag = subst (Splits 1 _) known.in_ok-deletion_started.is
+          known.split_u8-deletion_started.ensures.value in
+    let marked = subst (Splits 8 _) known.in_ok-marked_seq.is known.split_u64-marked_seq.ensures.value in
+    let states = subst (SplitsText _) known.in_ok-states.is known.split_text-states.ensures.value in
+    let batch = subst (Splits 8 _) known.in_ok-batch_seq.is known.split_u64-batch_seq.ensures.value in
+    let none = subst (SplitsText _) known.in_err-parsed.is known.split_text-parsed.ensures.value in
+    let read = is_what_was_read facts _ _ _ _ _ _ _ _ _ valid same flag.1.0 marked.1.1 marked.1.0 states.0 states.1
+          batch.1.1 batch.1.0 in
+    none facts.parsed.now [] valid.3 (read.1 ∙ sym (append-nil _))
+
+pub facts-read_facts-returns-then-len-gt0 {𝓁} : facts-read_facts-returns-then-len-gt0-goal {𝓁}
+facts-read_facts-returns-then-len-gt0 known facts valid same =
+    let flag = subst (Splits 1 _) known.in_ok-deletion_started.is
+          known.split_u8-deletion_started.ensures.value in
+    let marked = subst (Splits 8 _) known.in_ok-marked_seq.is known.split_u64-marked_seq.ensures.value in
+    let states = subst (SplitsText _) known.in_ok-states.is known.split_text-states.ensures.value in
+    let batch = subst (Splits 8 _) known.in_ok-batch_seq.is known.split_u64-batch_seq.ensures.value in
+    let parsed = subst (SplitsText _) known.in_ok-parsed.is known.split_text-parsed.ensures.value in
+    let read = is_what_was_read facts _ _ _ _ _ _ _ _ _ valid same flag.1.0 marked.1.1 marked.1.0 states.0 states.1
+          batch.1.1 batch.1.0 in
+    let left = same_text _ facts.parsed.now _ [] parsed.0 valid.3 (sym parsed.1 ∙ read.1 ∙ sym (append-nil _)) in
+    absurd (grind (left.1, known.if-len-gt0.is, known.len.ensures.value))
+
+pub facts-read_facts-returns-then-not-are_known {𝓁} : facts-read_facts-returns-then-not-are_known-goal {𝓁}
+facts-read_facts-returns-then-not-are_known known facts valid same =
+    let flag = subst (Splits 1 _) known.in_ok-deletion_started.is
+          known.split_u8-deletion_started.ensures.value in
+    let marked = subst (Splits 8 _) known.in_ok-marked_seq.is known.split_u64-marked_seq.ensures.value in
+    let states = subst (SplitsText _) known.in_ok-states.is known.split_text-states.ensures.value in
+    let batch = subst (Splits 8 _) known.in_ok-batch_seq.is known.split_u64-batch_seq.ensures.value in
+    let parsed = subst (SplitsText _) known.in_ok-parsed.is known.split_text-parsed.ensures.value in
+    let read = is_what_was_read facts _ _ _ _ _ _ _ _ _ valid same flag.1.0 marked.1.1 marked.1.0 states.0 states.1
+          batch.1.1 batch.1.0 in
+    let left = same_text _ facts.parsed.now _ [] parsed.0 valid.3 (sym parsed.1 ∙ read.1 ∙ sym (append-nil _)) in
+    absurd (grind (read.0, left.0, valid.4, valid.5, known.if-not-are_known.is, known.are_known.ensures.value))

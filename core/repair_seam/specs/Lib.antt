@@ -1,0 +1,117 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- One raw file with a log that some parsers cannot read, and the note in the database about the unread logs of its
+-- source. Any number of parse workers and repairers work at once, and people promote parsers meanwhile. Each parser of
+-- the source has a number, and a newer one has a higher number (V5).
+
+pub record State : Type 0 where
+  -- The parser that is live.
+  active : ℕ
+  -- The newest parser that began to read the file. The status of the file has it (V32).
+  status : ℕ
+  -- The newest parser that was live when somebody asked to read the file again. The one that reads it then is no older.
+  announced : ℕ
+  -- Whether there is a note. It is about the parsers from `oldest` to `newest`.
+  waits : Bool
+  oldest : ℕ
+  newest : ℕ
+
+abbrev pub state : (active status announced : ℕ) → (waits : Bool) → (oldest newest : ℕ) → State
+state active status announced waits oldest newest = record {
+  active = active;
+  status = status;
+  announced = announced;
+  waits = waits;
+  oldest = oldest;
+  newest = newest;
+}
+
+-- ---- What can happen
+
+pub data Step : Type 0 where
+  Promoted : (version : ℕ) → Step
+  -- A parse worker noted in the status that this parser reads the file.
+  Read : (version : ℕ) → Step
+  -- It noted that this parser cannot read some log.
+  Noted : (version : ℕ) → Step
+  -- After that, the parser was still live. So the worker hands on the failure and forgets the file.
+  HandedOn : (version : ℕ) → Step
+  -- A repairer claimed the note, which was about parsers from this one on.
+  Claimed : (oldest : ℕ) → Step
+  -- It asked to read each file again whose status names a parser from `oldest` to just before `version`.
+  Replayed : (oldest version : ℕ) → Step
+  -- It took the parsers before this one out of the note.
+  Settled : (version : ℕ) → Step
+
+-- The past has the newest step first.
+abbrev pub Happened : Step → (past : List Step) → Type 0
+Happened _ [] = ⊥
+Happened step (newest ∷ past) = (newest ≡ step) ⊎ Happened step past
+
+-- ---- What each step changes
+
+abbrev pub promote : (version : ℕ) → State → State
+promote version s = state version s.status s.announced s.waits s.oldest s.newest
+
+abbrev pub read : (version : ℕ) → State → State
+read version s = state s.active (max s.status version) s.announced s.waits s.oldest s.newest
+
+abbrev pub note : (version : ℕ) → State → State
+note version s =
+    state s.active s.status s.announced true (cond s.waits (min s.oldest version) version)
+      (cond s.waits (max s.newest version) version)
+
+abbrev pub replay : (oldest version : ℕ) → State → State
+replay oldest version s =
+    state s.active s.status
+      (cond (leb oldest s.status && ltb s.status version) (max s.announced version) s.announced)
+      s.waits s.oldest s.newest
+
+-- The note stays if it is also about this parser or a newer one.
+abbrev pub settle : (version : ℕ) → State → State
+settle version s =
+    state s.active s.status s.announced (s.waits && leb version s.newest) (max s.oldest version) s.newest
+
+-- ---- The rules
+
+pub data Reached : List Step → State → Type 0 where
+  start : (active : ℕ) → Reached [] (state active 0 0 false 0 0)
+  promotes : (past : List Step) (s : State) (version : ℕ) → Reached past s → s.active < version
+      → Reached (Promoted version ∷ past) (promote version s)
+  -- A newer parser can go live between the look at the parsers and this step.
+  reads : (past : List Step) (s : State) (version : ℕ) → Reached past s → version ≤ s.active
+      → Reached (Read version ∷ past) (read version s)
+  notes : (past : List Step) (s : State) (version : ℕ) → Reached past s → Happened (Read version) past
+      → Reached (Noted version ∷ past) (note version s)
+  hands_on : (past : List Step) (s : State) → Reached past s → Happened (Noted s.active) past
+      → Reached (HandedOn s.active ∷ past) s
+  claims : (past : List Step) (s : State) → Reached past s → s.waits ≡ true → Reached (Claimed s.oldest ∷ past) s
+  -- A newer parser can go live between the look at the parsers and this step.
+  replays : (past : List Step) (s : State) (oldest version : ℕ) → Reached past s → Happened (Claimed oldest) past
+      → version ≤ s.active → Reached (Replayed oldest version ∷ past) (replay oldest version s)
+  settles : (past : List Step) (s : State) (oldest version : ℕ) → Reached past s
+      → Happened (Replayed oldest version) past → Reached (Settled version ∷ past) (settle version s)
+
+-- ---- The promise
+
+-- A repairer will still find that this parser could not read the file.
+abbrev pub IsNoted : (version : ℕ) → State → Type 0
+IsNoted version s = (s.waits ≡ true) × (s.oldest ≤ version) × (version ≤ s.newest)
+
+-- A newer parser reads the file, or will.
+abbrev pub IsReadAgain : (version : ℕ) → State → Type 0
+IsReadAgain version s = (version < s.status) ⊎ (version < s.announced)

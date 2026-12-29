@@ -1,0 +1,27 @@
+-- The rules can be met, and the hard cases are among them: two committers want to add the row at the same time.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.appended_rows.specs use IsHistory, Step, Version, copies, more, none
+
+abbrev only : Version
+only = record { parser_id = record { now = []; }; promotion_seq = 0; }
+
+abbrev at : (kind snapshot : ℕ) → Step
+at kind snapshot = record { kind = kind; snapshot = snapshot; version = only; }
+
+-- It is asked for twice. Two committers look at the empty table, and the second is too late. Both messages are
+-- finished.
+abbrev race : List Step
+race = at 0 0 ∷ at 0 0 ∷ at 1 0 ∷ at 1 0 ∷ at 3 1 ∷ at 4 1 ∷ at 4 1 ∷ []
+
+pub a_race_is_a_history : IsHistory only race
+a_race_is_a_history =
+    (refl, more _ _ refl (more _ _ refl (more _ _ refl (more _ _ refl (more _ _ refl
+      (more _ _ refl (more _ _ refl none)))))))
+
+pub a_race_adds_one_row : copies race ≡ 1
+a_race_adds_one_row = refl

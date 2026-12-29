@@ -1,0 +1,142 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.reviewing.specs use
+    Batch, CanAsk, CanClaim, CanClose, CanLook, Group, IsNew, Review, Verdict, asked, claimed, escalated, looked,
+    written
+from Rattle.reviewing.specs.Lemmas.Meaning use
+    Effect, IsOver, Reached, asks, claims, closed_is_over, escalates, fresh, looks, writes
+from Rattle.waiting_seam.specs use
+    Asked, Claimed, Closed, Does, Happened, IsNewRun, IsRightAboutTime, Knows, Loaded, Looked, Requested, Run, Step,
+    Waits, Working, World, ask, claim, close, look, version
+use Rattle.waiting_seam.specs as seam
+from Rattle.waiting_seam.specs.Lemmas.Runs use IsDoneAfter, nothing_is_left_undone
+
+-- ---- What a reviewer knows about the note
+
+abbrev has_looked : Option Group → Bool
+has_looked None = false
+has_looked (Some _) = true
+
+abbrev pub knows : Review → Knows
+knows review =
+    cond review.is_claimed (Working (has_looked review.group) review.is_asked) (Loaded review.now review.not_before)
+
+abbrev pub Reviews : (interval run : ℕ) → (world : List Step) → Review → (seen : ℕ) → Type 0
+Reviews interval run world review seen = Run interval run world (knows review) seen
+
+-- Whoever has not claimed the group knows nothing about it.
+nothing_before_the_claim : (past : List Effect) (review : Review) → Reached past review → review.is_claimed ≡ false
+    → (review.group ≡ None) × (review.is_asked ≡ false)
+nothing_before_the_claim _ review (fresh _ new) _ = (new.1, new.2)
+nothing_before_the_claim _ _ (claims past batch review _ _ _) wrong = absurd (grind (wrong))
+nothing_before_the_claim _ _ (looks past batch review group _ is (same, is_it, was_claimed, _)) not_claimed =
+    absurd (grind (is, is_it, was_claimed, not_claimed))
+nothing_before_the_claim _ _ (asks past batch review verdict _ is
+    (same, _, is_it, _, was_claimed, _, _, _)) not_claimed =
+    absurd (grind (is, is_it, was_claimed, not_claimed))
+nothing_before_the_claim _ _ (writes past batch review score before _ _) not_claimed =
+    nothing_before_the_claim past review before not_claimed
+nothing_before_the_claim _ _ (escalates past batch review before _ _) not_claimed =
+    nothing_before_the_claim past review before not_claimed
+
+mod _ (interval run : ℕ) (world : List Step) (batch : Batch) (review : Review) (seen : ℕ)
+    (current : batch.review ≡ Some review) (so_far : Reviews interval run world review seen) where
+
+  -- ---- Each step that the program may take, the rules allow
+
+  pub it_may_claim : CanClaim batch → seen ≡ version world → Does interval run world (Claimed run review.now)
+  it_may_claim (same, is, not_claimed, due) as_now =
+      let is_it : same ≡ review = grind (is, current) in
+      claim review.now review.not_before seen
+        (subst (λ it. Run interval run world it seen) (grind (is_it, not_claimed)) so_far) (grind (is_it, due)) as_now
+
+  pub it_may_look : CanLook batch → Does interval run world (Looked run)
+  it_may_look (same, is, was_claimed, _) =
+      let is_it : same ≡ review = grind (is, current) in
+      look (has_looked review.group) review.is_asked seen
+        (subst (λ it. Run interval run world it seen) (grind (is_it, was_claimed)) so_far)
+
+  pub it_may_ask : CanAsk batch → Does interval run world (Asked run)
+  it_may_ask (same, group, is, its_group, was_claimed, not_asked, _, _) =
+      let is_it : same ≡ review = grind (is, current) in
+      ask seen (subst (λ it. Run interval run world it seen) (grind (is_it, was_claimed, not_asked, its_group)) so_far)
+
+  pub it_may_close : CanClose batch → seen ≡ version world → Does interval run world (Closed run)
+  it_may_close (same, group, is, its_group, was_claimed, _) as_now =
+      let is_it : same ≡ review = grind (is, current) in
+      close review.is_asked seen
+        (subst (λ it. Run interval run world it seen) (grind (is_it, was_claimed, its_group)) so_far) as_now
+
+  -- ---- What the program knows after each step
+
+  pub after_the_claim : (past : List Effect) → Reached past review → CanClaim batch → seen ≡ version world
+      → Reviews interval run (Claimed run review.now ∷ world) (claimed review) (suc seen)
+  after_the_claim past reached (same, is, not_claimed, due) as_now =
+      let is_it : same ≡ review = grind (is, current) in
+      let (no_group, not_asked) = nothing_before_the_claim past review reached (grind (is_it, not_claimed)) in
+      subst (λ it. Run interval run (Claimed run review.now ∷ world) it (suc seen)) (grind (no_group, not_asked))
+        (seam.claims world review.now review.not_before seen
+          (subst (λ it. Run interval run world it seen) (grind (is_it, not_claimed)) so_far) (grind
+              (is_it, due)) as_now)
+
+  pub after_the_look : (group : Group) → CanLook batch
+      → Reviews interval run (Looked run ∷ world) (looked group review) seen
+  after_the_look group (same, is, was_claimed, _) =
+      let is_it : same ≡ review = grind (is, current) in
+      subst (λ it. Run interval run (Looked run ∷ world) it seen) (grind (is_it, was_claimed))
+        (seam.looks world (has_looked review.group) review.is_asked seen
+          (subst (λ it. Run interval run world it seen) (grind (is_it, was_claimed)) so_far))
+
+  -- Whether or not a model got the question.
+  pub after_the_question : (verdict : Option Verdict) → CanAsk batch
+      → Reviews interval run (Asked run ∷ world) (asked verdict review) seen
+        × Reviews interval run world (asked verdict review) seen
+  after_the_question verdict (same, group, is, its_group, was_claimed, not_asked, _, _) =
+      let is_it : same ≡ review = grind (is, current) in
+      let ready_for : knows review ≡ Working true false = grind (is_it, was_claimed, not_asked, its_group) in
+      let ready = subst (λ it. Run interval run world it seen) ready_for so_far in
+      let known : Working true true ≡ knows (asked verdict review) = grind (is_it, was_claimed, its_group) in
+      ( subst (λ it. Run interval run (Asked run ∷ world) it seen) known (seam.asks world seen ready)
+      , subst (λ it. Run interval run world it seen) known (seam.asks_nobody world seen ready) )
+
+  pub after_the_rest : Reviews interval run world (written review) seen
+      × Reviews interval run world (escalated review) seen
+  after_the_rest = (so_far, so_far)
+
+-- What must be true of the note that Rust gives to the program.
+pub after_loading : (interval run : ℕ) (world : List Step) (review : Review) → IsNew review → IsNewRun run world
+    → Waits world → IsRightAboutTime interval world review.now review.not_before
+    → Reviews interval run world review (version world)
+after_loading interval run world review new new_run waits on_time =
+    subst (λ it. Run interval run world it (version world)) (grind (new.0))
+      (seam.loads world review.now review.not_before new_run waits on_time)
+
+-- ---- What is done when no group waits
+
+-- People see the result and Scoring knows of an escalation, or the group has a case.
+abbrev pub IsReviewed : (run : ℕ) → Type 0
+IsReviewed _ =
+    (past : List Effect) × (review : Review) × (group : Group) × Reached past review × (review.group ≡ Some group)
+    × IsOver past review group
+
+pub it_is_reviewed : (run : ℕ) (past : List Effect) (batch : Batch) (review : Review) → Reached past review
+    → batch.review ≡ Some review → CanClose batch → IsReviewed run
+it_is_reviewed run past batch review reached current can =
+    let (_, (group, its_group, over)) = closed_is_over past batch review reached current can in
+    (past, review, group, reached, its_group, over)
+
+pub every_change_is_reviewed : (interval change : ℕ) (world : List Step) → World interval IsReviewed world
+    → Happened (Requested change) world → (Waits world → ⊥)
+    → IsDoneAfter IsReviewed change world
+every_change_is_reviewed interval change world = nothing_is_left_undone interval change IsReviewed world

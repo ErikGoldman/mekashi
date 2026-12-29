@@ -1,0 +1,39 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use Splits
+from Rattle.detecting.specs use Candidate, contains, is_mandatory_at, match_at, match_in
+
+pub nothing_after_the_last : (candidates : List Candidate) (index : ℕ) → length candidates ≤ index
+    → (match_at candidates index ≡ None) × (is_mandatory_at candidates index ≡ false)
+nothing_after_the_last [] index after = (refl, refl)
+nothing_after_the_last (_ ∷ rest) zero after = absurd (grind (after))
+nothing_after_the_last (_ ∷ rest) (suc index) after = nothing_after_the_last rest index (grind (after))
+
+pub candidate_found : (candidates : List Candidate) (index : ℕ) (candidate : Candidate)
+    → get_elem? candidates index ≡ Some candidate
+    → (match_at candidates index ≡ match_in candidate)
+      × (is_mandatory_at candidates index ≡ candidate.is_mandatory)
+candidate_found [] index candidate is = absurd (grind (is))
+candidate_found (first ∷ _) zero candidate is = (grind (is), grind (is))
+candidate_found (_ ∷ rest) (suc index) candidate is = candidate_found rest index candidate (grind (is))
+
+pub next_event : (events : List ℕ) (place event : ℕ) → get_elem? events place ≡ Some event
+    → drop place events ≡ event ∷ drop (place + 1) events
+next_event [] place event is = absurd (grind (is))
+next_event (first ∷ rest) zero event is = grind (is)
+next_event (first ∷ rest) (suc place) event is = grind (next_event rest place event (grind (is)))
+
+pub last_is_inside : (told : List ℕ) (new : ℕ) → contains new (told ++ [ new ]) ≡ true
+last_is_inside [] new = grind
+last_is_inside (first ∷ rest) new = grind (last_is_inside rest new)

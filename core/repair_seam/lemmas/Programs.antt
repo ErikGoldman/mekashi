@@ -1,0 +1,79 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.repairing.specs as repairing
+from Rattle.repairing.specs use CanClaim, Repair
+from Rattle.parsing.specs use AwaitsCount, AwaitsFailureNote, Batch
+use Rattle.repair_seam.specs as seam
+from Rattle.repair_seam.specs use
+    Claimed, HandedOn, Happened, IsNoted, IsReadAgain, Noted, Promoted, Reached, Read, Replayed, Settled, State, Step,
+    note, promote, read, replay, settle, state
+from Rattle.repair_seam.specs.Lemmas.ParseWorker use
+    HasFailures, Parses, counts_what_was_handed_on, notes_what_it_read
+from Rattle.repair_seam.specs.Lemmas.Repairer use Repairs, closes_what_was_replayed, replays_what_it_claimed
+from Rattle.repair_seam.specs.Lemmas.Unread use nothing_unread_is_forgotten
+
+-- One raw file, any number of parse workers and repairers, and people who promote parsers. What a program does here
+-- follows from its contracts. What the services and the database do is assumed:
+--   * the status of the file names a parser before that parser reads it, and it was live just before,
+--   * a worker confirms the note about failures only if its parser is still live after it was written,
+--   * a replay is for the note that was claimed, and gives the files to a parser that is live by then,
+--   * closing takes just the parsers before that one out of the note, however it has changed since.
+pub data World : List Step → State → Type 0 where
+  begins : (active : ℕ) → World [] (state active 0 0 false 0 0)
+  goes_live : (past : List Step) (s : State) (version : ℕ) → World past s → s.active < version
+      → World (Promoted version ∷ past) (promote version s)
+  a_worker_reads : (past : List Step) (s : State) (version : ℕ) → World past s → version ≤ s.active
+      → World (Read version ∷ past) (read version s)
+  a_worker_notes : (past : List Step) (s : State) (batch : Batch) (version : ℕ) → World past s
+      → Parses past batch version → AwaitsFailureNote batch → World (Noted version ∷ past) (note version s)
+  a_worker_hands_on : (past : List Step) (s : State) → World past s → Happened (Noted s.active) past
+      → World (HandedOn s.active ∷ past) s
+  a_repairer_claims : (past : List Step) (s : State) → World past s → s.waits ≡ true → World (Claimed s.oldest ∷ past) s
+  a_repairer_replays : (past : List Step) (s : State) (repair : Repair) (oldest before version : ℕ) → World past s
+      → Repairs past repair oldest before → repair.phase ≡ repairing.Outdated → version ≤ s.active
+      → World (Replayed oldest version ∷ past) (replay oldest version s)
+  a_repairer_closes : (past : List Step) (s : State) (repair : Repair) (oldest version : ℕ) → World past s
+      → Repairs past repair oldest version → repair.phase ≡ repairing.Told
+      → World (Settled version ∷ past) (settle version s)
+
+pub keeps_the_rules : (past : List Step) (s : State) → World past s → Reached past s
+keeps_the_rules _ _ (begins active) = seam.start active
+keeps_the_rules _ _ (goes_live past s version before higher) =
+    seam.promotes past s version (keeps_the_rules past s before) higher
+keeps_the_rules _ _ (a_worker_reads past s version before allowed) =
+    seam.reads past s version (keeps_the_rules past s before) allowed
+keeps_the_rules _ _ (a_worker_notes past s batch version before so_far is) =
+    seam.notes past s version (keeps_the_rules past s before) (notes_what_it_read past batch version so_far is)
+keeps_the_rules _ _ (a_worker_hands_on past s before noted) =
+    seam.hands_on past s (keeps_the_rules past s before) noted
+keeps_the_rules _ _ (a_repairer_claims past s before waits) = seam.claims past s (keeps_the_rules past s before) waits
+keeps_the_rules _ _ (a_repairer_replays past s repair oldest old version before so_far is low) =
+    seam.replays past s oldest version (keeps_the_rules past s before)
+      (replays_what_it_claimed past repair oldest old so_far is) low
+keeps_the_rules _ _ (a_repairer_closes past s repair oldest version before so_far is) =
+    seam.settles past s oldest version (keeps_the_rules past s before)
+      (closes_what_was_replayed past repair oldest version so_far is)
+
+-- V23 and V35 together. When a worker is about to count a file with an unread log as done, a repairer still finds that,
+-- or a newer parser reads the file or will.
+pub no_unread_log_is_forgotten : (past : List Step) (s : State) (batch : Batch) (version : ℕ) → World past s
+    → Parses past batch version → AwaitsCount batch → HasFailures batch → IsNoted version s ⊎ IsReadAgain version s
+no_unread_log_is_forgotten past s batch version world so_far is failures =
+    nothing_unread_is_forgotten version past s (keeps_the_rules past s world)
+      (counts_what_was_handed_on past batch version so_far is failures)
+
+-- And later, whatever others do meanwhile.
+pub nor_is_it_later : (past : List Step) (s : State) (version : ℕ) → World past s → Happened (HandedOn version) past
+    → IsNoted version s ⊎ IsReadAgain version s
+nor_is_it_later past s version world = nothing_unread_is_forgotten version past s (keeps_the_rules past s world)

@@ -7,7 +7,7 @@ use siem_contracts::testing::suite::{
     ADAPTER_SCENARIOS, Operations, arg, memory_target, run_scenarios,
 };
 use siem_contracts::testing::{FakeBudget, FakeDecisionProgram, FakeModelGateway, FakeQueryEngine};
-use siem_contracts::{Id, QueryEstimate, Result};
+use siem_contracts::{Id, Microusd, QueryEstimate, Result};
 
 const GATEWAY_SCENARIOS: &str = include_str!("../../../suite/gateways.json");
 
@@ -76,7 +76,7 @@ impl Operations for GatewayTarget {
         Ok(match op {
             "budget.record" => json!(
                 self.budget
-                    .record(&arg(args, "context"), arg(args, "cost"))
+                    .record(&arg(args, "context"), &arg::<Microusd>(args, "cost").into())
                     .await?
             ),
             "budget.spent" => json!(self.budget.spent()),

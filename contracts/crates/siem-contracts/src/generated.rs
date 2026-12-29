@@ -7,10 +7,31 @@ pub struct ActiveParser {
     pub parser_id: Id,
     ///Source code in VRL.
     pub program: NonEmptyText,
+    ///Absent for a parser that came with the installation.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub promoted_at: ::std::option::Option<Timestamp>,
     ///Increases with every parser promotion or rollback, and starts at 1.
     pub promotion_seq: ::std::num::NonZeroU64,
+    ///After a rollback, the promotion_seq of the older version that is active again.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub restores: ::std::option::Option<::std::num::NonZeroU64>,
     pub schema_version: SchemaVersion,
     pub source_id: SourceId,
+    ///True if a model wrote the program to repair the one before it.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub written_by_ai: ::std::option::Option<bool>,
 }
 ///Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.
 #[derive(
@@ -74,6 +95,8 @@ pub enum AlertKind {
     WorkSkipped,
     #[serde(rename = "report_ready")]
     ReportReady,
+    #[serde(rename = "parser_repair")]
+    ParserRepair,
 }
 impl ::std::convert::TryFrom<&str> for AlertKind {
     type Error = self::error::ConversionError;
@@ -96,6 +119,7 @@ impl ::std::fmt::Display for AlertKind {
             Self::BudgetThreshold => f.write_str("budget_threshold"),
             Self::WorkSkipped => f.write_str("work_skipped"),
             Self::ReportReady => f.write_str("report_ready"),
+            Self::ParserRepair => f.write_str("parser_repair"),
         }
     }
 }
@@ -107,6 +131,7 @@ impl ::std::str::FromStr for AlertKind {
             "budget_threshold" => Ok(Self::BudgetThreshold),
             "work_skipped" => Ok(Self::WorkSkipped),
             "report_ready" => Ok(Self::ReportReady),
+            "parser_repair" => Ok(Self::ParserRepair),
             _ => Err("invalid value".into()),
         }
     }
@@ -342,10 +367,24 @@ pub struct CaseHistory {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub merged_into_case_id: ::std::option::Option<Id>,
+    ///What the person wrote. Present only when a person made the change.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub note: ::std::option::Option<::std::string::String>,
     pub schema_version: SchemaVersion,
     ///Signals this change added. Empty for changes that add none.
     pub signal_ids: ::std::vec::Vec<Sha256>,
     pub trace_id: TraceId,
+    ///Present only when a person made the change.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub verdict_label: ::std::option::Option<VerdictLabel>,
 }
 ///Asks for an investigation. Written by Scoring.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -419,6 +458,8 @@ impl ::std::str::FromStr for Confidence {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct CostLogEntry {
+    ///Names this payment. A request that is tried again and paid twice has two.
+    pub cost_id: Id,
     pub cost_microusd: Microusd,
     ///Present only for model calls.
     #[serde(
@@ -645,6 +686,31 @@ pub struct Event {
     pub trace_id: TraceId,
     ///Source fields with no OCSF attribute, unchanged.
     pub unmapped: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+///`ExpectedEvent`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct ExpectedEvent {
+    pub event_time: Timestamp,
+    pub ocsf: OcsfFields,
+    pub unmapped: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+///Who should send logs, so that Detection notices when nothing arrives any more. Written by Console, or from an inventory.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ExpectedSender {
+    ///The machine or other entity that the logs are about. Without it, any log of the source counts.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub entity: ::std::option::Option<Entity>,
+    ///Counts as the last arrival until something arrives.
+    pub expected_since: Timestamp,
+    ///Nobody expects its logs any more.
+    pub is_retired: bool,
+    pub schema_version: SchemaVersion,
+    pub silent_after_minutes: crate::checked::Bounded<1, 525600>,
+    pub source_id: SourceId,
 }
 ///Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.
 #[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -958,7 +1024,7 @@ pub struct ModelInput {
     pub instructions: NonEmptyText,
     pub untrusted: ::std::vec::Vec<UntrustedContent>,
 }
-///no_usable_model means the work was skipped, and the caller records that.
+///failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
 #[serde(tag = "outcome")]
 pub enum ModelOutcome {
@@ -968,6 +1034,14 @@ pub enum ModelOutcome {
         cost_microusd: Microusd,
         output: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     },
+    /**ModelFailed
+
+    The model was asked and paid, but refused, was cut off, or gave something that does not match output_schema.*/
+    #[serde(rename = "failed")]
+    Failed {
+        cost_microusd: Microusd,
+        reason: NonEmptyText,
+    },
     /**ModelUnavailable
 
     No assigned model is usable.*/
@@ -975,12 +1049,14 @@ pub enum ModelOutcome {
     NoUsableModel { reason: NonEmptyText },
 }
 ///`ModelRequest`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct ModelRequest {
     pub context: SpendContext,
     pub input: ModelInput,
     ///A call that could cost more is refused with a permanent error before it spends anything.
     pub max_cost_microusd: Microusd,
+    ///The model stops here, and its reasoning counts too. An answer that is cut off is a failed one, so leave room.
+    pub max_output_tokens: crate::checked::Bounded<1, 4294967295>,
     ///JSON Schema the output must satisfy.
     pub output_schema: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     pub purpose: ModelTask,
@@ -1209,13 +1285,14 @@ impl ::std::str::FromStr for ParseFailureState {
         }
     }
 }
-///Events parsed from one raw object, staged for commit to the events table. Written by Parsers.
+///What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct ParsedBatch {
     pub event_count: u64,
     pub failure_count: u64,
+    pub failures_path: BlobPath,
     ///True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
     #[serde(
         default,
@@ -1227,9 +1304,39 @@ pub struct ParsedBatch {
     ///Increases with every parser promotion or rollback. The highest value wins.
     pub promotion_seq: u64,
     pub raw_object_id: Id,
+    pub raw_object_path: BlobPath,
+    ///What this parser made of each record: p if it gave events, or else w.
+    pub record_states: RecordStates,
     pub schema_version: SchemaVersion,
+    pub source_id: SourceId,
+    ///The events.
     pub staged_path: BlobPath,
     pub trace_id: TraceId,
+}
+///A record, and what every later parser of the source must make of it. Tests are only added, and never changed or removed.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct ParserTest {
+    ///The body of the record.
+    pub base64: ::std::string::String,
+    pub content_type: NonEmptyText,
+    ///In order. A parser may return more fields than these. An empty list means that it must refuse the record.
+    pub expected_events: ::std::vec::Vec<ExpectedEvent>,
+    pub received_at: Timestamp,
+    pub schema_version: SchemaVersion,
+    pub source_id: SourceId,
+}
+///What was assigned before, so that a person can go back in one step.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct PreviousAssignment {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub fallback: ::std::option::Option<NonEmptyText>,
+    pub primary: NonEmptyText,
 }
 ///Order in which waiting work runs.
 #[derive(
@@ -1330,6 +1437,13 @@ pub struct QueryPage {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct QueryRequest {
+    ///If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub about: ::std::option::Option<Entity>,
     pub context: SpendContext,
     ///A call that could cost more is refused with a permanent error before it spends anything.
     pub max_cost_microusd: Microusd,
@@ -1360,6 +1474,13 @@ pub enum QueryStatus {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct RawObjectRef {
+    ///True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub is_replay: ::std::option::Option<bool>,
     pub path: BlobPath,
     pub raw_object_id: Id,
     pub record_count: u64,
@@ -1378,66 +1499,11 @@ pub struct RawObjectStatus {
     pub deletion_started: bool,
     ///The time to live counts from here.
     pub newest_received_at: Timestamp,
+    ///The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.
+    pub promotion_seq: u64,
     pub raw_object: RawObjectRef,
-    ///One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
-    pub record_states: RawObjectStatusRecordStates,
+    pub record_states: RecordStates,
     pub schema_version: SchemaVersion,
-}
-///One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
-#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[serde(transparent)]
-pub struct RawObjectStatusRecordStates(::std::string::String);
-impl ::std::ops::Deref for RawObjectStatusRecordStates {
-    type Target = ::std::string::String;
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-impl ::std::convert::From<RawObjectStatusRecordStates> for ::std::string::String {
-    fn from(value: RawObjectStatusRecordStates) -> Self {
-        value.0
-    }
-}
-impl ::std::convert::TryFrom<&str> for RawObjectStatusRecordStates {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
-            ::std::sync::LazyLock::new(|| ::regress::Regex::with_flags("^[wpd]*$", "u").unwrap());
-        if PATTERN.find(value).is_none() {
-            return Err("doesn't match pattern \"^[wpd]*$\"".into());
-        }
-        Ok(Self(value.to_string()))
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for RawObjectStatusRecordStates {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        ::std::convert::TryFrom::try_from(value.as_str())
-    }
-}
-impl ::std::fmt::Display for RawObjectStatusRecordStates {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        self.0.fmt(f)
-    }
-}
-impl ::std::str::FromStr for RawObjectStatusRecordStates {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        ::std::convert::TryFrom::try_from(value)
-    }
-}
-impl<'de> ::serde::Deserialize<'de> for RawObjectStatusRecordStates {
-    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
-    where
-        D: ::serde::Deserializer<'de>,
-    {
-        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
-            .map_err(|e: self::error::ConversionError| {
-                <D::Error as ::serde::de::Error>::custom(e.to_string())
-            })
-    }
 }
 ///`RawTtl`
 #[derive(
@@ -1475,12 +1541,66 @@ pub struct RawTtlSetting {
     pub schema_version: SchemaVersion,
     pub scope: SourceScope,
 }
+///One letter per record of a raw object, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct RecordStates(::std::string::String);
+impl ::std::ops::Deref for RecordStates {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<RecordStates> for ::std::string::String {
+    fn from(value: RecordStates) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for RecordStates {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
+            ::std::sync::LazyLock::new(|| ::regress::Regex::with_flags("^[wpd]*$", "u").unwrap());
+        if PATTERN.find(value).is_none() {
+            return Err("doesn't match pattern \"^[wpd]*$\"".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for RecordStates {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for RecordStates {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for RecordStates {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for RecordStates {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`RegisteredModel`
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct RegisteredModel {
-    pub context_limit_tokens: ::std::num::NonZeroU64,
+    pub context_limit_tokens: crate::checked::Bounded<1, 4294967295>,
     ///Name of a secret in the secret store. Never the secret itself.
     pub credential_ref: NonEmptyText,
     pub enabled: bool,
@@ -1489,6 +1609,8 @@ pub struct RegisteredModel {
     pub input_microusd_per_million_tokens: Microusd,
     ///New models start with false.
     pub may_receive_log_content: bool,
+    ///What the provider calls it.
+    pub model_id: NonEmptyText,
     pub name: NonEmptyText,
     pub output_microusd_per_million_tokens: Microusd,
     pub provider: NonEmptyText,
@@ -2126,19 +2248,6 @@ pub struct StageStat {
     pub trace_id: TraceId,
     pub window: TimeWindow,
 }
-///Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
-pub struct StagedFile {
-    ///Same on every retry of the same rows, so Storage can tell whether they already landed.
-    pub batch_id: Id,
-    pub row_count: u64,
-    pub schema_version: SchemaVersion,
-    pub staged_path: BlobPath,
-    pub table: TableName,
-    pub trace_id: TraceId,
-}
 ///A statement and the queries that support it. A claim without a query is not allowed.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct SupportedClaim {
@@ -2229,13 +2338,19 @@ impl ::std::str::FromStr for TableName {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct TaskAssignment {
-    ///Used when the primary's provider is down.
+    ///Used when the primary's provider is down, and when the primary cannot do the task.
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub fallback: ::std::option::Option<NonEmptyText>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub previous: ::std::option::Option<PreviousAssignment>,
     pub primary: NonEmptyText,
     pub schema_version: SchemaVersion,
     pub task: ModelTask,
@@ -2381,12 +2496,14 @@ pub struct UntrustedContent {
     ///Names the content for the model. Chosen by code, never copied from a log.
     pub label: NonEmptyText,
 }
-///A person's judgment of a case. Written by Console.
+///A person's judgment of a case. Written by Console, and applied by Scoring.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct Verdict {
     pub case_id: Id,
+    ///How often the case had got new signals when the person saw it. If it has got more since, the verdict does not close it.
+    pub changes_seen: u64,
     pub decided_at: Timestamp,
     pub label: VerdictLabel,
     pub note: ::std::string::String,

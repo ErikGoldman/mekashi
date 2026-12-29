@@ -39,7 +39,7 @@ is_finished (step ∷ rest) version =
 
 -- ---- Versions and lists
 
-same_version : (a b : Version) → are_same a b ≡ true → a ≡ b
+pub same_version : (a b : Version) → are_same a b ≡ true → a ≡ b
 same_version a b same =
     let parser = only_equal a.parser_id.now b.parser_id.now (grind (same)) in
     grind (parser, same)
@@ -93,7 +93,7 @@ seen_last : (past : List (Option Version)) (more : Option Version) → seen_at (
 seen_last [] more = refl
 seen_last (first ∷ rest) more = seen_last rest more
 
-seen_is_inside : (past : List (Option Version)) (snapshot : ℕ) (version : Version)
+pub seen_is_inside : (past : List (Option Version)) (snapshot : ℕ) (version : Version)
     → seen_at past snapshot ≡ Some version → snapshot < length past
 seen_is_inside [] snapshot version is = grind (is)
 seen_is_inside (first ∷ rest) zero version is = grind
@@ -119,11 +119,11 @@ Holds sent announced past =
     × ((version : Version) → contains announced version ≡ true
         → (snapshot : ℕ) × (seen_at past snapshot ≡ Some version))
 
-at_most_itself : (seen : Option Version) → at_most seen seen
+pub at_most_itself : (seen : Option Version) → at_most seen seen
 at_most_itself None = tt
 at_most_itself (Some _) = grind
 
-at_most_all : (a b c : Option Version) → at_most a b → at_most b c → at_most a c
+pub at_most_all : (a b c : Option Version) → at_most a b → at_most b c → at_most a c
 at_most_all None _ _ _ _ = tt
 at_most_all (Some _) None _ none _ = absurd none
 at_most_all (Some _) (Some _) None _ none = absurd none
@@ -397,6 +397,12 @@ no_message_is_lost steps version follows_so finished =
       (holds_after [] [] [ None ] steps follows_so at_start)
       (finished_is_settled [] [] [ None ] steps version follows_so finished)
 
+-- The table never had anything else, at any snapshot.
+pub table_had_what_was_sent : (steps : List Step) (snapshot : ℕ) (version : Version) → follows steps ≡ true
+    → seen_at (all_past [ None ] steps) snapshot ≡ Some version → contains (sent_in steps) version ≡ true
+table_had_what_was_sent steps snapshot version follows_so is =
+    (holds_after [] [] [ None ] steps follows_so at_start).2 snapshot version is
+
 -- The table has only versions that were sent.
 pub table_has_what_was_sent : (steps : List Step) (last : Version)
     → follows steps ≡ true → table_after steps ≡ Some last → contains (sent_in steps) last ≡ true
@@ -409,6 +415,12 @@ pub announced_was_stored : (steps : List Step) (version : Version)
     → (snapshot : ℕ) × (seen_at (all_past [ None ] steps) snapshot ≡ Some version)
 announced_was_stored steps version follows_so there =
     (holds_after [] [] [ None ] steps follows_so at_start).3 version there
+
+pub announced_was_sent : (steps : List Step) (version : Version)
+    → follows steps ≡ true → contains (announced_in steps) version ≡ true → contains (sent_in steps) version ≡ true
+announced_was_sent steps version follows_so there =
+    let (snapshot, seen) = announced_was_stored steps version follows_so there in
+    (holds_after [] [] [ None ] steps follows_so at_start).2 snapshot version seen
 
 -- Between two snapshots, the table never goes back to an older version.
 pub table_never_goes_back : (steps : List Step) → follows steps ≡ true → NeverGoesBack (all_past [ None ] steps)

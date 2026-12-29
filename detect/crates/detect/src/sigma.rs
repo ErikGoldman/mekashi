@@ -1,0 +1,216 @@
+//! Sigma is a common format for detection rules (https://sigmahq.io). A rule is taken over as a whole or not at all, because
+//! one that lost a part would look for something else without telling anybody.
+
+mod expression;
+mod log_source;
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use siem_contracts::identity::sha256;
+use siem_contracts::{Id, NonEmptyText, Severity};
+
+use crate::Rule;
+use crate::condition::{Condition, Test};
+use crate::pattern::Pattern;
+use expression::Expression;
+use log_source::{LogSource, LogSourceName};
+
+const MAX_BYTES: usize = 64_000;
+/// Each event that matches is a signal of its own, so the window only has to be the same each time.
+const WINDOW_SECONDS: u32 = 60;
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotImported {
+    #[error("this is not a Sigma rule: {0}")]
+    Form(String),
+    #[error("the rule has more than {MAX_BYTES} bytes")]
+    TooLarge,
+    #[error("nobody has said yet how the fields of these logs are named here: {0}")]
+    LogSource(String),
+    #[error("the rule needs a level, because it decides how urgent a signal is")]
+    NoLevel,
+    #[error("this cannot be taken over: {0}")]
+    NotSupported(String),
+    #[error("the condition cannot be read: {0}")]
+    Condition(String),
+}
+
+type Result<T> = std::result::Result<T, NotImported>;
+
+#[derive(Deserialize)]
+struct SigmaRule {
+    title: NonEmptyText,
+    id: Option<Id>,
+    level: Option<Severity>,
+    logsource: LogSourceName,
+    detection: Map<String, Value>,
+}
+
+/// The rule has version 1. Whoever stores it knows better.
+pub fn read_sigma_rule(text: &str) -> Result<Rule> {
+    if text.len() > MAX_BYTES {
+        return Err(NotImported::TooLarge);
+    }
+    let sigma: SigmaRule =
+        serde_saphyr::from_str(text).map_err(|error| NotImported::Form(error.to_string()))?;
+    let log_source = LogSource::named(&sigma.logsource)?;
+    let id = match &sigma.id {
+        Some(id) => id.to_string(),
+        None => sha256(sigma.title.as_bytes()).as_str()[..32].to_owned(),
+    };
+    Ok(Rule {
+        rule_id: format!("sigma_{id}")
+            .parse()
+            .map_err(|_| NotImported::Form("its ID is too long".to_owned()))?,
+        rule_version: 1.try_into().expect("it is not zero"),
+        severity: sigma.level.ok_or(NotImported::NoLevel)?,
+        completes: read_detection(sigma.detection, &log_source)?,
+        source_id: log_source.source_id,
+        title: sigma.title,
+        mandatory_alert: false,
+        window_seconds: WINDOW_SECONDS.try_into().expect("it is not zero"),
+        after: None,
+    })
+}
+
+fn read_detection(mut detection: Map<String, Value>, source: &LogSource) -> Result<Condition> {
+    let expression = match detection.remove("condition") {
+        Some(Value::String(text)) => Expression::read(&text)?,
+        Some(_) => return Err(not_supported("several conditions in one rule")),
+        None => return Err(NotImported::Condition("it is missing".to_owned())),
+    };
+    if detection.contains_key("timeframe") {
+        return Err(not_supported("a time frame"));
+    }
+    let searches = detection.iter().map(|(name, search)| {
+        let condition = read_search(search, source)?;
+        Ok((name.as_str(), condition))
+    });
+    let searches = searches.collect::<Result<BTreeMap<_, _>>>()?;
+    expression.with(&searches)
+}
+
+fn read_search(search: &Value, source: &LogSource) -> Result<Condition> {
+    match search {
+        Value::Object(fields) => {
+            let tests = fields
+                .iter()
+                .map(|(key, value)| read_field(key, value, source));
+            all_of(tests.collect::<Result<_>>()?)
+        }
+        Value::Array(choices) if choices.iter().all(Value::is_object) => {
+            let choices = choices.iter().map(|choice| read_search(choice, source));
+            any_of(choices.collect::<Result<_>>()?)
+        }
+        _ => Err(not_supported("words that can stand anywhere in a log")),
+    }
+}
+
+/// Where in the text of a field a value stands.
+#[derive(Clone, Copy)]
+enum Place {
+    Whole,
+    Anywhere,
+    Start,
+    End,
+}
+
+impl Place {
+    fn named(modifier: &str) -> Result<Self> {
+        match modifier {
+            "contains" => Ok(Self::Anywhere),
+            "startswith" => Ok(Self::Start),
+            "endswith" => Ok(Self::End),
+            other => Err(not_supported(&format!("the modifier `{other}`"))),
+        }
+    }
+}
+
+fn read_field(key: &str, value: &Value, source: &LogSource) -> Result<Condition> {
+    let mut modifiers = key.split('|');
+    let field = modifiers.next().unwrap_or_default();
+    let (place, needs_all) = match modifiers.collect::<Vec<_>>()[..] {
+        [] => (Place::Whole, false),
+        ["all"] => (Place::Whole, true),
+        ["exists"] => {
+            let exists = value.as_bool();
+            let exists = exists.ok_or_else(|| not_supported("`exists` without yes or no"))?;
+            return has_value(field, exists, source);
+        }
+        [place] => (Place::named(place)?, false),
+        [place, "all"] => (Place::named(place)?, true),
+        _ => return Err(not_supported(&format!("the modifiers of `{key}`"))),
+    };
+    let values = match value {
+        Value::Array(values) => values.iter().collect(),
+        one => vec![one],
+    };
+    let tests = values.into_iter().map(|value| match value {
+        Value::Null => has_value(field, false, source),
+        value => {
+            let like = to_pattern(value, place)?;
+            any_place(field, &Test::Like { like }, source)
+        }
+    });
+    let tests = tests.collect::<Result<_>>()?;
+    match needs_all {
+        true => all_of(tests),
+        false => any_of(tests),
+    }
+}
+
+/// Sigma compares a number or a boolean by its text, and so does a pattern.
+fn to_pattern(value: &Value, place: Place) -> Result<Pattern> {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        _ => return Err(not_supported("a value that is a list or has fields")),
+    };
+    let pattern = Pattern::from(text);
+    Ok(match place {
+        Place::Whole => pattern,
+        Place::Anywhere => pattern.anywhere(),
+        Place::Start => pattern.at_the_start(),
+        Place::End => pattern.at_the_end(),
+    })
+}
+
+/// A parser can put one field of a log into different places, depending on the kind of event.
+fn any_place(field: &str, test: &Test, source: &LogSource) -> Result<Condition> {
+    let places = source.places_of(field)?.into_iter();
+    any_of(
+        places
+            .map(|place| Condition::field(place, test.clone()))
+            .collect(),
+    )
+}
+
+fn has_value(field: &str, exists: bool, source: &LogSource) -> Result<Condition> {
+    let somewhere = any_place(field, &Test::Exists { exists: true }, source)?;
+    Ok(match exists {
+        true => somewhere,
+        false => Condition::Not(Box::new(somewhere)),
+    })
+}
+
+fn all_of(parts: Vec<Condition>) -> Result<Condition> {
+    one_or(Condition::All, parts)
+}
+
+fn any_of(parts: Vec<Condition>) -> Result<Condition> {
+    one_or(Condition::Any, parts)
+}
+
+fn one_or(join: fn(Vec<Condition>) -> Condition, mut parts: Vec<Condition>) -> Result<Condition> {
+    match parts.len() {
+        0 => Err(not_supported("an empty list")),
+        1 => Ok(parts.remove(0)),
+        _ => Ok(join(parts)),
+    }
+}
+
+fn not_supported(what: &str) -> NotImported {
+    NotImported::NotSupported(what.to_owned())
+}

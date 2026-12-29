@@ -49,15 +49,28 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V1 | `spend_counter` | Lets the work go on and raises an alarm |
 | V2 | `raw_retention` | Keeps the raw object |
 | V5 | `parser_promotion` | Does not promote |
-| V6 | `escalation` | Leaves the group unreviewed, and retries |
+| V6 | `group_reviewer` | Leaves the group unreviewed, and retries. It runs a whole stage, as below |
+| V8 | `model_choice` | Asks no model, and says that it failed |
+| V12 | `investigator` | Leaves the case waiting, and retries an hour later. It runs a whole stage, as below |
+| V13 | `silence_check` | Changes nothing, and asks again later |
 | V17 | `inbox_cleanup` | Keeps the copy |
 | V20 | `commit_trace` | Fails the test. No service asks it |
 | V21 | `ingest_trace` | The same |
 | V22 | `batcher` | Retries every message. It runs a whole stage, as below |
 | V23 | `parse_worker` | The same |
 | V25 | `committer` | The same |
+| V27 | `detector` | The same |
+| V29 | `scorer` | The same |
+| V31 | `alerter` | The same |
+| V32 | `record_marker` | Changes nothing, hands on nothing, and retries |
+| V34 | `case_status` | Leaves the case as it is, and retries |
+| V36 | `slow_attack` | Sends no signal, and asks again |
+| V37 | `volume_check` | Sends no signal, and asks again |
+| V14 | `query_route` | Reads every file, and raises an alarm |
+| V35 | `parser_repairer` | Leaves the logs unread, and retries 30 minutes later. It runs a whole stage, as below |
 
-V8, V10 to V14 and V16 have no messages yet. There is no V3, V4, V7, V9, V15, V18 or V19, and V24 is a proof without a program. Their workstream proposes them with Workstream D.
+There is no V3, V4, V7, V9, V15, V18 or V19. V10, V11 and V16 became V29
+and V30. V24, V26, V28, V30 and V33 are proofs without a program. Their workstream proposes them with Workstream D.
 
 ## Programs that run a stage
 
@@ -89,5 +102,3 @@ runs them on the real host. They are examples and do not replace the proofs.
   day, and a cost that is recorded twice counts twice, which only makes an alert early.
 - **V2 takes the state of each record, not totals.** With totals, one record counted twice could hide
   one that was never parsed.
-- **V6 investigates a group without a review only at or above `investigate_at`.** Below it the group
-  stays visible as unreviewed.

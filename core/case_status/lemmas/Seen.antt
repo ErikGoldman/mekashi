@@ -1,0 +1,135 @@
+-- A case over its whole life, with every signal that Scoring named and every verdict, in any order and however often
+-- they are repeated. One service at a time changes the record of a case, because the database refuses a change if
+-- somebody else was faster.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.case_status.specs use Decision, Judged, Named, closes, decide_event, keeps, largest, opens
+
+abbrev pub IsIn : {A : Type 0} → A → List A → Type 0
+IsIn _ [] = ⊥
+IsIn item (first ∷ rest) = (item ≡ first) ⊎ IsIn item rest
+
+-- What a person saw: the signals of the case, and how often it had changed.
+pub record View : Type 0 where
+  changes : ℕ
+  signals : List ℕ
+
+pub record Case : Type 0 where
+  is_closed : Bool
+  changes : ℕ
+  -- All signals that were ever named.
+  signals : List ℕ
+  -- Everything that people saw of it.
+  views : List View
+  -- What those saw who gave a verdict.
+  judged : List View
+
+abbrev pub follow : Decision → (is_closed : Bool) → Bool
+follow keeps is_closed = is_closed
+follow (opens _) _ = false
+follow closes _ = true
+
+abbrev pub changes_after : Decision → (changes : ℕ) → ℕ
+changes_after keeps changes = changes
+changes_after (opens now) _ = now
+changes_after closes changes = changes
+
+pub data Life : Case → Type 0 where
+  begins : Life (record { is_closed = false; changes = 0; signals = []; views = []; judged = []; })
+  shows : (case : Case) → Life case
+      → Life (record {
+          is_closed = case.is_closed; changes = case.changes; signals = case.signals;
+          views = record { changes = case.changes; signals = case.signals; } ∷ case.views; judged = case.judged; })
+  -- `new` are those that the case did not have yet.
+  names : (case : Case) (new : List ℕ) → Life case
+      → Life (record {
+          is_closed = follow (decide_event case.changes (Named (length new))) case.is_closed;
+          changes = changes_after (decide_event case.changes (Named (length new))) case.changes;
+          signals = new ++ case.signals; views = case.views; judged = case.judged; })
+  judges : (case : Case) (view : View) → Life case → IsIn view case.views
+      → Life (record {
+          is_closed = follow (decide_event case.changes (Judged view.changes)) case.is_closed;
+          changes = changes_after (decide_event case.changes (Judged view.changes)) case.changes;
+          signals = case.signals; views = case.views; judged = view ∷ case.judged; })
+
+-- Below the largest number, two people who saw the same number saw the same signals.
+abbrev AreTrue : (changes : ℕ) (signals : List ℕ) → List View → Type 0
+AreTrue _ _ [] = ⊤
+AreTrue changes signals (view ∷ views) =
+    (view.changes ≤ changes) × (changes < largest → view.changes ≡ changes → view.signals ≡ signals)
+    × AreTrue changes signals views
+
+abbrev WasSeen : Case → Type 0
+WasSeen case = (view : View) × IsIn view case.judged × (view.signals ≡ case.signals)
+
+is_true : (changes : ℕ) (signals : List ℕ) (views : List View) (view : View) → AreTrue changes signals views
+    → IsIn view views → changes < largest → view.changes ≡ changes → view.signals ≡ signals
+is_true changes signals [] view _ there few same = absurd there
+is_true changes signals (first ∷ views) view (_, holds, _) (inl this) few same =
+    grind (this, holds few (grind (this, same)))
+is_true changes signals (first ∷ views) view (_, _, others) (inr there) few same =
+    is_true changes signals views view others there few same
+
+still_true : (changes : ℕ) (signals now : List ℕ) (views : List View) → changes ≤ largest → AreTrue changes signals views
+    → AreTrue (min (changes + 1) largest) now views
+still_true changes signals now [] _ _ = tt
+still_true changes signals now (view ∷ views) limited (old, _, others) =
+    ( grind (old, limited)
+    , (λ few same. absurd (grind (few, same, old)))
+    , still_true changes signals now views limited others )
+
+abbrev IsSound : Case → Type 0
+IsSound case =
+    (case.changes ≤ largest) × AreTrue case.changes case.signals case.views
+    × (case.is_closed ≡ true → WasSeen case)
+
+abbrev after_verdict : (case : Case) (view : View) → Case
+after_verdict case view = record {
+    is_closed = follow (decide_event case.changes (Judged view.changes)) case.is_closed;
+    changes = changes_after (decide_event case.changes (Judged view.changes)) case.changes;
+    signals = case.signals; views = case.views; judged = view ∷ case.judged; }
+
+judged_soundly : (case : Case) (view : View) → IsIn view case.views → case.changes ≤ largest
+    → AreTrue case.changes case.signals case.views → (case.is_closed ≡ true → WasSeen case)
+    → (is_current : Bool) → (eqb view.changes case.changes && ltb case.changes largest) ≡ is_current
+    → IsSound (after_verdict case view)
+judged_soundly case view shown limited views seen true current =
+    ( grind (limited, current)
+    , subst (λ it. AreTrue it case.signals case.views) (grind (current)) views
+    , (λ _. (view, inl refl, is_true case.changes case.signals case.views view views shown (grind (current))
+          (grind (current)))) )
+judged_soundly case view shown limited views seen false old =
+    ( grind (limited, old)
+    , subst (λ it. AreTrue it case.signals case.views) (grind (old)) views
+    , (λ closed. let (who, there, same) = seen (grind (closed, old)) in (who, inr there, same)) )
+
+is_sound : (case : Case) → Life case → IsSound case
+is_sound _ begins = (omega, tt, (λ closed. absurd (grind (closed))))
+is_sound _ (shows case life) =
+    let (limited, views, seen) = is_sound case life in
+    (limited, (omega, (λ _ _. refl), views), seen)
+is_sound _ (names case [] life) = is_sound case life
+is_sound _ (names case (one ∷ new) life) =
+    let (limited, views, _) = is_sound case life in
+    ( grind (limited)
+    , subst (λ it. AreTrue it ((one ∷ new) ++ case.signals) case.views) (grind)
+        (still_true case.changes case.signals ((one ∷ new) ++ case.signals) case.views limited views)
+    , (λ closed. absurd (grind (closed))) )
+is_sound _ (judges case view life shown) =
+    let (limited, views, seen) = is_sound case life in
+    judged_soundly case view shown limited views seen (eqb view.changes case.changes && ltb case.changes largest) refl
+
+-- **While a case is closed, somebody gave a verdict who saw every signal that was ever named for it.**
+pub a_closed_case_was_seen : (case : Case) → Life case → case.is_closed ≡ true → WasSeen case
+a_closed_case_was_seen case life closed = (is_sound case life).2 closed

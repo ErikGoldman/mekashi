@@ -1,0 +1,44 @@
+-- How messages end, for a stage that handles one after the other.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
+
+-- Messages that have not ended count as failed.
+abbrev pub end_of : List End → (index : ℕ) → End
+end_of [] _ = Failed
+end_of (end ∷ _) zero = end
+end_of (_ ∷ rest) (suc index) = end_of rest index
+
+-- One more message has ended, so an end is that one or was there before.
+pub last_or_before : (ended : List End) (last : End) (index : ℕ) (wanted : End)
+    → end_of (ended ++ [ last ]) index ≡ wanted
+    → (end_of ended index ≡ wanted) ⊎ ((index ≡ length ended) × (last ≡ wanted))
+last_or_before [] last zero wanted is = inr (refl, is)
+last_or_before [] last (suc _) wanted is = inl is
+last_or_before (_ ∷ _) last zero wanted is = inl is
+last_or_before (_ ∷ rest) last (suc index) wanted is =
+    elim (last_or_before rest last index wanted is) [ inl before ↦ inl before | inr (here, same) ↦ inr (grind (here), same) ]
+
+-- A person gets a message only if nobody can read it, or after 20 attempts.
+pub given_up_is_hopeless : (attempt : ℕ) (end : End) → destination attempt end ≡ 2
+    → (end ≡ Unusable) ⊎ ((end ≡ Failed) × (20 ≤ attempt))
+given_up_is_hopeless attempt HandedOn given_up = absurd (grind (given_up))
+given_up_is_hopeless attempt Unusable _ = inl refl
+given_up_is_hopeless attempt Failed given_up = inr (refl, grind (given_up))
+
+pub no_more_destinations : (attempts : List ℕ) (ended : List End)
+    → length (destinations attempts ended) ≤ length attempts
+no_more_destinations [] _ = grind
+no_more_destinations (_ ∷ _) [] = grind
+no_more_destinations (_ ∷ attempts) (_ ∷ ended) = omega (no_more_destinations attempts ended)

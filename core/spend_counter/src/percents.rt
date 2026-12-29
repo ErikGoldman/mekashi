@@ -1,0 +1,50 @@
+/// The highest percent of the limit that is reached and that people want to hear of, or 0.
+pub fn reached(spent: u64, limit: Option<u64>, percents: &[u32], every: u32) -> u32
+    ensures { result ≡ specs.reached spent limit percents.now every }
+{
+    let Some(limit) = limit else {
+        return 0;
+    };
+    if limit == 0 {
+        return 0;
+    }
+    let percent = percent_of(spent, limit);
+    let last = largest(percents);
+    if every == 0 || percent < last {
+        return highest_listed(percent, percents);
+    }
+    last + (percent - last) / every * every
+}
+
+/// Rounded down. Stays at the largest value instead of overflowing.
+fn percent_of(spent: u64, limit: u64) -> u32
+    requires { limit ≢ 0 }
+    ensures { result ≡ specs.percent_of spent limit }
+{
+    let percent = spent as u128 * 100 / limit as u128;
+    if percent > 0xffff_ffff { 0xffff_ffff } else { percent as u32 }
+}
+
+fn largest(percents: &[u32]) -> u32
+    ensures { result ≡ specs.largest percents.now }
+{
+    let mut largest = 0;
+    for &listed in percents {
+        if listed > largest {
+            largest = listed;
+        }
+    }
+    largest
+}
+
+fn highest_listed(percent: u32, percents: &[u32]) -> u32
+    ensures { result ≡ specs.highest_listed percent percents.now }
+{
+    let mut highest = 0;
+    for &listed in percents {
+        if listed <= percent && listed > highest {
+            highest = listed;
+        }
+    }
+    highest
+}

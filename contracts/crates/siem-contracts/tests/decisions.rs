@@ -270,6 +270,97 @@ fn raw_retention() -> Vec<KnownAnswer> {
     ]
 }
 
+fn record_marking() -> Vec<KnownAnswer> {
+    use RecordState::{Discarded, Parsed, Pending};
+    let case = |name, marked: (u64, &[RecordState]), batch: (u64, &[bool]), decision| {
+        let facts = MarkFacts {
+            deletion_started: false,
+            marked_seq: marked.0,
+            states: marked.1.to_vec(),
+            batch_seq: batch.0,
+            parsed: batch.1.to_vec(),
+        };
+        known::<RecordMarking>(name, facts, decision)
+    };
+    let write = |states: &[RecordState]| MarkDecision::Write {
+        states: states.to_vec(),
+    };
+    let gone = MarkFacts {
+        deletion_started: true,
+        marked_seq: 1,
+        states: vec![Parsed],
+        batch_seq: 2,
+        parsed: vec![false],
+    };
+    vec![
+        case(
+            "the first result",
+            (0, &[Pending, Pending]),
+            (1, &[true, false]),
+            write(&[Parsed, Pending]),
+        ),
+        case(
+            "a newer parser is on its way",
+            (1, &[Parsed, Pending]),
+            (2, &[false, false]),
+            write(&[Pending, Pending]),
+        ),
+        case(
+            "the same parser again",
+            (2, &[Pending, Pending]),
+            (2, &[true, true]),
+            write(&[Parsed, Parsed]),
+        ),
+        case(
+            "an older parser",
+            (2, &[Pending]),
+            (1, &[true]),
+            MarkDecision::Older,
+        ),
+        case(
+            "a discarded record",
+            (1, &[Discarded, Pending]),
+            (2, &[true, true]),
+            write(&[Discarded, Parsed]),
+        ),
+        case(
+            "other records",
+            (0, &[Pending]),
+            (1, &[true, true]),
+            MarkDecision::Mismatch,
+        ),
+        case("no records", (0, &[]), (1, &[]), write(&[])),
+        known::<RecordMarking>("the deletion started", gone, MarkDecision::Gone),
+    ]
+}
+
+fn case_status() -> Vec<KnownAnswer> {
+    let named = |name, changes, new_signals, decision| {
+        let event = CaseEvent::Named { new_signals };
+        known::<CaseStatusRule>(name, CaseFacts { changes, event }, decision)
+    };
+    let judged = |name, changes, changes_seen, decision| {
+        let event = CaseEvent::Judged { changes_seen };
+        known::<CaseStatusRule>(name, CaseFacts { changes, event }, decision)
+    };
+    use CaseDecision::{Close, Keep, Open};
+    vec![
+        named("the first signal", 0, 1, Open { changes: 1 }),
+        named("many signals at once", 4, 200, Open { changes: 5 }),
+        named("only known signals", 4, 0, Keep),
+        named(
+            "the largest number",
+            u64::MAX,
+            1,
+            Open { changes: u64::MAX },
+        ),
+        judged("the person saw everything", 4, 4, Close),
+        judged("the case has changed since", 5, 4, Keep),
+        judged("a number that never was", 4, 5, Keep),
+        judged("nobody can count any more", u64::MAX, u64::MAX, Keep),
+    ]
+}
+
 fn parser_promotion() -> Vec<KnownAnswer> {
     let case = |name, last_promotion_seq, required: &[&str], results: &[(&str, bool)], decision| {
         let facts = PromotionFacts {
@@ -335,33 +426,419 @@ fn parser_promotion() -> Vec<KnownAnswer> {
     ]
 }
 
-fn escalation() -> Vec<KnownAnswer> {
-    let case = |name, math_score, review, next| {
-        let facts = EscalationFacts {
-            math_score,
-            investigate_at: 70,
-            review,
-        };
-        known::<Escalation>(name, facts, next)
+fn model_selection() -> Vec<KnownAnswer> {
+    let good = ModelCandidate {
+        enabled: true,
+        may_receive_log_content: true,
+        has_structured_output: true,
+        has_tool_use: true,
+        is_down: false,
+        context_limit_tokens: 1000,
+        input_microusd_per_million_tokens: 2_000_000,
+        output_microusd_per_million_tokens: 10_000_000,
     };
-    use ModelReview::{Escalate, Failed, NotRun};
-    use NextStep::{Dismiss, Investigate, LeaveUnreviewed};
+    let off = ModelCandidate {
+        enabled: false,
+        ..good.clone()
+    };
+    let no_logs = ModelCandidate {
+        may_receive_log_content: false,
+        ..good.clone()
+    };
+    let no_tools = ModelCandidate {
+        has_tool_use: false,
+        ..good.clone()
+    };
+    let no_structure = ModelCandidate {
+        has_structured_output: false,
+        ..good.clone()
+    };
+    let small = ModelCandidate {
+        context_limit_tokens: 999,
+        ..good.clone()
+    };
+    let down = ModelCandidate {
+        is_down: true,
+        ..good.clone()
+    };
+    let cheap = ModelCandidate {
+        output_microusd_per_million_tokens: 0,
+        ..good.clone()
+    };
+    // 900 tokens for 2 microdollars each and 100 for 10 each.
+    let price = 2800;
+    let case = |name, task, max_cost_microusd, models: &[&ModelCandidate], decision| {
+        let facts = ModelFacts {
+            task,
+            input_tokens: 900,
+            output_tokens: 100,
+            max_cost_microusd,
+            models: models.iter().map(|&model| model.clone()).collect(),
+        };
+        known::<ModelSelection>(name, facts, decision)
+    };
+    let first = ModelDecision::Use { index: 0 };
+    let second = ModelDecision::Use { index: 1 };
+    use ModelDecision::{AllDown, NoUsableModel, TooExpensive};
+    use Task::{DraftAlertPayload, GroupReview, InvestigateSimple};
     vec![
-        case("the model escalates a low score", 0, Escalate, Investigate),
         case(
-            "the model dismisses a high score",
-            100,
-            ModelReview::Dismiss,
-            Dismiss,
+            "the primary, for exactly the limit",
+            GroupReview,
+            price,
+            &[&good, &good],
+            first.clone(),
         ),
-        case("a high score without a review", 70, NotRun, Investigate),
-        case("a low score without a review", 69, NotRun, LeaveUnreviewed),
-        case("a high score with a failed review", 70, Failed, Investigate),
         case(
-            "a low score with a failed review",
-            69,
-            Failed,
-            LeaveUnreviewed,
+            "the primary is down",
+            GroupReview,
+            price,
+            &[&down, &good],
+            second.clone(),
+        ),
+        case(
+            "the primary is disabled",
+            GroupReview,
+            price,
+            &[&off, &good],
+            second.clone(),
+        ),
+        case(
+            "only the fallback is cheap enough",
+            GroupReview,
+            price - 1,
+            &[&good, &cheap],
+            second,
+        ),
+        case(
+            "no model is assigned",
+            GroupReview,
+            price,
+            &[],
+            NoUsableModel,
+        ),
+        case(
+            "a model that may not see logs",
+            GroupReview,
+            price,
+            &[&no_logs],
+            NoUsableModel,
+        ),
+        case(
+            "a payload has nothing from a log",
+            DraftAlertPayload,
+            price,
+            &[&no_logs],
+            first.clone(),
+        ),
+        case(
+            "a review calls no tools",
+            GroupReview,
+            price,
+            &[&no_tools],
+            first.clone(),
+        ),
+        case(
+            "an investigation calls tools",
+            InvestigateSimple,
+            price,
+            &[&no_tools],
+            NoUsableModel,
+        ),
+        case(
+            "a review needs a given form",
+            GroupReview,
+            price,
+            &[&no_structure],
+            NoUsableModel,
+        ),
+        case(
+            "an investigation needs none",
+            InvestigateSimple,
+            price,
+            &[&no_structure],
+            first,
+        ),
+        case(
+            "one token too many",
+            GroupReview,
+            price,
+            &[&small],
+            NoUsableModel,
+        ),
+        case(
+            "a microdollar too much",
+            GroupReview,
+            price - 1,
+            &[&good, &off],
+            TooExpensive,
+        ),
+        case(
+            "the only usable model is down",
+            GroupReview,
+            price,
+            &[&down, &off],
+            AllDown,
+        ),
+    ]
+}
+
+fn silence_check() -> Vec<KnownAnswer> {
+    use SilenceDecision::{Begins, GoesOn, NotSilent};
+    let case = |name, now, last_seen, is_retired, silence, decision| {
+        let facts = SilenceFacts {
+            now,
+            last_seen,
+            limit: 100,
+            is_retired,
+            silence,
+        };
+        known::<SilenceCheck>(name, facts, decision)
+    };
+    let noted = |noticed_at, is_told| {
+        Some(NotedSilence {
+            noticed_at,
+            is_told,
+        })
+    };
+    vec![
+        case(
+            "silent for exactly the limit",
+            600,
+            500,
+            false,
+            None,
+            Begins,
+        ),
+        case("silent for less", 599, 500, false, None, NotSilent),
+        case("a retired machine", 600, 500, true, None, NotSilent),
+        case(
+            "a machine that retires while it is silent",
+            600,
+            500,
+            true,
+            noted(600, false),
+            NotSilent,
+        ),
+        case("still silent", 900, 500, false, noted(600, true), GoesOn),
+        case("back again", 900, 850, false, noted(600, true), NotSilent),
+        case(
+            "back again, but nobody was told",
+            900,
+            850,
+            false,
+            noted(600, false),
+            GoesOn,
+        ),
+        case(
+            "a log that arrived before the silence was noticed",
+            900,
+            600,
+            false,
+            noted(600, true),
+            GoesOn,
+        ),
+        case(
+            "back again and silent again",
+            900,
+            700,
+            false,
+            noted(600, true),
+            Begins,
+        ),
+        case("the clock is behind", 0, 500, false, None, NotSilent),
+        case(
+            "the largest numbers do not overflow",
+            u64::MAX,
+            u64::MAX,
+            false,
+            None,
+            NotSilent,
+        ),
+    ]
+}
+
+fn query_route() -> Vec<KnownAnswer> {
+    use FileFacts::{HasNothing, HasSomething, NotIndexed};
+    let case = |name, files: &[FileFacts], reads: &[bool]| {
+        let facts = RouteFacts {
+            files: files.to_vec(),
+        };
+        let reads = reads.to_vec();
+        known::<QueryRoute>(name, facts, RouteDecision { reads })
+    };
+    vec![
+        case("no file", &[], &[]),
+        case(
+            "only what is known to have nothing is skipped",
+            &[NotIndexed, HasNothing, HasSomething, HasNothing, NotIndexed],
+            &[true, false, true, false, true],
+        ),
+    ]
+}
+
+fn slow_attack() -> Vec<KnownAnswer> {
+    use SlowAttackDecision::{Found, Nothing, Tell};
+    let enough = SlowAttackFacts {
+        now: 1000,
+        signals: 5,
+        least_signals: 5,
+        rules: 3,
+        least_rules: 3,
+        pause: 100,
+        is_common: false,
+        finding: None,
+    };
+    let noted = |found_at, is_told| Some(NotedFinding { found_at, is_told });
+    let case = known::<SlowAttackRule>;
+    vec![
+        case("just enough signals and rules", enough.clone(), Found),
+        case(
+            "one signal too few",
+            SlowAttackFacts {
+                signals: 4,
+                ..enough.clone()
+            },
+            Nothing,
+        ),
+        case(
+            "one rule too few",
+            SlowAttackFacts {
+                signals: 500,
+                rules: 2,
+                ..enough.clone()
+            },
+            Nothing,
+        ),
+        case(
+            "a common entity",
+            SlowAttackFacts {
+                is_common: true,
+                ..enough.clone()
+            },
+            Nothing,
+        ),
+        case(
+            "found shortly before",
+            SlowAttackFacts {
+                finding: noted(901, true),
+                ..enough.clone()
+            },
+            Nothing,
+        ),
+        case(
+            "found exactly the pause before",
+            SlowAttackFacts {
+                finding: noted(900, true),
+                ..enough.clone()
+            },
+            Found,
+        ),
+        case(
+            "nobody was told, and the signals are gone by now",
+            SlowAttackFacts {
+                signals: 0,
+                rules: 0,
+                is_common: true,
+                finding: noted(500, false),
+                ..enough.clone()
+            },
+            Tell,
+        ),
+        case(
+            "the clock went back",
+            SlowAttackFacts {
+                finding: noted(u64::MAX, true),
+                ..enough
+            },
+            Nothing,
+        ),
+    ]
+}
+
+fn volume_check() -> Vec<KnownAnswer> {
+    use VolumeDecision::{Drop, Nothing, Surge, Tell};
+    let facts = |logs, usual: &[u64]| VolumeFacts {
+        now: 1000,
+        logs,
+        least_logs: 100,
+        factor: 3,
+        least_days: 3,
+        pause: 50,
+        usual: usual.to_vec(),
+        finding: None,
+    };
+    let after = |found_at, is_told, facts| VolumeFacts {
+        finding: Some(NotedFinding { found_at, is_told }),
+        ..facts
+    };
+    let case = known::<VolumeCheck>;
+    let usual = &[300, 600, 900];
+    vec![
+        case("as many logs as usual", facts(500, usual), Nothing),
+        case(
+            "just under a third of the quietest day",
+            facts(99, usual),
+            Drop,
+        ),
+        case("a third of the quietest day", facts(100, usual), Nothing),
+        case("no logs at all", facts(0, usual), Drop),
+        case("one day was as quiet", facts(0, &[300, 0, 900]), Nothing),
+        case(
+            "one day had hardly enough logs",
+            facts(0, &[100, 100, 100]),
+            Drop,
+        ),
+        case(
+            "one day had too few logs to compare",
+            facts(0, &[300, 99, 900]),
+            Nothing,
+        ),
+        case(
+            "just over three times the busiest day",
+            facts(2701, usual),
+            Surge,
+        ),
+        case("three times the busiest day", facts(2700, usual), Nothing),
+        case(
+            "enough logs after days with none",
+            facts(100, &[0, 0, 0]),
+            Surge,
+        ),
+        case(
+            "a few logs after days with none",
+            facts(99, &[0, 0, 0]),
+            Nothing,
+        ),
+        case(
+            "a source that is not known for long",
+            facts(0, &[300, 600]),
+            Nothing,
+        ),
+        case(
+            "more days than needed",
+            facts(0, &[300, 600, 900, 300]),
+            Drop,
+        ),
+        case(
+            "a product of more than 64 bits",
+            facts(u64::MAX, usual),
+            Surge,
+        ),
+        case(
+            "found shortly before",
+            after(951, true, facts(0, usual)),
+            Nothing,
+        ),
+        case(
+            "found exactly the pause before",
+            after(950, true, facts(0, usual)),
+            Drop,
+        ),
+        case(
+            "nobody was told, and all is as usual by now",
+            after(1, false, facts(500, &[])),
+            Tell,
         ),
     ]
 }
@@ -642,9 +1119,15 @@ fn known_answers_match_the_shared_file() {
     let answers: Vec<KnownAnswer> = [
         spend_counter(),
         raw_retention(),
+        record_marking(),
+        case_status(),
         parser_promotion(),
-        escalation(),
+        model_selection(),
         inbox_cleanup(),
+        silence_check(),
+        slow_attack(),
+        volume_check(),
+        query_route(),
         commit_trace(),
         ingest_trace(),
     ]

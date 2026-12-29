@@ -1,0 +1,145 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_elem?
+use std.List.Perm
+pub from Rattle.commit_protocol.specs use Step as StorageStep, Version
+from Rattle.commit_protocol.specs use contains, follows as storage_follows
+from Rattle.commit_protocol.specs.Lemmas.Meaning use announced_in, table_after
+pub from Rattle.detecting.specs use Candidate
+from Rattle.detecting.specs use is_mandatory_at, match_at, match_in
+from Rattle.detecting.specs.Lemmas.Meaning use Effect, IsHandedOn
+
+-- ---- The events of one group
+--
+-- A group is what one version of a rule looks at together, such as all logins of one user to one machine in ten
+-- minutes. Another version has groups of its own.
+
+-- An event that some parser made of some raw file. A file is named by a number, and a parser by the number of its
+-- promotion. An event has several holders if a sender repeated its log.
+abbrev pub Holder : Type 0
+Holder = ℕ × ℕ
+
+pub record Entry : Type 0 where
+  -- What the event is for the rule: 1 completes a match, and all others only count.
+  kind : ℕ
+  held_by : List Holder
+
+-- `entries` has every event that the group ever had or will have, with the oldest first. The table has some of them.
+pub record Group : Type 0 where
+  is_mandatory : Bool
+  at_least : ℕ
+  pub entries : List Entry
+
+-- ---- What can happen
+
+pub data Step : Type 0 where
+  -- A step of the protocol in `commit_trace`, for the events of the file.
+  AtStorage : (file : ℕ) → StorageStep → Step
+  -- A message that this version of the file is in the table is gone from the queue of the detector, which did
+  -- these things while it handled the message at `index` of a batch.
+  Detected : (file : ℕ) → Version → (index : ℕ) → List Effect → Step
+  -- A person switched the rule of the group on or off. Saving another version switches this one off.
+  Switched : (is_on : Bool) → Step
+
+-- The past has the newest step first. This has the oldest first.
+abbrev pub at_storage : (file : ℕ) → (past : List Step) → List StorageStep
+at_storage _ [] = []
+at_storage file (AtStorage other step ∷ past) =
+    cond (eqb other file) (at_storage file past ++ [ step ]) (at_storage file past)
+at_storage file (Detected _ _ _ _ ∷ past) = at_storage file past
+at_storage file (Switched _ ∷ past) = at_storage file past
+
+abbrev pub is_on : (past : List Step) → Bool
+is_on [] = false
+is_on (Switched on ∷ _) = on
+is_on (AtStorage _ _ ∷ past) = is_on past
+is_on (Detected _ _ _ _ ∷ past) = is_on past
+
+abbrev pub active : (file : ℕ) → (past : List Step) → Option Version
+active file past = table_after (at_storage file past)
+
+abbrev pub has_number : Option Version → (number : ℕ) → Bool
+has_number None _ = false
+has_number (Some version) number = eqb version.promotion_seq number
+
+abbrev pub holds : (past : List Step) → Holder → Bool
+holds past holder = has_number (active holder.0 past) holder.1
+
+abbrev pub any_holds : (past : List Step) → List Holder → Bool
+any_holds _ [] = false
+any_holds past (holder ∷ rest) = holds past holder || any_holds past rest
+
+abbrev pub is_there : (past : List Step) → Entry → Bool
+is_there past entry = any_holds past entry.held_by
+
+abbrev pub kinds : (is_there : Entry → Bool) → List Entry → List ℕ
+kinds _ [] = []
+kinds is_there (entry ∷ rest) = cond (is_there entry) (entry.kind ∷ kinds is_there rest) (kinds is_there rest)
+
+-- What the detector gets if it sees these entries.
+abbrev pub candidate_of : (is_seen : Entry → Bool) → Group → Candidate
+candidate_of is_seen group = record {
+  is_mandatory = group.is_mandatory;
+  at_least = group.at_least;
+  events = kinds is_seen group.entries;
+}
+
+abbrev pub candidate_now : (past : List Step) → Group → Candidate
+candidate_now past group = candidate_of (is_there past) group
+
+abbrev pub is_held_by : (past : List Step) → (file : ℕ) → List Holder → Bool
+is_held_by _ _ [] = false
+is_held_by past file (holder ∷ rest) = (eqb holder.0 file && holds past holder) || is_held_by past file rest
+
+-- The file has an event of the group now.
+abbrev pub is_in_group : (past : List Step) → (file : ℕ) → List Entry → Bool
+is_in_group _ _ [] = false
+is_in_group past file (entry ∷ rest) = is_held_by past file entry.held_by || is_in_group past file rest
+
+-- ---- The rules
+
+pub data Earlier : (seen past : List Step) → Type 0 where
+  now : (past : List Step) → Earlier past past
+  before : (seen past : List Step) (step : Step) → Earlier seen past → Earlier seen (step ∷ past)
+
+-- The service reads the table with several queries, and the table can change between them. So it sees every entry that
+-- is there from the first query to the last. It can also see one that is there for only a part of that time.
+abbrev pub IsRead : (first last : List Step) → (is_seen : Entry → Bool) → Type 0
+IsRead first last is_seen =
+    ((entry : Entry) → is_there first entry ≡ true → is_there last entry ≡ true → is_seen entry ≡ true)
+    × ((entry : Entry) → is_seen entry ≡ true
+      → (moment : List Step) × Earlier first moment × Earlier moment last × (is_there moment entry ≡ true))
+
+-- One of the candidates is the group as it was seen.
+abbrev pub HasGroup : (first last : List Step) → Group → List Candidate → Type 0
+HasGroup first last group candidates =
+    (is_seen : Entry → Bool) × IsRead first last is_seen
+    × ((place : ℕ) × (match_at candidates place ≡ match_in (candidate_of is_seen group))
+      × (is_mandatory_at candidates place ≡ group.is_mandatory))
+
+-- The service reads the rules at one moment of its look. If the rule is on then, it must bring the whole group if the
+-- file is in it. This is assumed of the Rust code, and tested.
+abbrev pub Brings : (first last : List Step) → (file : ℕ) → Group → List Candidate → Type 0
+Brings first last file group candidates =
+    (rules_read : List Step) × Earlier first rules_read × Earlier rules_read last
+    × (is_on rules_read ≡ true → is_in_group first file group.entries ≡ true → HasGroup first last group candidates)
+
+abbrev pub IsAllowed : Group → (past : List Step) → Step → Type 0
+IsAllowed _ _ (Switched _) = ⊤
+IsAllowed _ past (AtStorage file step) = storage_follows (at_storage file past ++ [ step ]) ≡ true
+-- The detector looked at the table from `first` to `last`. There is no message before Storage sends it, and the
+-- proved detector finishes one only if `IsHandedOn` holds.
+IsAllowed group past (Detected file version index effects) =
+    (first : List Step) × (last : List Step) × Earlier first last × Earlier last past
+    × (contains (announced_in (at_storage file first)) version ≡ true)
+    × ((handed_on : IsHandedOn index effects) × Brings first last file group handed_on.0)
+
+pub data Follows (group : Group) : (past : List Step) → Type 0 where
+  start : Follows group []
+  next : (past : List Step) (step : Step) → Follows group past → IsAllowed group past step
+      → Follows group (step ∷ past)

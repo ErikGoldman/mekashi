@@ -1,0 +1,28 @@
+use messages::split_u32;
+
+/// The question: one byte for each file. `FileFacts` in the Rust crate `siem-contracts` says what they mean.
+#[derive(Clone, Copy)]
+pub struct Facts<'a> {
+    pub files: &'a [u8],
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (length, files) = split_u32(bytes)?;
+    if files.len() != length as usize || !are_known(files) {
+        return None;
+    }
+    Some(Facts { files })
+}
+
+fn are_known(files: &[u8]) -> bool
+    ensures { result ≡ specs.are_known files.now }
+{
+    for &file in files {
+        if file > 2 {
+            return false;
+        }
+    }
+    true
+}

@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "slow_attack",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//findings",
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

@@ -64,13 +64,17 @@
         "sha256": {
           "description": "Digest of the stored object's bytes, after framing and compression.",
           "$ref": "common.json#/$defs/Sha256"
+        },
+        "is_replay": {
+          "description": "True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.",
+          "type": "boolean"
         }
       }
     },
     "RawObjectStatus": {
       "description": "Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.",
       "type": "object",
-      "required": ["schema_version", "raw_object", "newest_received_at", "record_states", "deletion_started"],
+      "required": ["schema_version", "raw_object", "newest_received_at", "record_states", "promotion_seq", "deletion_started"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "raw_object": { "$ref": "records.json#/$defs/RawObjectRef" },
@@ -78,10 +82,11 @@
           "description": "The time to live counts from here.",
           "$ref": "common.json#/$defs/Timestamp"
         },
-        "record_states": {
-          "description": "One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.",
-          "type": "string",
-          "pattern": "^[wpd]*$"
+        "record_states": { "$ref": "common.json#/$defs/RecordStates" },
+        "promotion_seq": {
+          "description": "The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.",
+          "type": "integer",
+          "minimum": 0
         },
         "deletion_started": {
           "description": "When true, the object may already be gone. Do not parse or replay it.",
@@ -105,26 +110,78 @@
         "program": {
           "description": "Source code in VRL.",
           "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "promoted_at": {
+          "description": "Absent for a parser that came with the installation.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
+        "restores": {
+          "description": "After a rollback, the promotion_seq of the older version that is active again.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "written_by_ai": {
+          "description": "True if a model wrote the program to repair the one before it.",
+          "type": "boolean"
         }
       }
     },
-    "ParsedBatch": {
-      "description": "Events parsed from one raw object, staged for commit to the events table. Written by Parsers.",
+    "ParserTest": {
+      "description": "A record, and what every later parser of the source must make of it. Tests are only added, and never changed or removed.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "raw_object_id", "parser_id", "promotion_seq", "staged_path", "event_count", "failure_count"],
+      "required": ["schema_version", "source_id", "content_type", "received_at", "base64", "expected_events"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "content_type": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "received_at": { "$ref": "common.json#/$defs/Timestamp" },
+        "base64": {
+          "description": "The body of the record.",
+          "type": "string"
+        },
+        "expected_events": {
+          "description": "In order. A parser may return more fields than these. An empty list means that it must refuse the record.",
+          "type": "array",
+          "items": { "$ref": "records.json#/$defs/ExpectedEvent" }
+        }
+      }
+    },
+    "ExpectedEvent": {
+      "type": "object",
+      "required": ["event_time", "ocsf", "unmapped"],
+      "properties": {
+        "event_time": { "$ref": "common.json#/$defs/Timestamp" },
+        "ocsf": { "$ref": "common.json#/$defs/OcsfFields" },
+        "unmapped": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "ParsedBatch": {
+      "description": "What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "source_id", "raw_object_id", "raw_object_path", "parser_id", "promotion_seq", "staged_path", "failures_path", "event_count", "failure_count", "record_states"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
+        "raw_object_path": { "$ref": "common.json#/$defs/BlobPath" },
         "parser_id": { "$ref": "common.json#/$defs/Id" },
         "promotion_seq": {
           "description": "Increases with every parser promotion or rollback. The highest value wins.",
           "type": "integer",
           "minimum": 0
         },
-        "staged_path": { "$ref": "common.json#/$defs/BlobPath" },
+        "staged_path": {
+          "description": "The events.",
+          "$ref": "common.json#/$defs/BlobPath"
+        },
+        "failures_path": { "$ref": "common.json#/$defs/BlobPath" },
         "event_count": { "type": "integer", "minimum": 0 },
         "failure_count": { "type": "integer", "minimum": 0 },
+        "record_states": {
+          "description": "What this parser made of each record: p if it gave events, or else w.",
+          "$ref": "common.json#/$defs/RecordStates"
+        },
         "is_replay": {
           "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
           "type": "boolean"
@@ -365,9 +422,9 @@
       "enum": ["true_positive", "false_positive", "benign_expected", "undetermined"]
     },
     "Verdict": {
-      "description": "A person's judgment of a case. Written by Console.",
+      "description": "A person's judgment of a case. Written by Console, and applied by Scoring.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "case_id", "user", "decided_at", "label", "note"],
+      "required": ["schema_version", "trace_id", "case_id", "user", "decided_at", "label", "note", "changes_seen"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -375,12 +432,17 @@
         "user": { "$ref": "common.json#/$defs/NonEmptyText" },
         "decided_at": { "$ref": "common.json#/$defs/Timestamp" },
         "label": { "$ref": "records.json#/$defs/VerdictLabel" },
-        "note": { "type": "string" }
+        "note": { "type": "string" },
+        "changes_seen": {
+          "description": "How often the case had got new signals when the person saw it. If it has got more since, the verdict does not close it.",
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "AlertKind": {
       "type": "string",
-      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready"]
+      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready", "parser_repair"]
     },
     "Alert": {
       "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",

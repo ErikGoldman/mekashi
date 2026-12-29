@@ -1,0 +1,83 @@
+-- The rules can be followed until the file is deleted. Otherwise the promise would be empty.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs.Lemmas.Meaning use OneParserPerNumber, table_after
+from Rattle.deletion_seam.specs use
+    AtStorage, Deleted, Discarded, Follows, MarkFacts, Noted, RetentionFacts, Step, StorageStep, Version, at_storage,
+    next, start
+from Rattle.deletion_seam.specs.Lemmas.Meaning use WasDiscarded, every_record_is_safe
+
+-- A parser reads the first of two records, and a person gives up on the second.
+abbrev version : Version
+version = record { parser_id = record { now = []; }; promotion_seq = 1; }
+
+abbrev outcome : Version → List ℕ
+outcome _ = 1 ∷ 0 ∷ []
+
+abbrev step : (kind snapshot : ℕ) → StorageStep
+step kind snapshot = record { kind = kind; snapshot = snapshot; version = version; }
+
+abbrev facts : (marked_seq : ℕ) → (parsed : List ℕ) → MarkFacts
+facts marked_seq parsed = record {
+  deletion_started = false;
+  marked_seq = marked_seq;
+  states = record { now = 0 ∷ 0 ∷ []; };
+  batch_seq = 1;
+  parsed = record { now = parsed; };
+}
+
+abbrev retention_facts : RetentionFacts
+retention_facts = record {
+  now = 86400000;
+  written_at = 0;
+  ttl_days = Some 1;
+  record_count = 2;
+  states = record { now = 1 ∷ 2 ∷ []; };
+}
+
+abbrev stored : List Step
+stored =
+    AtStorage (step 4 1) ∷ AtStorage (step 3 1) ∷ AtStorage (step 1 0) ∷ AtStorage (step 0 0)
+    ∷ Noted version (facts 0 (0 ∷ 0 ∷ [])) ∷ []
+
+abbrev pub everything : List Step
+everything = Deleted retention_facts ∷ Discarded 1 ∷ Noted version (facts 1 (1 ∷ 0 ∷ [])) ∷ stored
+
+is_noted_first : Follows 2 outcome [ Noted version (facts 0 (0 ∷ 0 ∷ [])) ]
+unfolding replicate
+is_noted_first =
+    next _ _ start ((grind, grind, grind, grind, refl, refl), refl, refl, (refl, refl, refl), inl refl)
+
+is_stored : Follows 2 outcome stored
+is_stored =
+    next _ _ (next _ _ (next _ _ (next _ _ is_noted_first (refl, λ _. grind)) (refl, λ _. grind))
+      (refl, λ _. grind)) (refl, λ _. grind)
+it_is_followed : Follows 2 outcome everything
+it_is_followed =
+    next _ _
+      (next _ _
+        (next _ _ is_stored
+          ((grind, grind, grind, grind, refl, refl), refl, refl, (refl, refl, refl), inr (refl, refl)))
+        tt)
+      (((1, refl, grind), refl, refl), refl, refl)
+
+one_parser : OneParserPerNumber (version ∷ [])
+one_parser a b is_a is_b _ = grind (is_a, is_b)
+
+pub the_logs_are_safe : (index : ℕ) → index < 2
+    → WasDiscarded index everything
+      ⊎ ((last : Version) × (table_after (at_storage everything) ≡ Some last)
+        × (get_elem? (outcome last) index ≡ Some 1))
+the_logs_are_safe = every_record_is_safe 2 outcome everything it_is_followed one_parser tt

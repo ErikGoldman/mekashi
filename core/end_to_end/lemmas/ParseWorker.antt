@@ -15,9 +15,10 @@ from Rattle.ingest_protocol.specs use did
 from Rattle.raw_files.specs use Record
 from Rattle.parsing.specs use Batch, IsWhole, Output, RawFile, Receives, destination
 from Rattle.parsing.specs.Lemmas.Accounting use IsAccounted, complete_is_accounted
+from Rattle.stages.specs.Lemmas.Ends use end_of
 from Rattle.parsing.specs.Lemmas.Meaning use
-    Counted, Effect, EventsAnnounced, EventsSaved, FailuresAnnounced, FailuresSaved, Happened, IsSound, Loaded, Parsed,
-    counted, end_of, ended_early, events_announced, events_saved, failures_announced, failures_saved, is_sound, loaded,
+    Counted, Effect, EventsAnnounced, EventsSaved, FailuresNoted, FailuresSaved, Happened, IsSound, Loaded, Parsed,
+    counted, ended_early, events_announced, events_saved, failures_noted, failures_saved, is_sound, loaded,
     nothing, parsed, progress, succeeded_is_handed_on
 
 -- ---- Which steps a run takes for one of its messages
@@ -91,7 +92,7 @@ newest_is_allowed contents log start index file version fresh _ _ (ended_early p
     newest_is_allowed contents log start index file version fresh past batch before
 newest_is_allowed contents log start index file version fresh _ _ (parsed _ _ _ _ _ _ _) = tt
 newest_is_allowed contents log start index file version fresh _ _ (failures_saved _ _ _ _ _ _) = tt
-newest_is_allowed contents log start index file version fresh _ _ (failures_announced _ _ _ _ _ _) = tt
+newest_is_allowed contents log start index file version fresh _ _ (failures_noted _ _ _ _ _ _) = tt
 newest_is_allowed contents log start index file version fresh _ _ (events_saved _ _ _ _ _ _) = tt
 newest_is_allowed contents log start index file version fresh _ _ (events_announced past batch after before is_step is) =
     announcing contents log index file version past batch is_step (is_sound start fresh past batch before)
@@ -103,7 +104,7 @@ only_announcements index file version EventsAnnounced run step _ = refl
 only_announcements index file version (Loaded _ _) run step none = absurd (grind (none))
 only_announcements index file version (Parsed _) run step none = absurd (grind (none))
 only_announcements index file version FailuresSaved run step none = absurd (grind (none))
-only_announcements index file version FailuresAnnounced run step none = absurd (grind (none))
+only_announcements index file version FailuresNoted run step none = absurd (grind (none))
 only_announcements index file version EventsSaved run step none = absurd (grind (none))
 only_announcements index file version Counted run step none = absurd (grind (none))
 

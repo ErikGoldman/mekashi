@@ -124,7 +124,6 @@ fn faults<'a>(stores: &'a Stores, place: &str) -> &'a Faults {
         "kv" => &stores.kv.faults,
         "blobs" => &stores.blobs.faults,
         "parsed" => &stores.parsed.faults,
-        "staged_files" => &stores.staged_files.faults,
         "stats" => &stores.stats.faults,
         other => panic!("{other}"),
     }
@@ -136,11 +135,11 @@ fn faults<'a>(stores: &'a Stores, place: &str) -> &'a Faults {
 async fn a_failure_at_any_step_changes_nothing_in_the_output() {
     let records = || vec![record("syslog", "good", GOOD), record("syslog", "bad", BAD)];
     let steps = [
-        ("kv", "kv.get", 3),
+        ("kv", "kv.get", 4),
+        ("kv", "kv.compare_and_set", 1),
         ("blobs", "blob.get", 1),
         ("blobs", "blob.put_new", 2),
         ("parsed", "queue.send", 1),
-        ("staged_files", "queue.send", 1),
         ("stats", "queue.send", 1),
     ];
     for (place, operation, calls) in steps {
@@ -173,7 +172,7 @@ async fn an_object_with_other_records_than_announced_is_not_parsed() {
         .await;
     stores.announced.deliver(&stores.worker, 1).await.unwrap();
     assert_eq!(stores.announced.waiting(), 1);
-    assert_eq!(stores.parsed.waiting() + stores.staged_files.waiting(), 0);
+    assert_eq!(stores.parsed.waiting(), 0);
 }
 
 #[tokio::test]

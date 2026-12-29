@@ -15,6 +15,7 @@ make setup-core   # once. The Rattle compiler, about 1 GB
 make -j check   # everything but the proofs
 make chaos      # many more random crashes and errors between processes than in the check
 make check-core   # proves and tests every program of the core
+make planted-bugs # breaks each rule of the spec in a copy, and fails if no test notices
 ```
 
 ## Run the pipeline on your machine
@@ -23,9 +24,29 @@ make check-core   # proves and tests every program of the core
 make local      # then open http://127.0.0.1:4600
 ```
 
-The page sends sample logs and shows how they become raw files, then events, and then rows in tables
-that you can search. A chart shows the counts over time. The data is in
-`.local-data/`. Delete that folder to start over, or to use a starter parser that you changed. You can also send your own logs, which stay on your machine:
+The page sends sample logs and shows how they become raw files, then events, then rows in tables, and then signals,
+cases and alerts.
+
+- **Send logs:** **An attack** sends logs that the starter rules find. You can also send your own, as below. They stay
+  on your machine.
+- **Search:** you can look for a text, or for everything about one address, host or user. The page says how much it read.
+- **Trends:** a chart shows the counts over time.
+- **Cases:** a pretend AI model can review the weak groups, investigate the cases and repair parsers, or a real one if
+  you add a key. Its report links each claim to the query that shows it. You can close a case with a verdict, and new
+  signals open it again.
+- **Tables:** it shows how many files each table has. Small files are merged by themselves, or at once if you ask.
+- **Sudden changes in volume:** it shows which source suddenly sent far fewer or far more logs than usual. You can make
+  up a past for a source to see one at once.
+- **Slow attacks:** it shows who did something small again and again for weeks.
+- **Rules:** you can add your own in the Sigma format, try them on the last day, and switch any rule off.
+- **Parsers:** you can change how a source is read, go back to an older version, and read old logs again. If logs cannot
+  be read, it says why, and an AI model can repair the parser.
+- **Raw files:** the list says which of them are still needed, and deletes the others after a number of days if you ask
+  for that. You can give up a log that no parser can read, so that it does not keep its file.
+- **Settings:** you can set budgets, add channels that receive the alerts, and say who should send logs.
+
+The data is in `.local-data/`. Delete that folder to start over, or to use a starter parser that you changed. A newer
+version can refuse the folder of an older one, and says so when it starts.
 
 ```sh
 curl http://127.0.0.1:4600/v1/logs/syslog -H 'Authorization: Bearer local-only' --data-binary @my.log

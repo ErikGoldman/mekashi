@@ -1,0 +1,223 @@
+-- Whatever a parser could not read is noted, or a newer parser gets it.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+from Rattle.repair_seam.specs use
+    Claimed, HandedOn, Happened, IsNoted, IsReadAgain, Noted, Promoted, Reached, Read, Replayed, Settled, State, Step,
+    claims, hands_on, note, notes, promote, promotes, read, reads, replay, replays, settle, settles, start, state
+
+-- ---- What is known about the numbers
+
+status_is_live : (past : List Step) (s : State) → Reached past s → s.status ≤ s.active
+status_is_live _ _ (start active) = grind (active)
+status_is_live _ _ (promotes past s new so higher) = grind (status_is_live past s so, higher)
+status_is_live _ _ (reads past s other so allowed) = grind (status_is_live past s so, allowed)
+status_is_live _ _ (notes past s other so did_read) = status_is_live past s so
+status_is_live _ _ (hands_on past s so noted) = status_is_live past s so
+status_is_live _ _ (claims past s so is_there) = status_is_live past s so
+status_is_live _ _ (replays past s o a so claimed low) = status_is_live past s so
+status_is_live _ _ (settles past s o a so replayed) = status_is_live past s so
+
+was_live : (version : ℕ) (past : List Step) (s : State) → Reached past s → Happened (Read version) past
+    → version ≤ s.status × version ≤ s.active
+was_live version _ _ (start active) none = absurd none
+was_live version _ _ (promotes past s new so higher) (inl wrong) = absurd (grind (wrong))
+was_live version _ _ (promotes past s new so higher) (inr did) = grind (was_live version past s so did, higher)
+was_live version _ _ (reads past s other so allowed) (inl is) = grind (is, allowed, status_is_live past s so)
+was_live version _ _ (reads past s other so allowed) (inr did) = grind (was_live version past s so did)
+was_live version _ _ (notes past s other so did_read) (inl wrong) = absurd (grind (wrong))
+was_live version _ _ (notes past s other so did_read) (inr did) = was_live version past s so did
+was_live version _ _ (hands_on past s so noted) (inl wrong) = absurd (grind (wrong))
+was_live version _ _ (hands_on past s so noted) (inr did) = was_live version past s so did
+was_live version _ _ (claims past s so is_there) (inl wrong) = absurd (grind (wrong))
+was_live version _ _ (claims past s so is_there) (inr did) = was_live version past s so did
+was_live version _ _ (replays past s o a so claimed low) (inl wrong) = absurd (grind (wrong))
+was_live version _ _ (replays past s o a so claimed low) (inr did) = was_live version past s so did
+was_live version _ _ (settles past s o a so replayed) (inl wrong) = absurd (grind (wrong))
+was_live version _ _ (settles past s o a so replayed) (inr did) = was_live version past s so did
+
+replay_was_live : (o a : ℕ) (past : List Step) (s : State) → Reached past s → Happened (Replayed o a) past
+    → a ≤ s.active
+replay_was_live old new _ _ (start active) none = absurd none
+replay_was_live old new _ _ (promotes past s other so higher) (inl wrong) = absurd (grind (wrong))
+replay_was_live old new _ _ (promotes past s other so higher) (inr did) = grind (replay_was_live old new past s so did, higher)
+replay_was_live old new _ _ (reads past s other so allowed) (inl wrong) = absurd (grind (wrong))
+replay_was_live old new _ _ (reads past s other so allowed) (inr did) = replay_was_live old new past s so did
+replay_was_live old new _ _ (notes past s other so did_read) (inl wrong) = absurd (grind (wrong))
+replay_was_live old new _ _ (notes past s other so did_read) (inr did) = replay_was_live old new past s so did
+replay_was_live old new _ _ (hands_on past s so noted) (inl wrong) = absurd (grind (wrong))
+replay_was_live old new _ _ (hands_on past s so noted) (inr did) = replay_was_live old new past s so did
+replay_was_live old new _ _ (claims past s so is_there) (inl wrong) = absurd (grind (wrong))
+replay_was_live old new _ _ (claims past s so is_there) (inr did) = replay_was_live old new past s so did
+replay_was_live old new _ _ (replays past s o a so claimed low) (inl is) = grind (is, low)
+replay_was_live old new _ _ (replays past s o a so claimed low) (inr did) = replay_was_live old new past s so did
+replay_was_live old new _ _ (settles past s o a so replayed) (inl wrong) = absurd (grind (wrong))
+replay_was_live old new _ _ (settles past s o a so replayed) (inr did) = replay_was_live old new past s so did
+
+note_is_live : (past : List Step) (s : State) → Reached past s → s.waits ≡ true → s.oldest ≤ s.active
+note_is_live _ _ (start active) wrong = absurd (grind (wrong))
+note_is_live _ _ (promotes past s new so higher) is = grind (note_is_live past s so is, higher)
+note_is_live _ _ (reads past s other so allowed) is = note_is_live past s so is
+note_is_live _ _ (notes past s other so did_read) is = grind (is, note_is_live past s so, was_live other past s so did_read)
+note_is_live _ _ (hands_on past s so noted) is = note_is_live past s so is
+note_is_live _ _ (claims past s so is_there) is = note_is_live past s so is
+note_is_live _ _ (replays past s o a so claimed low) is = note_is_live past s so is
+note_is_live _ _ (settles past s o a so replayed) is = grind (is, note_is_live past s so, replay_was_live o a past s so replayed)
+
+claim_was_live : (o : ℕ) (past : List Step) (s : State) → Reached past s → Happened (Claimed o) past → o ≤ s.active
+claim_was_live old _ _ (start active) none = absurd none
+claim_was_live old _ _ (promotes past s new so higher) (inl is) = absurd (grind (is))
+claim_was_live old _ _ (promotes past s new so higher) (inr did) = grind (claim_was_live old past s so did, higher)
+claim_was_live old _ _ (reads past s other so allowed) (inl is) = absurd (grind (is))
+claim_was_live old _ _ (reads past s other so allowed) (inr did) = claim_was_live old past s so did
+claim_was_live old _ _ (notes past s other so did_read) (inl is) = absurd (grind (is))
+claim_was_live old _ _ (notes past s other so did_read) (inr did) = claim_was_live old past s so did
+claim_was_live old _ _ (hands_on past s so noted) (inl is) = absurd (grind (is))
+claim_was_live old _ _ (hands_on past s so noted) (inr did) = claim_was_live old past s so did
+claim_was_live old _ _ (claims past s so is_there) (inl is) = grind (is, note_is_live past s so is_there)
+claim_was_live old _ _ (claims past s so is_there) (inr did) = claim_was_live old past s so did
+claim_was_live old _ _ (replays past s o a so claimed low) (inl is) = absurd (grind (is))
+claim_was_live old _ _ (replays past s o a so claimed low) (inr did) = claim_was_live old past s so did
+claim_was_live old _ _ (settles past s o a so replayed) (inl is) = absurd (grind (is))
+claim_was_live old _ _ (settles past s o a so replayed) (inr did) = claim_was_live old past s so did
+
+was_read : (version : ℕ) (past : List Step) (s : State) → Reached past s → Happened (Noted version) past
+    → Happened (Read version) past
+was_read version _ _ (start active) none = absurd none
+was_read version _ _ (promotes past s new so higher) (inl wrong) = absurd (grind (wrong))
+was_read version _ _ (promotes past s new so higher) (inr did) = inr (was_read version past s so did)
+was_read version _ _ (reads past s other so allowed) (inl wrong) = absurd (grind (wrong))
+was_read version _ _ (reads past s other so allowed) (inr did) = inr (was_read version past s so did)
+was_read version _ _ (notes past s other so did_read) (inl is) = inr (subst (λ it. Happened (Read it) past) (grind (is)) did_read)
+was_read version _ _ (notes past s other so did_read) (inr did) = inr (was_read version past s so did)
+was_read version _ _ (hands_on past s so noted) (inl wrong) = absurd (grind (wrong))
+was_read version _ _ (hands_on past s so noted) (inr did) = inr (was_read version past s so did)
+was_read version _ _ (claims past s so is_there) (inl wrong) = absurd (grind (wrong))
+was_read version _ _ (claims past s so is_there) (inr did) = inr (was_read version past s so did)
+was_read version _ _ (replays past s o a so claimed low) (inl wrong) = absurd (grind (wrong))
+was_read version _ _ (replays past s o a so claimed low) (inr did) = inr (was_read version past s so did)
+was_read version _ _ (settles past s o a so replayed) (inl wrong) = absurd (grind (wrong))
+was_read version _ _ (settles past s o a so replayed) (inr did) = inr (was_read version past s so did)
+
+was_noted : (version : ℕ) (past : List Step) (s : State) → Reached past s → Happened (HandedOn version) past
+    → Happened (Noted version) past
+was_noted version _ _ (start active) none = absurd none
+was_noted version _ _ (promotes past s new so higher) (inl wrong) = absurd (grind (wrong))
+was_noted version _ _ (promotes past s new so higher) (inr did) = inr (was_noted version past s so did)
+was_noted version _ _ (reads past s other so allowed) (inl wrong) = absurd (grind (wrong))
+was_noted version _ _ (reads past s other so allowed) (inr did) = inr (was_noted version past s so did)
+was_noted version _ _ (notes past s other so did_read) (inl wrong) = absurd (grind (wrong))
+was_noted version _ _ (notes past s other so did_read) (inr did) = inr (was_noted version past s so did)
+was_noted version _ _ (hands_on past s so noted) (inl is) = inr (subst (λ it. Happened (Noted it) past) (grind (is)) noted)
+was_noted version _ _ (hands_on past s so noted) (inr did) = inr (was_noted version past s so did)
+was_noted version _ _ (claims past s so is_there) (inl wrong) = absurd (grind (wrong))
+was_noted version _ _ (claims past s so is_there) (inr did) = inr (was_noted version past s so did)
+was_noted version _ _ (replays past s o a so claimed low) (inl wrong) = absurd (grind (wrong))
+was_noted version _ _ (replays past s o a so claimed low) (inr did) = inr (was_noted version past s so did)
+was_noted version _ _ (settles past s o a so replayed) (inl wrong) = absurd (grind (wrong))
+was_noted version _ _ (settles past s o a so replayed) (inr did) = inr (was_noted version past s so did)
+
+-- A failure that is handed on was read, and the status has this parser or a newer one.
+was_tried : (version : ℕ) (past : List Step) (s : State) → Reached past s → Happened (HandedOn version) past
+    → version ≤ s.status × version ≤ s.active
+was_tried version past s so did = was_live version past s so (was_read version past s so (was_noted version past s so did))
+
+-- ---- A note goes only once a newer parser is live
+
+still_noted : (version : ℕ) (past : List Step) (s : State) → Reached past s → Happened (Noted version) past
+    → IsNoted version s ⊎ (version < s.active)
+still_noted version _ _ (start active) none = absurd none
+still_noted version _ _ (promotes past s new so higher) (inl wrong) = absurd (grind (wrong))
+still_noted version _ _ (promotes past s new so higher) (inr did) = inr (grind (was_live version past s so (was_read version past s so did), higher))
+still_noted version _ _ (reads past s other so allowed) (inl wrong) = absurd (grind (wrong))
+still_noted version _ _ (reads past s other so allowed) (inr did) = still_noted version past s so did
+still_noted version _ _ (notes past s other so did_read) (inl is) = inl (grind (is))
+still_noted version _ _ (notes past s other so did_read) (inr did) = grind (still_noted version past s so did)
+still_noted version _ _ (hands_on past s so noted) (inl wrong) = absurd (grind (wrong))
+still_noted version _ _ (hands_on past s so noted) (inr did) = still_noted version past s so did
+still_noted version _ _ (claims past s so is_there) (inl wrong) = absurd (grind (wrong))
+still_noted version _ _ (claims past s so is_there) (inr did) = still_noted version past s so did
+still_noted version _ _ (replays past s o a so claimed low) (inl wrong) = absurd (grind (wrong))
+still_noted version _ _ (replays past s o a so claimed low) (inr did) = still_noted version past s so did
+still_noted version _ _ (settles past s o a so replayed) (inl wrong) = absurd (grind (wrong))
+still_noted version _ _ (settles past s o a so replayed) (inr did) = grind (still_noted version past s so did, replay_was_live o a past s so replayed)
+
+-- ---- Nothing is forgotten
+
+-- What a repairer relies on: what it claimed, and what it asked to read again.
+abbrev Holds : (version : ℕ) → List Step → State → Type 0
+Holds version past s =
+    (IsNoted version s ⊎ IsReadAgain version s)
+    × ((o : ℕ) → Happened (Claimed o) past → (o ≤ version) ⊎ IsReadAgain version s)
+    × ((o a : ℕ) → Happened (Replayed o a) past → version < a → IsReadAgain version s)
+
+holds : (version : ℕ) (past : List Step) (s : State) → Reached past s → Happened (HandedOn version) past
+    → Holds version past s
+holds version _ _ (start active) none = absurd none
+holds version _ _ (promotes past s new so higher) (inl is) = absurd (grind (is))
+holds version _ _ (promotes past s new so newer) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( noted_or_again
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ claim old was ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ again old new was higher ]) )
+holds version _ _ (reads past s other so allowed) (inl is) = absurd (grind (is))
+holds version _ _ (reads past s other so allowed) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( grind (noted_or_again)
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ grind (claim old was) ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ grind (again old new was higher) ]) )
+holds version _ _ (notes past s other so did_read) (inl is) = absurd (grind (is))
+holds version _ _ (notes past s other so did_read) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( grind (noted_or_again)
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ claim old was ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ again old new was higher ]) )
+holds version _ _ (hands_on past s so noted) (inl is_same) =
+    ( inl (grind (is_same, still_noted s.active past s so noted))
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ inl (grind (is_same, claim_was_live old past s so was)) ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ absurd (grind (is_same, replay_was_live old new past s so was, higher)) ]) )
+holds version _ _ (hands_on past s so noted) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( noted_or_again
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ claim old was ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ again old new was higher ]) )
+holds version _ _ (claims past s so is_there) (inl is) = absurd (grind (is))
+holds version _ _ (claims past s so is_there) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( noted_or_again
+    , (λ old it. elim it [ inl is ↦ grind (is, noted_or_again) | inr was ↦ claim old was ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ again old new was higher ]) )
+holds version _ _ (replays past s o a so claimed low) (inl is) = absurd (grind (is))
+holds version _ _ (replays past s o a so claimed low) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( grind (noted_or_again)
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ grind (claim old was) ])
+    , (λ old new it higher. elim it [ inl is ↦ grind (is, higher, claim o claimed, was_tried version past s so did) | inr was ↦ grind (again old new was higher) ]) )
+holds version _ _ (settles past s o a so replayed) (inl is) = absurd (grind (is))
+holds version _ _ (settles past s o a so replayed) (inr did) =
+    let (noted_or_again, claim, again) = holds version past s so did in
+    ( grind (noted_or_again, again o a replayed)
+    , (λ old it. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ claim old was ])
+    , (λ old new it higher. elim it [ inl is ↦ absurd (grind (is)) | inr was ↦ again old new was higher ]) )
+
+-- V35 and V23 together. However many workers and repairers work at once: once a worker has handed on that a parser
+-- cannot read a file and forgets the file, either the note says so, or a newer parser reads the file or will.
+pub nothing_unread_is_forgotten : (version : ℕ) (past : List Step) (s : State) → Reached past s
+    → Happened (HandedOn version) past → IsNoted version s ⊎ IsReadAgain version s
+nothing_unread_is_forgotten version past s so did = (holds version past s so did).0
+
+-- So if there is no note, only a newer parser has the last word on the file.
+pub without_a_note_it_is_read_again : (version : ℕ) (past : List Step) (s : State) → Reached past s
+    → Happened (HandedOn version) past → s.waits ≡ false → IsReadAgain version s
+without_a_note_it_is_read_again version past s so did none = grind (nothing_unread_is_forgotten version past s so did, none)

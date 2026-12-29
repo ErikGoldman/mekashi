@@ -9,6 +9,9 @@ use messages::{begin_answer, read_message, refuse, split_request, split_u8, spli
 
 pub use replies::{DONE, UNUSABLE};
 
+/// The data was acknowledged, so it gets many tries before a person must look at it.
+const MAX_ATTEMPTS: u32 = 20;
+
 /// After the request ID, for a message that is neither an answer nor a refusal.
 const IS_CALL: u8 = 2;
 
@@ -98,4 +101,36 @@ pub fn contains(all: &[u32], wanted: u32) -> bool
         }
     }
     false
+}
+
+/// What became of a message, for a stage that handles one after the other.
+#[derive(Clone, Copy)]
+pub enum End {
+    /// Every step is confirmed.
+    HandedOn,
+    /// Some step is not.
+    Failed,
+    /// Nobody can ever read the message.
+    Unusable,
+}
+
+/// What the queue does with each message.
+pub fn destinations(attempts: &[u32], ended: &[End]) -> Vec<u8>
+    ensures { result ≡ specs.destinations attempts.now ended.now }
+{
+    let mut destinations = Vec::new();
+    for (&attempt, &end) in attempts.iter().zip(ended) {
+        destinations.push(destination(attempt, end));
+    }
+    destinations
+}
+
+fn destination(attempt: u32, end: End) -> u8
+    ensures { result ≡ specs.destination attempt end }
+{
+    match end {
+        End::HandedOn => 0,
+        End::Unusable => 2,
+        End::Failed => if attempt >= MAX_ATTEMPTS { 2 } else { 1 },
+    }
 }

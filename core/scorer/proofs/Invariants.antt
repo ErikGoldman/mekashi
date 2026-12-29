@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.scoring.specs as specs
+from Rattle.scoring.crate.given use
+    are_all_one_case-given, facts-are_connected-given, facts-contains-given, facts-has_joined_all-given,
+    facts-is_finished-given, facts-parent-given, facts-root-given, score-place_in-given
+
+abbrev pub score-place_in {𝓁} : score-place_in-given {𝓁, _}
+score-place_in = record {
+  loop-other = λ now.
+    (now.place + specs.place_in now.other-iterator now.severity ≡ specs.place_in now.severities.now now.severity)
+    × (now.place + length now.other-iterator ≡ length now.severities.now);
+}
+
+abbrev pub facts-contains {𝓁} : facts-contains-given {𝓁, _}
+facts-contains = record {
+  loop-known = λ now. specs.contains now.known-iterator now.fact ≡ specs.contains now.log.now now.fact;
+}
+
+abbrev pub facts-has_joined_all {𝓁} : facts-has_joined_all-given {𝓁, _}
+facts-has_joined_all = record {
+  loop-group = λ now. specs.has_joined_all now.log.now now.group ≡ true;
+}
+
+abbrev pub facts-are_connected {𝓁} : facts-are_connected-given {𝓁, _}
+facts-are_connected = record {
+  loop-member = λ now. specs.are_connected now.log.now now.group now.member ≡ true;
+}
+
+abbrev pub facts-is_finished {𝓁} : facts-is_finished-given {𝓁, _}
+facts-is_finished = record {
+  loop-group = λ now. specs.are_finished now.log.now now.needs_case now.group ≡ true;
+}
+
+abbrev pub facts-root {𝓁} : facts-root-given {𝓁, _}
+facts-root = record {
+  loop-_merge = λ now. now.root ≡ specs.root_in now.log.now now._merge now.case;
+}
+
+abbrev pub facts-parent {𝓁} : facts-parent-given {𝓁, _}
+facts-parent = record {
+  loop-fact = λ now. specs.parent_in now.fact-iterator now.case ≡ specs.parent_in now.log.now now.case;
+}
+
+abbrev pub are_all_one_case {𝓁} : are_all_one_case-given {𝓁, _}
+are_all_one_case = record {
+  loop-other = λ now.
+    specs.are_all_one_case now.batch.now.log now.case now.other-iterator
+    ≡ specs.are_all_one_case now.batch.now.log now.case now.others.now;
+}

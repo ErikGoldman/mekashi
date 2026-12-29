@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.parser_promotion.crate.given use
+    facts-read_names-given, facts-read_each_result-given, has_passed-given, have_all_passed-given
+use Rattle.parser_promotion.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+
+abbrev pub have_all_passed {𝓁} : have_all_passed-given {𝓁, _}
+have_all_passed = record {
+  loop-check = λ now.
+    specs.have_all_passed now.check-iterator now.results.now ≡ specs.have_all_passed now.required.now now.results.now;
+}
+
+abbrev pub has_passed {𝓁} : has_passed-given {𝓁, _}
+has_passed = record {
+  loop-result = λ now.
+    (specs.never_failed now.check.now now.result-iterator ≡ specs.never_failed now.check.now now.results.now)
+    × ((now.is_there || specs.has_result now.check.now now.result-iterator)
+      ≡ specs.has_result now.check.now now.results.now);
+}
+
+abbrev pub facts-read_names {𝓁} : facts-read_names-given {𝓁, _}
+facts-read_names = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.NameFits now.all
+    × (now.bytes.now ≡ all_bytes specs.name_bytes now.all ++ now.rest.now);
+}
+
+abbrev pub facts-read_each_result {𝓁} : facts-read_each_result-given {𝓁, _}
+facts-read_each_result = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.ResultFits now.all
+    × (now.bytes.now ≡ all_bytes specs.result_bytes now.all ++ now.rest.now);
+}

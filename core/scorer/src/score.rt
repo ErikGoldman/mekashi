@@ -1,0 +1,67 @@
+//! How much attention a group of signals needs.
+
+/// How many signals of each severity a group has.
+#[derive(Clone, Copy)]
+pub struct Counts {
+    pub informational: u64,
+    pub low: u64,
+    pub medium: u64,
+    pub high: u64,
+    pub critical: u64,
+}
+
+/// From 0 to 100. Many weak signals count only up to a limit, so noise alone never makes a group urgent.
+/// What many people share, such as the address of a gateway, says less about an attack.
+pub fn score(counts: &Counts, is_common: bool) -> u8
+    ensures { result ≡ specs.score counts.now is_common }
+{
+    let points = points(counts.informational, 5, 1)
+        + points(counts.low, 4, 5)
+        + points(counts.medium, 3, 20)
+        + points(counts.high, 2, 50)
+        + points(counts.critical, 2, 80);
+    let score = if points > 100 { 100 } else { points };
+    (if is_common { score / 2 } else { score }) as u8
+}
+
+fn points(count: u64, at_most: u64, each: u64) -> u64
+    requires { (at_most ≤ 5) × (each ≤ 80) }
+    ensures { result ≡ specs.points count at_most each }
+{
+    (if count > at_most { at_most } else { count }) * each
+}
+
+/// The counts with one more signal.
+pub fn with_one_more(counts: &Counts, severity: u8) -> Counts
+    ensures { result ≡ specs.with_one_more counts.now severity }
+{
+    let mut counts = *counts;
+    match severity {
+        0 => counts.informational = one_more(counts.informational),
+        1 => counts.low = one_more(counts.low),
+        2 => counts.medium = one_more(counts.medium),
+        3 => counts.high = one_more(counts.high),
+        _ => counts.critical = one_more(counts.critical),
+    }
+    counts
+}
+
+fn one_more(count: u64) -> u64
+    ensures { result ≡ specs.one_more count }
+{
+    if count == u64::MAX { count } else { count + 1 }
+}
+
+/// Where a signal goes in a list with the most severe first. Of equals, the newest is first.
+pub fn place_in(severities: &[u8], severity: u8) -> usize
+    ensures { result ≡ specs.place_in severities.now severity }
+{
+    let mut place = 0usize;
+    for &other in severities {
+        if other <= severity {
+            return place;
+        }
+        place += 1;
+    }
+    place
+}

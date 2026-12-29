@@ -1,0 +1,98 @@
+-- What it means that a parser is promoted.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleOwnership.References use RefValue
+from Rattle.messages.specs use are_equal
+from Rattle.messages.specs.Lemmas.Texts use equal_to_itself, only_equal
+from Rattle.parser_promotion.specs use
+    CheckResult, Facts, decide, has_passed, has_result, have_all_passed, largest_seq, never_failed
+
+abbrev pub IsIn : {A : Type 0} → (item : A) → List A → Type 0
+IsIn _ [] = ⊥
+IsIn item (one ∷ rest) = (one ≡ item) ⊎ IsIn item rest
+
+-- There is a result for the check, and every result for it says that it passed.
+abbrev pub Passed : (check : List ℕ) → List CheckResult → Type 0
+Passed check results =
+    ((one : CheckResult) × IsIn one results × (one.check.now ≡ check))
+    × ((one : CheckResult) → IsIn one results → one.check.now ≡ check → one.passed ≡ true)
+
+abbrev pub AllPassed : Facts → Type 0
+AllPassed facts = (check : RefValue (List ℕ)) → IsIn check facts.required → Passed check.now facts.results
+
+is_there : (check : List ℕ) (results : List CheckResult) → has_result check results ≡ true
+    → (one : CheckResult) × IsIn one results × (one.check.now ≡ check)
+is_there check [] is = absurd (grind (is))
+is_there check (first ∷ rest) is = by_first (are_equal check first.check.now) refl (is_there check rest)
+  where
+    by_first : (same : Bool) → are_equal check first.check.now ≡ same
+        → (has_result check rest ≡ true → (one : CheckResult) × IsIn one rest × (one.check.now ≡ check))
+        → (one : CheckResult) × IsIn one (first ∷ rest) × (one.check.now ≡ check)
+    by_first true same _ = (first, inl refl, sym (only_equal check first.check.now same))
+    by_first false same in_rest = let (one, there, name) = in_rest (grind (is, same)) in (one, inr there, name)
+
+none_failed : (check : List ℕ) (results : List CheckResult) → never_failed check results ≡ true
+    → (one : CheckResult) → IsIn one results → one.check.now ≡ check → one.passed ≡ true
+none_failed check [] is one there name = absurd there
+none_failed check (first ∷ rest) is one (inl same) name =
+    grind (is, same, name, equal_to_itself check)
+none_failed check (first ∷ rest) is one (inr there) name = none_failed check rest (grind (is)) one there name
+
+has_one : (check : List ℕ) (results : List CheckResult) (one : CheckResult) → IsIn one results
+    → one.check.now ≡ check → has_result check results ≡ true
+has_one check [] one there name = absurd there
+has_one check (first ∷ rest) one (inl same) name = grind (same, name, equal_to_itself check)
+has_one check (first ∷ rest) one (inr there) name = grind (has_one check rest one there name)
+
+all_good : (check : List ℕ) (results : List CheckResult)
+    → ((one : CheckResult) → IsIn one results → one.check.now ≡ check → one.passed ≡ true)
+    → never_failed check results ≡ true
+all_good check [] good = refl
+all_good check (first ∷ rest) good =
+    by_first (are_equal check first.check.now) refl (all_good check rest (λ one there name. good one (inr there) name))
+  where
+    by_first : (same : Bool) → are_equal check first.check.now ≡ same → never_failed check rest ≡ true
+        → never_failed check (first ∷ rest) ≡ true
+    by_first true same in_rest = grind (same, in_rest, good first (inl refl) (sym (only_equal check first.check.now same)))
+    by_first false same in_rest = grind (same, in_rest)
+
+each_passed : (required : List (RefValue (List ℕ))) (results : List CheckResult)
+    → have_all_passed required results ≡ true → (check : RefValue (List ℕ)) → IsIn check required
+    → Passed check.now results
+each_passed [] results is check there = absurd there
+each_passed (first ∷ rest) results is check (inl same) =
+    let named : has_passed check.now results ≡ true = grind (is, same) in
+    (is_there check.now results (grind (named)), none_failed check.now results (grind (named)))
+each_passed (first ∷ rest) results is check (inr there) = each_passed rest results (grind (is)) check there
+
+all_have_passed : (required : List (RefValue (List ℕ))) (results : List CheckResult)
+    → ((check : RefValue (List ℕ)) → IsIn check required → Passed check.now results)
+    → have_all_passed required results ≡ true
+all_have_passed [] results passed = refl
+all_have_passed (first ∷ rest) results passed =
+    let ((one, there, name), good) = passed first (inl refl) in
+    grind (has_one first.now results one there name, all_good first.now results good,
+      all_have_passed rest results (λ check is_in. passed check (inr is_in)))
+
+-- A parser is promoted only if something is required, and all of it is present and passed. Its number is new.
+pub promoted_has_passed : (facts : Facts) (promotion_seq : ℕ) → decide facts ≡ Some promotion_seq
+    → (0 < length facts.required) × AllPassed facts × (promotion_seq ≡ facts.last_promotion_seq + 1)
+promoted_has_passed facts promotion_seq is =
+    (grind (is), each_passed facts.required facts.results (grind (is)), grind (is))
+
+-- And nothing else can refuse it, unless no number is left.
+pub passed_is_promoted : (facts : Facts) → 0 < length facts.required → AllPassed facts
+    → facts.last_promotion_seq < largest_seq → decide facts ≡ Some (facts.last_promotion_seq + 1)
+passed_is_promoted facts some passed left =
+    grind (some, left, all_have_passed facts.required facts.results passed)

@@ -1,0 +1,141 @@
+//! Everything that the alerter does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. The `requires` of
+//! each function says what must be known before.
+
+use crate::calls::{CHANNELS, HAS_ALERT, LOAD, TELL};
+use messages::{split_text, split_u8};
+use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// Alerts of the queue, and what is confirmed so far. They are handled in order, so the first one that has
+/// not ended is the current one.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    /// How often the queue has delivered each alert, this time included.
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    /// Whether the channels are those for the current alert.
+    is_loaded: bool,
+    /// For each enabled channel, whether it has the current alert. Empty between two alerts, so that nothing
+    /// about one alert can count for the next one.
+    told: Vec<bool>,
+    ghost few: { length attempts < 2 ^ 32 },
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+
+    pub fn told(&self) -> &[bool]
+        ensures { result.now ≡ self.now.told }
+    {
+        &self.told
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch { request_id, attempts, ended: Vec::new(), is_loaded: false, told: Vec::new() })
+}
+
+/// Asks which channels are enabled, and which of them got the current alert when it was delivered before. If
+/// that fails, the alert ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> bool
+    requires { (length batch.old.ended < length batch.old.attempts) × (batch.old.is_loaded ≡ false) }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&(batch.ended.len() as u32).to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((CHANNELS, bytes)) => match split_text(bytes) {
+                Some((channels, [])) => {
+                    batch.is_loaded = true;
+                    batch.told = are_told(channels);
+                    return true;
+                }
+                _ => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    end_alert(batch, end);
+    false
+}
+
+fn are_told(channels: &[u8]) -> Vec<bool>
+    ensures { result ≡ specs.are_told channels.now }
+{
+    let mut told = Vec::new();
+    for &channel in channels {
+        told.push(channel == HAS_ALERT);
+    }
+    told
+}
+
+/// Sends the current alert to a channel, which confirms that it has it.
+#[partial]
+#[unconfined]
+pub fn tell(batch: &mut Batch, channel: usize) -> bool
+    requires { specs.StillNeeds batch.old channel }
+    ensures { batch.new ≡ specs.after_telling result channel batch.old }
+{
+    let mut call = begin_call(batch.request_id, TELL);
+    call.extend_from_slice(&(channel as u64).to_le_bytes());
+    let is_done = carry_out(&call);
+    if is_done {
+        batch.told[channel] = true;
+    }
+    is_done
+}
+
+/// Every channel has the current alert.
+pub fn finish(batch: &mut Batch)
+    requires { (batch.old.is_loaded ≡ true) × (specs.is_known_everywhere batch.old.told ≡ true) }
+    ensures { batch.new ≡ specs.after_end specs.HandedOn batch.old }
+{
+    end_alert(batch, End::HandedOn);
+}
+
+/// Ends the current alert without success.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    end_alert(batch, End::Failed);
+}
+
+fn end_alert(batch: &mut Batch, end: End)
+    ensures { batch.new ≡ specs.after_end end batch.old }
+{
+    batch.ended.push(end);
+    batch.is_loaded = false;
+    batch.told = Vec::new();
+}
+
+/// Tells the queue what to do with each alert. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}

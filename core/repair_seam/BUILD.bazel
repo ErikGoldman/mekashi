@@ -1,0 +1,14 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins the parse worker and the parser repairer.
+rattle_library(
+    name = "repair_seam",
+    deps = [
+        "//messages",
+        "//parse_worker:parsing",
+        "//parser_repairer:repairing",
+        "//raw_files",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

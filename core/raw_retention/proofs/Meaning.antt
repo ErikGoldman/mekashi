@@ -12,7 +12,7 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.raw_retention.specs use Facts, IsRequest
+from Rattle.retention.specs use Facts, IsRequest
 
 pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
     → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)

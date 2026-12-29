@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins what the investigator promises with the protocol of the money of a case.
+rattle_library(
+    name = "spending_seam",
+    deps = [
+        "//case_spending",
+        "//investigator:investigating",
+        "//messages",
+        "//stages",
+        "@rattle//library/std",
+    ],
+)

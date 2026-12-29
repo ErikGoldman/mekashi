@@ -1,0 +1,5 @@
+//! The table of `commit_trace` is the one that the catalog of `table_commits` keeps. `specs/Lib.antt` puts the two
+//! together, and `lemmas/Meaning.antt` proves it. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

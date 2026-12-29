@@ -1,0 +1,89 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.silence_check.types use facts-Facts as Facts, facts-Silence as Silence
+from RattleOwnership.References use RefValue
+
+-- ---- The rule
+
+-- A silence is over once the machine was seen after somebody noticed it, but not before people heard of it.
+abbrev pub goes_on : Silence → (last_seen : ℕ) → Bool
+goes_on silence last_seen = not silence.is_told || leb last_seen silence.noticed_at
+
+abbrev pub is_too_long_ago : (now last_seen limit : ℕ) → Bool
+is_too_long_ago now last_seen limit = leb last_seen now && leb limit (now - last_seen)
+
+-- 0: the machine is not silent. 1: what is noted stays. 2: a silence begins.
+abbrev pub decide : Facts → ℕ
+decide facts = cond facts.is_retired 0 (by_note facts.silence)
+  where
+    fresh : ℕ
+    fresh = cond (is_too_long_ago facts.now facts.last_seen facts.limit) 2 0
+    by_note : Option Silence → ℕ
+    by_note None = fresh
+    by_note (Some silence) = cond (goes_on silence facts.last_seen) 1 fresh
+
+-- ---- The bytes of a request
+
+abbrev pub bool_bytes : Bool → List ℕ
+bool_bytes false = [ 0 ]
+bool_bytes true = [ 1 ]
+
+abbrev pub silence_bytes : Option Silence → List ℕ
+silence_bytes None = [ 0 ]
+silence_bytes (Some silence) = 1 ∷ (little_endian 8 silence.noticed_at ++ bool_bytes silence.is_told)
+
+abbrev pub SilenceFits : Option Silence → Type 0
+SilenceFits None = ⊤
+SilenceFits (Some silence) = silence.noticed_at < 2 ^ 64
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    little_endian 8 facts.now ++ (little_endian 8 facts.last_seen ++ (little_endian 8 facts.limit
+    ++ (bool_bytes facts.is_retired ++ silence_bytes facts.silence)))
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    (facts.now < 2 ^ 64) × (facts.last_seen < 2 ^ 64) × (facts.limit < 2 ^ 64) × SilenceFits facts.silence
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ [ decide facts ]
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsBool : List ℕ → Option (Bool × RefValue (List ℕ)) → Type 0
+ReadsBool bytes (Some it) = bytes ≡ bool_bytes it.0 ++ it.1.now
+ReadsBool bytes None = (value : Bool) (rest : List ℕ) → bytes ≢ bool_bytes value ++ rest
+
+abbrev pub ReadsSilence : List ℕ → Option (Option Silence) → Type 0
+ReadsSilence bytes (Some silence) = SilenceFits silence × (bytes ≡ silence_bytes silence)
+ReadsSilence bytes None = (silence : Option Silence) → SilenceFits silence → bytes ≢ silence_bytes silence
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

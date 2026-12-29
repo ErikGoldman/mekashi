@@ -1,0 +1,88 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+pub from Rattle.commit_protocol.specs use Step as TableStep, Version
+from Rattle.commit_protocol.specs use contains, follows as table_follows, newest, plan
+from Rattle.commit_protocol.specs.Lemmas.Meaning use all_past, sent_in
+pub from Rattle.table_commits.specs use Commit, Step as CatalogStep
+from Rattle.table_commits.specs use
+    AskedToSwitch, IsAllowed as IsAllowedAtCatalog, Wrote, WroteSettings, added_for, commit_step, commits_in, files, head,
+    history, other_step, table
+
+-- One table, seen in two ways. For the catalog, a commit is a file and a switch, and has versions for many raw files. In
+-- the protocol of `commit_trace`, it is one step in the life of one raw file, and the table refuses it if it is not based
+-- on the newest snapshot. Here nothing is said about a refusal, because it has to follow from what the catalog does.
+
+pub data Step : Type 0 where
+  -- Somebody wrote a metadata file, or asked the catalog to switch to one.
+  AtCatalog : CatalogStep → Step
+  -- A message about the raw file was sent, its version was announced, or the message is finished.
+  Said : TableStep → Step
+
+-- The past has the newest step first.
+abbrev pub at_catalog : (past : List Step) → List CatalogStep
+at_catalog [] = []
+at_catalog (AtCatalog step ∷ past) = step ∷ at_catalog past
+at_catalog (Said _ ∷ past) = at_catalog past
+
+abbrev pub commits : (past : List Step) → List Commit
+commits past = table (at_catalog past)
+
+-- A commit without the raw file has no version of it, so any will do.
+abbrev pub no_version : Version
+no_version = record { parser_id = record { now = []; }; promotion_seq = 0; }
+
+abbrev pub step_for : Option Version → (older : List Commit) → TableStep
+step_for None _ = other_step no_version
+step_for (Some version) older = commit_step older version
+
+abbrev pub newest_step : (raw_file : ℕ) → List Commit → List TableStep
+newest_step _ [] = []
+newest_step raw_file (commit ∷ older) = [ step_for (added_for raw_file commit.1) older ]
+
+-- What the raw file notices when the table changes. Nothing, if there is no new commit.
+abbrev pub change : (raw_file : ℕ) → (before after : List Commit) → List TableStep
+change raw_file before after = cond (eqb (length after) (length before)) [] (newest_step raw_file after)
+
+-- The life of one raw file in the protocol of `commit_trace`, with the oldest step first.
+abbrev pub life : (raw_file : ℕ) → (past : List Step) → List TableStep
+life _ [] = []
+life raw_file (Said step ∷ past) = life raw_file past ++ [ step ]
+life raw_file (AtCatalog step ∷ past) =
+    life raw_file past ++ change raw_file (commits past) (table (step ∷ at_catalog past))
+
+abbrev pub snapshots : List TableStep → List (Option Version)
+snapshots steps = all_past [ None ] steps
+
+-- A committer adds only versions that somebody asked for and that are newer than what it saw in the table. `committer` is
+-- proved to do so.
+abbrev pub IsRight : (raw_file : ℕ) → (sent : List Version) → (saw : List Commit) → Commit → Type 0
+IsRight raw_file sent saw commit =
+    (version : Version) → added_for raw_file commit.1 ≡ Some version
+    → (contains sent version ≡ true) × (ltb (plan (newest (history raw_file saw)) version) 2 ≡ true)
+
+-- The committer of the new commit looked at the table when `looked` was its file. Whoever writes the commit compares only
+-- the number of the newest commit.
+abbrev pub IsAllowedToWrite : (raw_file : ℕ) → (past : List Step) → CatalogStep → Type 0
+IsAllowedToWrite raw_file past (Wrote _ seen commit) =
+    (looked : ℕ) × (looked < length (files (at_catalog past)))
+    × (head (commits_in (files (at_catalog past)) looked) ≡ seen)
+    × IsRight raw_file (sent_in (life raw_file past)) (commits_in (files (at_catalog past)) looked) commit
+IsAllowedToWrite _ _ (WroteSettings _) = ⊤
+IsAllowedToWrite _ _ (AskedToSwitch _) = ⊤
+
+abbrev pub IsAllowed : (raw_file : ℕ) → (past : List Step) → Step → Type 0
+IsAllowed raw_file past (AtCatalog step) =
+    IsAllowedAtCatalog (at_catalog past) step × IsAllowedToWrite raw_file past step
+IsAllowed raw_file past (Said step) =
+    (step.kind ≢ 1) × (step.kind ≢ 2) × (table_follows (life raw_file past ++ [ step ]) ≡ true)
+
+pub data Follows (raw_file : ℕ) : (past : List Step) → Type 0 where
+  start : Follows raw_file []
+  next : (past : List Step) (step : Step) → Follows raw_file past → IsAllowed raw_file past step
+      → Follows raw_file (step ∷ past)

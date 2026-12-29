@@ -1,0 +1,107 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.repairing.types use
+    outside-Batch as Batch, outside-Phase as Phase, outside-Repair as Repair, outside-Request as Request
+pub from Rattle.repairing.types use
+    Broken, Claimed, GivenUp, Hopeless, Loaded, NoRepair, Outdated, Proposed, Replayed, Told, Warned
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
+
+-- V35. For one cause.
+abbrev pub max_questions : ℕ
+max_questions = 3
+
+-- ---- What a step changes. A step that is not confirmed never brings a source closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = batch.ended ≡ []
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended ++ [ end ];
+}
+
+abbrev pub IsNew : Batch → Repair → Type 0
+IsNew batch repair = (repair.phase ≡ Loaded) × (repair.place ≡ length batch.ended) × (repair.asked ≡ 0)
+
+abbrev pub Loads : Batch → Option Repair → Batch → Type 0
+Loads batch (Some repair) after = (after ≡ batch) × IsNew batch repair
+Loads batch None after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+abbrev pub with_asked : (asked : ℕ) → Phase → Repair → Repair
+with_asked asked phase repair = record {
+  request_id = repair.request_id;
+  place = repair.place;
+  request = repair.request;
+  phase = phase;
+  asked = asked;
+}
+
+abbrev pub in_phase : Phase → Repair → Repair
+in_phase phase repair = with_asked repair.asked phase repair
+
+abbrev pub after : (is_done : Bool) → Phase → Repair → Repair
+after is_done phase repair = cond is_done (in_phase phase repair) repair
+
+abbrev pub IsSource : Option Phase → Type 0
+IsSource None = ⊤
+IsSource (Some phase) = (phase ≡ Hopeless) ⊎ (phase ≡ Outdated) ⊎ (phase ≡ Broken)
+
+abbrev pub Looks : Repair → (is_done : Bool) → Repair → Type 0
+Looks repair true after = (after ≡ in_phase after.phase repair) × IsSource (Some after.phase)
+Looks repair false after = after ≡ repair
+
+abbrev pub IsAnswer : Option Phase → Type 0
+IsAnswer None = ⊤
+IsAnswer (Some phase) = (phase ≡ Proposed) ⊎ (phase ≡ NoRepair) ⊎ (phase ≡ Broken)
+
+-- A question counts before anybody knows its answer.
+abbrev pub Asks : Repair → (is_done : Bool) → Repair → Type 0
+Asks repair true after = (after ≡ with_asked (repair.asked + 1) after.phase repair) × IsAnswer (Some after.phase)
+Asks repair false after = after ≡ with_asked (repair.asked + 1) repair.phase repair
+
+abbrev pub IsVerdict : Option Phase → Type 0
+IsVerdict None = ⊤
+IsVerdict (Some phase) = (phase ≡ Outdated) ⊎ (phase ≡ Broken)
+
+abbrev pub Tries : Repair → (is_done : Bool) → Repair → Type 0
+Tries repair true after = (after ≡ in_phase after.phase repair) × IsVerdict (Some after.phase)
+Tries repair false after = after ≡ repair
+
+-- Only the source that is next in the batch can be done.
+abbrev pub Closes : Batch → Repair → Batch → Type 0
+Closes batch repair after =
+    ((repair.place ≡ length batch.ended) × (after ≡ after_end HandedOn batch)) ⊎ (after ≡ after_end Failed batch)
+
+-- ---- What must be known before a step
+
+abbrev pub CanClaim : Repair → Type 0
+CanClaim repair = (repair.phase ≡ Loaded) × (repair.request.not_before ≤ repair.request.now)
+
+-- Either the model says that it cannot help, or it had all its tries.
+abbrev pub CanWarn : Repair → Type 0
+CanWarn repair = (repair.phase ≡ NoRepair) ⊎ ((repair.phase ≡ Broken) × (repair.asked ≡ max_questions))
+
+abbrev pub Searches : Repair → Type 0
+Searches repair =
+    (repair.asked ≤ max_questions)
+    × ((repair.phase ≡ Broken) ⊎ (repair.phase ≡ Proposed) ⊎ (repair.phase ≡ NoRepair) ⊎ (repair.phase ≡ Outdated))
+
+abbrev pub Finishes : (is_done : Bool) → Repair → Type 0
+Finishes true after = after.phase ≡ Told
+Finishes false _ = ⊤

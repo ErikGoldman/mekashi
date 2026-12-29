@@ -1,0 +1,241 @@
+//! Everything that the detector does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. A step without
+//! a confirmation may have happened or not, so nothing may count on it. The `requires` of each function
+//! says what must be known before.
+
+use crate::calls::{ALERT, CANDIDATES, COUNT, LOAD, SCORE, STORE};
+use messages::{split_text, split_u8, split_u32};
+use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// Messages of the queue, and what is confirmed so far. They are handled in order, so the first one that has
+/// not ended is the current one. Each names one raw file whose events are in the table.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    /// How often the queue has delivered each message, this time included.
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    /// Whether the candidates are those of the current message.
+    is_loaded: bool,
+    candidates: Vec<Candidate>,
+    /// Candidates of the current message, named by their place, whose signal has reached people.
+    alerted: Vec<u32>,
+    /// The same for Scoring.
+    scored: Vec<u32>,
+    /// The same for Storage.
+    stored: Vec<u32>,
+    ghost few: { length attempts < 2 ^ 32 },
+    ghost few_candidates: { length candidates < 2 ^ 32 },
+}
+
+/// Events that belong together for one rule, such as all logins of one user to one machine in ten minutes.
+#[derive(Drop)]
+pub struct Candidate {
+    /// Whether the rule alerts people unconditionally.
+    pub is_mandatory: bool,
+    /// How many events must come before the one that completes a match.
+    pub at_least: u32,
+    /// What each event is for the rule, with the oldest first. See `COMPLETES`.
+    pub events: Vec<u8>,
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+
+    pub fn candidates(&self) -> &[Candidate]
+        ensures { result.now ≡ self.now.candidates }
+    {
+        &self.candidates
+    }
+
+    pub fn alerted(&self) -> &[u32]
+        ensures { result.now ≡ self.now.alerted }
+    {
+        &self.alerted
+    }
+
+    pub fn scored(&self) -> &[u32]
+        ensures { result.now ≡ self.now.scored }
+    {
+        &self.scored
+    }
+
+    pub fn stored(&self) -> &[u32]
+        ensures { result.now ≡ self.now.stored }
+    {
+        &self.stored
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch {
+        request_id,
+        attempts,
+        ended: Vec::new(),
+        is_loaded: false,
+        candidates: Vec::new(),
+        alerted: Vec::new(),
+        scored: Vec::new(),
+        stored: Vec::new(),
+    })
+}
+
+/// Asks what the rules have to look at because of the current message. If that fails, the message ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> bool
+    requires { length batch.old.ended < length batch.old.attempts }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&(batch.ended.len() as u32).to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((CANDIDATES, bytes)) => match read_candidates(bytes) {
+                Some(candidates) => {
+                    batch.is_loaded = true;
+                    batch.candidates = candidates;
+                    batch.alerted = Vec::new();
+                    batch.scored = Vec::new();
+                    batch.stored = Vec::new();
+                    return true;
+                }
+                None => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    end_message(batch, end);
+    false
+}
+
+fn read_candidates(bytes: &[u8]) -> Option<Vec<Candidate>>
+    ensures { specs.HasFew result }
+{
+    let (count, mut rest) = split_u32(bytes)?;
+    let mut candidates = Vec::new();
+    for _i in 0..count {
+        let (candidate, after) = read_candidate(rest)?;
+        candidates.push(candidate);
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(candidates)
+}
+
+fn read_candidate(bytes: &[u8]) -> Option<(Candidate, &[u8])> {
+    let (is_mandatory, bytes) = split_u8(bytes)?;
+    let (at_least, bytes) = split_u32(bytes)?;
+    let (events, bytes) = split_text(bytes)?;
+    Some((Candidate { is_mandatory: is_mandatory != 0, at_least, events: events.to_vec() }, bytes))
+}
+
+/// Sends the signal of a candidate to people. `last` is the event that completes it.
+#[partial]
+#[unconfined]
+pub fn alert(batch: &mut Batch, candidate: u32, last: usize) -> bool
+    requires { specs.IsMatch batch.old candidate last × (specs.is_mandatory_at batch.old.candidates candidate ≡ true) }
+    ensures { batch.new ≡ specs.after_telling_people result candidate batch.old }
+{
+    let is_done = hand_over(batch.request_id, ALERT, candidate, last);
+    if is_done {
+        batch.alerted.push(candidate);
+    }
+    is_done
+}
+
+/// Sends the signal of a candidate to Scoring. Storage must know of it already: if this program stops in
+/// between and another event arrives, the retry finds another match, and nothing would ever store this one.
+#[partial]
+#[unconfined]
+pub fn score(batch: &mut Batch, candidate: u32, last: usize) -> bool
+    requires { specs.IsMatch batch.old candidate last × (specs.contains candidate batch.old.stored ≡ true) }
+    ensures { batch.new ≡ specs.after_telling_scoring result candidate batch.old }
+{
+    let is_done = hand_over(batch.request_id, SCORE, candidate, last);
+    if is_done {
+        batch.scored.push(candidate);
+    }
+    is_done
+}
+
+/// Sends the signal of a candidate to Storage, with a row for each of its entities.
+#[partial]
+#[unconfined]
+pub fn store(batch: &mut Batch, candidate: u32, last: usize) -> bool
+    requires { specs.IsMatch batch.old candidate last }
+    ensures { batch.new ≡ specs.after_telling_storage result candidate batch.old }
+{
+    let is_done = hand_over(batch.request_id, STORE, candidate, last);
+    if is_done {
+        batch.stored.push(candidate);
+    }
+    is_done
+}
+
+#[partial]
+#[unconfined]
+fn hand_over(request_id: u64, call: u8, candidate: u32, last: usize) -> bool {
+    let mut call = begin_call(request_id, call);
+    call.extend_from_slice(&candidate.to_le_bytes());
+    call.extend_from_slice(&(last as u64).to_le_bytes());
+    carry_out(&call)
+}
+
+/// Reports how much was looked at. This is the last step of a message.
+#[partial]
+#[unconfined]
+pub fn count(batch: &mut Batch) -> bool
+    requires { (batch.old.is_loaded ≡ true) × (specs.is_all_handed_over batch.old ≡ true) }
+    ensures { batch.new ≡ specs.after_counting result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, COUNT));
+    if is_done {
+        end_message(batch, End::HandedOn);
+    }
+    is_done
+}
+
+/// Ends the current message without success.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    end_message(batch, End::Failed);
+}
+
+fn end_message(batch: &mut Batch, end: End)
+    ensures { batch.new ≡ specs.after_end end batch.old }
+{
+    batch.ended.push(end);
+    batch.is_loaded = false;
+}
+
+/// Tells the queue what to do with each message. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}

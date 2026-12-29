@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.spend_counter.crate.given use
+    facts-read_numbers-given, percents-highest_listed-given, percents-largest-given
+use Rattle.spend_counter.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+
+abbrev pub percents-largest {𝓁} : percents-largest-given {𝓁, _}
+percents-largest = record {
+  loop-listed = λ now. max now.largest (specs.largest now.listed-iterator) ≡ specs.largest now.percents.now;
+}
+
+abbrev pub percents-highest_listed {𝓁} : percents-highest_listed-given {𝓁, _}
+percents-highest_listed = record {
+  loop-listed = λ now.
+    max now.highest (specs.highest_listed now.percent now.listed-iterator)
+      ≡ specs.highest_listed now.percent now.percents.now;
+}
+
+abbrev pub facts-read_numbers {𝓁} : facts-read_numbers-given {𝓁, _}
+facts-read_numbers = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.FitsU32 now.all
+    × (now.bytes.now ≡ all_bytes specs.u32_bytes now.all ++ now.rest.now);
+}

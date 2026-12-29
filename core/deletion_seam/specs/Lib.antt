@@ -1,0 +1,106 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use contains, follows as storage_follows
+pub from Rattle.commit_protocol.specs use Step as StorageStep, Version
+from Rattle.commit_protocol.specs.Lemmas.Meaning use announced_in
+pub from Rattle.marking.specs use Facts as MarkFacts
+from Rattle.marking.specs use IsValid, mark
+pub from Rattle.retention.specs use Facts as RetentionFacts
+from Rattle.retention.specs use MayDelete
+
+-- ---- One raw file, from its first parser to its deletion
+
+-- What the service noted about the file: the number of a parser, the states of the records for this parser, and
+-- whether the deletion started.
+pub record Note : Type 0 where
+  seq : ℕ
+  states : List ℕ
+  is_going : Bool
+
+pub data Step : Type 0 where
+  -- A step of the protocol in `commit_trace`, for the events of the file.
+  AtStorage : StorageStep → Step
+  -- V32 was asked about this version of the file, and what it decided is noted.
+  Noted : Version → MarkFacts → Step
+  -- A person gave up on a record that no parser can read.
+  Discarded : (record_index : ℕ) → Step
+  -- V2 allowed the deletion, and the service noted that it starts.
+  Deleted : RetentionFacts → Step
+
+-- The past has the newest step first. This has the oldest first, as in `commit_trace`.
+abbrev pub at_storage : (past : List Step) → List StorageStep
+at_storage [] = []
+at_storage (AtStorage step ∷ past) = at_storage past ++ [ step ]
+at_storage (Noted _ _ ∷ past) = at_storage past
+at_storage (Discarded _ ∷ past) = at_storage past
+at_storage (Deleted _ ∷ past) = at_storage past
+
+abbrev pub discard : (record_index : ℕ) → List ℕ → List ℕ
+discard _ [] = []
+discard zero (_ ∷ states) = 2 ∷ states
+discard (suc index) (state ∷ states) = state ∷ discard index states
+
+abbrev pub note_after : MarkFacts → Note → Note
+note_after facts note =
+    cond (facts.deletion_started || ltb facts.batch_seq facts.marked_seq) note
+      (record { seq = facts.batch_seq; states = mark facts.states.now facts.parsed.now; is_going = false; })
+
+-- At first all records are pending.
+abbrev pub note : (record_count : ℕ) → (past : List Step) → Note
+note record_count [] = record { seq = 0; states = replicate record_count 0; is_going = false; }
+note record_count (AtStorage _ ∷ past) = note record_count past
+note record_count (Noted _ facts ∷ past) = note_after facts (note record_count past)
+note record_count (Discarded index ∷ past) = record {
+  seq = (note record_count past).seq;
+  states = discard index (note record_count past).states;
+  is_going = (note record_count past).is_going;
+}
+note record_count (Deleted _ ∷ past) = record {
+  seq = (note record_count past).seq;
+  states = (note record_count past).states;
+  is_going = true;
+}
+
+-- ---- What each step may rely on
+
+-- `outcome` is what a parser made of the file: 1 for each record that gave events, or else 0.
+mod _ (record_count : ℕ) (outcome : Version → List ℕ) where
+  -- The facts are about the note as it is now, because the services replace it only if it is still the one that they
+  -- looked at.
+  abbrev pub AreAbout : MarkFacts → (past : List Step) → Type 0
+  AreAbout facts past =
+      (facts.deletion_started ≡ (note record_count past).is_going)
+      × (facts.marked_seq ≡ (note record_count past).seq) × (facts.states.now ≡ (note record_count past).states)
+
+  -- A file is noted twice for each version: with nothing parsed before its events are sent to Storage, and with the
+  -- real outcome once Storage said that they are in the table.
+  abbrev pub IsAllowed : (past : List Step) → Step → Type 0
+  IsAllowed past (AtStorage step) =
+      (storage_follows (at_storage past ++ [ step ]) ≡ true)
+      × (step.kind ≡ 0 → step.version.promotion_seq ≤ (note record_count past).seq)
+  IsAllowed past (Noted version facts) =
+      IsValid facts × (length facts.states.now ≡ length facts.parsed.now)
+      × (facts.batch_seq ≡ version.promotion_seq) × AreAbout facts past
+      × ((facts.parsed.now ≡ replicate record_count 0)
+        ⊎ ((contains (announced_in (at_storage past)) version ≡ true) × (facts.parsed.now ≡ outcome version)))
+  IsAllowed past (Discarded _) = ⊤
+  IsAllowed past (Deleted facts) =
+      MayDelete facts × (facts.record_count ≡ record_count)
+      × (facts.states.now ≡ (note record_count past).states)
+
+  pub data Follows : (past : List Step) → Type 0 where
+    start : Follows []
+    next : (past : List Step) (step : Step) → Follows past → IsAllowed past step → Follows (step ∷ past)

@@ -1,0 +1,61 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+pub from Rattle.findings.specs use Finding
+
+-- The checks for silent senders, for sudden changes in volume and for slow attacks all work like this. The database has
+-- one note about each sender, source or entity. Here is the life of one note, with any number of checks at once. A
+-- check can stop after each step.
+
+pub data Step : Type 0 where
+  -- A check noted a new finding, and the time is its name.
+  Found : (at : ℕ) → Step
+  -- Every message about the signal of this finding was sent.
+  Sent : (at : ℕ) → Step
+  -- A check noted that the signal was sent.
+  Told : (at : ℕ) → Step
+  -- What was found is over.
+  Cleared : Step
+  -- A person said that nobody should look any more.
+  Retired : Step
+
+abbrev pub waiting : (at : ℕ) → Finding
+waiting at = record { found_at = at; is_told = false }
+
+-- The past has the newest step first.
+abbrev pub note : (past : List Step) → Option Finding
+note [] = None
+note (Found at ∷ _) = Some (waiting at)
+note (Sent _ ∷ past) = note past
+note (Told at ∷ _) = Some (record { found_at = at; is_told = true })
+note (Cleared ∷ _) = None
+note (Retired ∷ _) = None
+
+-- Nobody waits for the signal of what is noted.
+abbrev pub is_free : Option Finding → Bool
+is_free None = true
+is_free (Some finding) = finding.is_told
+
+abbrev pub Happened : Step → (past : List Step) → Type 0
+Happened _ [] = ⊥
+Happened step (newest ∷ past) = (newest ≡ step) ⊎ Happened step past
+
+-- The database changes a note only if it is still the one that the check has read.
+abbrev pub IsAllowed : (past : List Step) → Step → Type 0
+-- V36 and V37 answer that something is new only then. See `a_finding_is_new_only_if_nobody_waits`.
+IsAllowed past (Found _) = is_free (note past) ≡ true
+-- A check sends a signal only for a note that it has read or written.
+IsAllowed past (Sent at) = Happened (Found at) past
+IsAllowed past (Told at) = (note past ≡ Some (waiting at)) × Happened (Sent at) past
+-- Only V13 does this. See `a_silence_waits_until_it_is_told` in `silence_check`.
+IsAllowed past Cleared = is_free (note past) ≡ true
+IsAllowed _ Retired = ⊤
+
+pub data Follows : (past : List Step) → Type 0 where
+  start : Follows []
+  next : (past : List Step) (step : Step) → Follows past → IsAllowed past step → Follows (step ∷ past)

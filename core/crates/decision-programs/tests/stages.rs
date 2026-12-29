@@ -9,9 +9,12 @@ use tokio::time::timeout;
 
 #[tokio::test]
 async fn a_damaged_start_is_refused_and_the_program_goes_on() {
+    refuses_damaged_starts::<Alerting>().await;
     refuses_damaged_starts::<Batching>().await;
     refuses_damaged_starts::<Parsing>().await;
     refuses_damaged_starts::<Committing>().await;
+    refuses_damaged_starts::<Detecting>().await;
+    refuses_damaged_starts::<Scoring>().await;
 }
 
 async fn refuses_damaged_starts<S: StageLogic>() {

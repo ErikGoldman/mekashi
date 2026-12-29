@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It proves that several investigators never spend more on a case than its limit.
+rattle_library(
+    name = "case_spending",
+    deps = ["@rattle//library/std"],
+)

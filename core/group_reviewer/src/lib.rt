@@ -1,0 +1,89 @@
+//! Lets a model look at groups whose score is too low for a case, and escalates those that need one.
+//! `specs/Lib.antt` has the rules, and `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod escalation;
+mod outside;
+
+use escalation::{NextStep, next_step};
+use outside::{
+    Batch, Group, ask, claim, close, escalate, finish_batch, load, look, receive_batch, set_aside, write,
+};
+use scoring::score;
+use stages::destinations;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        while batch.ended().len() < batch.attempts().len() {
+            handle_next(&mut batch);
+        }
+        let destinations = destinations(batch.attempts(), batch.ended());
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// A group that fails does not hold back the next one.
+#[partial]
+#[unconfined]
+fn handle_next(batch: &mut Batch)
+    requires { length batch.old.ended < length batch.old.attempts }
+{
+    if load(batch) && !is_reviewed(batch) {
+        set_aside(batch);
+    }
+}
+
+/// False if the group must wait longer, or if a step failed.
+#[partial]
+#[unconfined]
+fn is_reviewed(batch: &mut Batch) -> bool
+    requires { specs.IsNewIfAny batch.old.review }
+{
+    let Some(group) = claimed_group(batch) else {
+        return false;
+    };
+    if group.has_case {
+        return close(batch);
+    }
+    let score = score(&group.counts, group.is_common);
+    let Some(review) = batch.review() else {
+        return false;
+    };
+    if score < review.investigate_at {
+        ask(batch);
+    }
+    let Some(review) = batch.review() else {
+        return false;
+    };
+    if score < review.investigate_at && review.verdict.is_none() || !write(batch, score) {
+        return false;
+    }
+    match next_step(score, review.investigate_at, review.verdict) {
+        NextStep::Investigate => escalate(batch) && close(batch),
+        NextStep::Dismiss | NextStep::LeaveUnreviewed => close(batch),
+    }
+}
+
+/// Claims the group if it is due, and looks at it.
+#[partial]
+#[unconfined]
+fn claimed_group(batch: &mut Batch) -> Option<Group>
+    requires { specs.IsNewIfAny batch.old.review }
+    ensures { specs.ShowsGroup batch.new result }
+{
+    let review = batch.review()?;
+    if review.now < review.not_before {
+        return None;
+    }
+    if !claim(batch) || !look(batch) {
+        return None;
+    }
+    batch.review()?.group
+}

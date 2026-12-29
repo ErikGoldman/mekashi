@@ -2,14 +2,18 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use siem_contracts::decisions::{
+    DecisionProgram, ProgramFailure, QueryRoute, RouteDecision, RouteFacts,
+};
 use siem_contracts::interfaces::QueryEngine;
 use siem_contracts::{
-    ErrorKind, Id, InterfaceError, Microusd, NonEmptyText, QueryEstimate, QueryPage, QueryRequest,
-    QueryStatus, Result,
+    Entity, ErrorKind, Id, InterfaceError, Microusd, NonEmptyText, QueryEstimate, QueryPage,
+    QueryRequest, QueryStatus, Result,
 };
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
+use crate::worker::QueryScope;
 use crate::{StorageWorker, WorkerSettings};
 
 const MAX_ROWS: usize = 10_000;
@@ -23,8 +27,12 @@ const KEEP_QUERIES: usize = 100;
 /// cancelled one is the end of its process.
 pub struct DuckDbEngine {
     settings: WorkerSettings,
+    route: Route,
     queries: Arc<Mutex<Queries>>,
 }
+
+/// Decides which files a query reads.
+type Route = Arc<dyn DecisionProgram<QueryRoute>>;
 
 #[derive(Default)]
 struct Queries {
@@ -45,22 +53,25 @@ enum QueryState {
 }
 
 impl DuckDbEngine {
-    pub fn new(settings: WorkerSettings) -> Self {
+    pub fn new(settings: WorkerSettings, route: Route) -> Self {
         Self {
             settings,
+            route,
             queries: Arc::default(),
         }
     }
 
-    fn start(&self, sql: String) -> Id {
+    fn start(&self, sql: String, about: Option<Entity>) -> Id {
         let id = Id::try_from(Uuid::new_v4().to_string()).expect("hex digits and hyphens");
         let mut queries = self.queries.lock().unwrap();
         queries.last_number += 1;
         let number = queries.last_number;
         let worker = StorageWorker::new(self.settings.clone());
+        let route = self.route.clone();
         let finished = self.queries.clone();
         let task = tokio::spawn(async move {
-            let state = match worker.query(&sql, MAX_ROWS).await {
+            let scope = scope(&worker, &*route, about).await;
+            let state = match worker.query(&sql, MAX_ROWS, &scope).await {
                 Ok(result) => QueryState::Succeeded(result),
                 Err(error) => QueryState::Failed(error),
             };
@@ -99,16 +110,17 @@ impl Drop for Query {
 
 #[async_trait]
 impl QueryEngine for DuckDbEngine {
-    async fn estimate(&self, _: &QueryRequest) -> Result<QueryEstimate> {
+    async fn estimate(&self, request: &QueryRequest) -> Result<QueryEstimate> {
         let worker = StorageWorker::new(self.settings.clone());
+        let scope = scope(&worker, &*self.route, request.about.clone()).await;
         Ok(QueryEstimate {
-            scanned_bytes: worker.scanned_bytes().await?,
+            scanned_bytes: worker.scanned_bytes(&scope).await?,
             cost_microusd: free(),
         })
     }
 
     async fn run(&self, request: &QueryRequest) -> Result<Id> {
-        Ok(self.start(request.sql.to_string()))
+        Ok(self.start(request.sql.to_string(), request.about.clone()))
     }
 
     async fn status(&self, query_id: &Id) -> Result<QueryStatus> {
@@ -152,6 +164,57 @@ impl QueryEngine for DuckDbEngine {
             Ok(())
         })
     }
+}
+
+/// The proved program V14 decides which files have nothing about the entity. Without an answer the query reads all.
+async fn scope(
+    worker: &StorageWorker,
+    route: &dyn DecisionProgram<QueryRoute>,
+    about: Option<Entity>,
+) -> QueryScope {
+    let skipped_files = match &about {
+        None => Vec::new(),
+        Some(entity) => files_without(worker, route, entity)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, "alarm: a query reads files that the index may know");
+                Vec::new()
+            }),
+    };
+    QueryScope {
+        about,
+        skipped_files,
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum RouteError {
+    #[error(transparent)]
+    Interface(#[from] InterfaceError),
+    #[error(transparent)]
+    Program(#[from] ProgramFailure),
+    #[error("the program decided about {reads} files and not {files}")]
+    OtherFiles { reads: usize, files: usize },
+}
+
+async fn files_without(
+    worker: &StorageWorker,
+    route: &dyn DecisionProgram<QueryRoute>,
+    entity: &Entity,
+) -> std::result::Result<Vec<String>, RouteError> {
+    let files = worker.what_is_known(entity).await?;
+    let facts = RouteFacts {
+        files: files.iter().map(|file| file.facts).collect(),
+    };
+    let RouteDecision { reads } = route.ask(&facts).await?;
+    if reads.len() != files.len() {
+        return Err(RouteError::OtherFiles {
+            reads: reads.len(),
+            files: files.len(),
+        });
+    }
+    let skipped = files.into_iter().zip(reads).filter(|(_, is_read)| !is_read);
+    Ok(skipped.map(|(file, _)| file.path).collect())
 }
 
 fn free() -> Microusd {

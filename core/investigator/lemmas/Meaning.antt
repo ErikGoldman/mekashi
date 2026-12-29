@@ -1,0 +1,224 @@
+-- What the rules of the investigator mean.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.investigating.specs use
+    CanClaim, CanPay, CanReserve, Claim, Claimed, Costs, Draft, Filed, FoundRootCause, Inconclusive, Investigation, IsOver,
+    Loaded, Settled, Open, Outcome, Phase, Saved, Told, Unfinished, after_reserving, are_backed, are_saved, in_phase, is_backed,
+    is_supported, looked, outcome, query_cost, question_cost, with_answer, with_money, with_result
+
+-- ---- V12
+
+abbrev pub Names : (query : ℕ) → List ℕ → Type 0
+Names _ [] = ⊥
+Names query (first ∷ rest) = (first ≡ query) ⊎ Names query rest
+
+abbrev pub Makes : Claim → List Claim → Type 0
+Makes _ [] = ⊥
+Makes claim (first ∷ rest) = (first ≡ claim) ⊎ Makes claim rest
+
+-- It names at least one query, and the result of each query that it names is saved.
+abbrev pub HasEvidence : Claim → (saved : ℕ) → Type 0
+HasEvidence claim saved =
+    (0 < length claim.queries) × ((query : ℕ) → Names query claim.queries → query < saved)
+
+each_is_saved : (queries : List ℕ) (saved : ℕ) → are_saved queries saved ≡ true
+    → (query : ℕ) → Names query queries → query < saved
+each_is_saved [] saved _ query none = absurd none
+each_is_saved (first ∷ rest) saved all query (inl is) = grind (all, is)
+each_is_saved (first ∷ rest) saved all query (inr later) = each_is_saved rest saved (grind (all)) query later
+
+each_has_evidence : (claims : List Claim) (saved : ℕ) → are_backed claims saved ≡ true
+    → (claim : Claim) → Makes claim claims → HasEvidence claim saved
+each_has_evidence [] saved _ claim none = absurd none
+each_has_evidence (first ∷ rest) saved all claim (inl is) =
+    subst (λ it. HasEvidence it saved) is
+      (grind (all), each_is_saved first.queries saved (grind (all)))
+each_has_evidence (first ∷ rest) saved all claim (inr later) =
+    each_has_evidence rest saved (grind (all)) claim later
+
+-- A report that is not called unfinished comes from a model, and every claim in it has evidence.
+pub every_claim_has_evidence : (draft : Option Draft) (saved : ℕ) → outcome draft saved ≢ Unfinished
+    → (report : Draft) × (draft ≡ Some report)
+      × ((claim : Claim) → Makes claim report.claims → HasEvidence claim saved)
+every_claim_has_evidence None saved counts = absurd (counts refl)
+every_claim_has_evidence (Some report) saved counts =
+    (report, refl, each_has_evidence report.claims saved (by_support (is_supported report saved) refl))
+  where
+    by_support : (is_it : Bool) → is_supported report saved ≡ is_it → are_backed report.claims saved ≡ true
+    by_support true is = grind (is)
+    by_support false is = absurd (counts (grind (is)))
+
+-- A root cause is one of the claims, so it has evidence too.
+pub a_root_cause_is_claimed : (report : Draft) (saved : ℕ) → outcome (Some report) saved ≡ FoundRootCause
+    → (report.names_cause ≡ true) × (0 < length report.claims)
+a_root_cause_is_claimed report saved found = by_support (is_supported report saved) refl report.names_cause refl
+  where
+    by_support : (is_it : Bool) → is_supported report saved ≡ is_it
+        → (names : Bool) → report.names_cause ≡ names → (report.names_cause ≡ true) × (0 < length report.claims)
+    by_support true is true names = (names, grind (is, names))
+    by_support true is false names = absurd (grind (found, is, names))
+    by_support false is _ _ = absurd (grind (found, is))
+
+-- ---- What was confirmed when an investigation is over
+
+pub data Effect : Type 0 where
+  Claims : Effect
+  -- The database said that this much was spent on the case before.
+  Looks : (reserved : ℕ) → Effect
+  -- It tried to write this into the database.
+  Reserves : (total : ℕ) → Effect
+  -- What a model or a query really cost, also if nobody heard of it.
+  Pays : (cost : ℕ) → Effect
+  Saves : Outcome → Effect
+  Files : Effect
+  Tells : Effect
+
+-- The investigation after some steps, each of which met its `requires`. The newest is first.
+pub data Reached : List Effect → Investigation → Type 0 where
+  fresh : (case : Investigation) → case.phase ≡ Loaded → Reached [] case
+  claims : (past : List Effect) (case : Investigation) → Reached past case → CanClaim case
+      → Reached (Claims ∷ past) (in_phase Claimed case)
+  takes_over : (past : List Effect) (case : Investigation) (reserved : ℕ) → Reached past case → case.phase ≡ Claimed
+      → Reached (Looks reserved ∷ past) (looked reserved Settled case)
+  opens : (past : List Effect) (case : Investigation) (reserved : ℕ) → Reached past case → case.phase ≡ Claimed
+      → Reached (Looks reserved ∷ past) (looked reserved Open case)
+  reserves : (past : List Effect) (case : Investigation) (total : ℕ) (is_done : Bool) → Reached past case
+      → CanReserve case total → Reached (Reserves total ∷ past) (after_reserving is_done total case)
+  -- `cost` is what counts. It can be more than what was really paid, and never less.
+  asks : (past : List Effect) (case : Investigation) (paid cost : ℕ) (draft : Option Draft) → Reached past case
+      → CanPay case question_cost → paid ≤ cost → cost ≤ question_cost
+      → Reached (Pays paid ∷ past) (with_answer (case.money.spent + cost) draft case)
+  queries : (past : List Effect) (case : Investigation) (paid cost saved : ℕ) → Reached past case
+      → CanPay case query_cost → paid ≤ cost → cost ≤ query_cost
+      → Reached (Pays paid ∷ past) (with_result (case.money.spent + cost) saved case)
+  saves : (past : List Effect) (case : Investigation) → Reached past case → case.phase ≡ Open
+      → Reached (Saves (outcome case.draft case.saved) ∷ past) (in_phase Saved case)
+  files : (past : List Effect) (case : Investigation) → Reached past case → case.phase ≡ Saved
+      → Reached (Files ∷ past) (in_phase Filed case)
+  tells : (past : List Effect) (case : Investigation) → Reached past case → case.phase ≡ Filed
+      → Reached (Tells ∷ past) (in_phase Told case)
+
+abbrev pub Did : Effect → List Effect → Type 0
+Did _ [] = ⊥
+Did effect (newest ∷ past) = (newest ≡ effect) ⊎ Did effect past
+
+abbrev pub paid : List Effect → ℕ
+paid [] = 0
+paid (Pays cost ∷ past) = cost + paid past
+paid (Claims ∷ past) = paid past
+paid (Looks _ ∷ past) = paid past
+paid (Reserves _ ∷ past) = paid past
+paid (Saves _ ∷ past) = paid past
+paid (Files ∷ past) = paid past
+paid (Tells ∷ past) = paid past
+
+abbrev pub spent_before : List Effect → ℕ
+spent_before [] = 0
+spent_before (Looks reserved ∷ _) = reserved
+spent_before (Pays _ ∷ past) = spent_before past
+spent_before (Claims ∷ past) = spent_before past
+spent_before (Reserves _ ∷ past) = spent_before past
+spent_before (Saves _ ∷ past) = spent_before past
+spent_before (Files ∷ past) = spent_before past
+spent_before (Tells ∷ past) = spent_before past
+
+abbrev rank : Phase → ℕ
+rank Loaded = 0
+rank Claimed = 1
+rank Settled = 2
+rank Open = 3
+rank Saved = 4
+rank Filed = 5
+rank Told = 6
+
+abbrev IsWithin : List Effect → (limit : ℕ) → Type 0
+IsWithin past limit = (paid past ≡ 0) ⊎ (spent_before past + paid past ≤ limit)
+
+abbrev IsSound : List Effect → Investigation → Type 0
+IsSound past case =
+    (1 ≤ rank case.phase → Did Claims past)
+    × (rank case.phase ≤ 1 → paid past ≡ 0)
+    × (case.phase ≡ Open → spent_before past + paid past ≤ case.money.spent)
+    × IsWithin past case.request.limit
+    × (4 ≤ rank case.phase → Did (Saves (outcome case.draft case.saved)) past)
+    × (5 ≤ rank case.phase → Did Files past)
+    × (6 ≤ rank case.phase → Did Tells past)
+
+is_sound : (past : List Effect) (case : Investigation) → Reached past case → IsSound past case
+is_sound _ case (fresh _ new) =
+    ( λ far. absurd (grind (far, new)), λ _. refl, λ is. absurd (grind (is, new)), inl refl
+    , λ far. absurd (grind (far, new)), λ far. absurd (grind (far, new)), λ far. absurd (grind (far, new)) )
+is_sound _ _ (claims past case before (is, _)) =
+    let (_, free, _, within, _, _, _) = is_sound past case before in
+    ( λ _. inl refl, λ _. free (grind (is)), λ is. absurd (grind (is)), within
+    , λ far. absurd (grind (far)), λ far. absurd (grind (far)), λ far. absurd (grind (far)) )
+is_sound _ _ (takes_over past case reserved before is) =
+    let (claim, free, _, _, _, _, _) = is_sound past case before in
+    ( λ _. inr (claim (grind (is))), λ far. absurd (grind (far)), λ is. absurd (grind (is)), inl (free (grind (is)))
+    , λ far. absurd (grind (far)), λ far. absurd (grind (far)), λ far. absurd (grind (far)) )
+is_sound _ _ (opens past case reserved before is) =
+    let (claim, free, _, _, _, _, _) = is_sound past case before in
+    ( λ _. inr (claim (grind (is))), λ far. absurd (grind (far)), λ _. grind (free (grind (is)))
+    , inl (free (grind (is)))
+    , λ far. absurd (grind (far)), λ far. absurd (grind (far)), λ far. absurd (grind (far)) )
+is_sound _ _ (reserves past case total is_done before (is, _, _)) =
+    let (claim, _, sum, within, _, _, _) = is_sound past case before in
+    ( λ far. inr (claim far), λ far. absurd (grind (far, is)), sum, within
+    , λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is)) )
+is_sound _ _ (asks past case real cost draft before (is, reserved, limited) counted few) =
+    let (claim, _, sum, _, _, _, _) = is_sound past case before in
+    ( λ far. inr (claim far), λ far. absurd (grind (far, is)), λ _. grind (sum is, counted)
+    , inr (grind (sum is, reserved, limited, counted, few))
+    , λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is)) )
+is_sound _ _ (queries past case real cost saved before (is, reserved, limited) counted few) =
+    let (claim, _, sum, _, _, _, _) = is_sound past case before in
+    ( λ far. inr (claim far), λ far. absurd (grind (far, is)), λ _. grind (sum is, counted)
+    , inr (grind (sum is, reserved, limited, counted, few))
+    , λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is)), λ far. absurd (grind (far, is)) )
+is_sound _ _ (saves past case before is) =
+    let (claim, _, _, within, _, _, _) = is_sound past case before in
+    ( λ _. inr (claim (grind (is))), λ far. absurd (grind (far)), λ is. absurd (grind (is)), within
+    , λ _. inl refl, λ far. absurd (grind (far)), λ far. absurd (grind (far)) )
+is_sound _ _ (files past case before is) =
+    let (claim, _, _, within, save, _, _) = is_sound past case before in
+    ( λ _. inr (claim (grind (is))), λ far. absurd (grind (far)), λ is. absurd (grind (is)), within
+    , λ _. inr (save (grind (is))), λ _. inl refl, λ far. absurd (grind (far)) )
+is_sound _ _ (tells past case before is) =
+    let (claim, _, _, within, save, file, _) = is_sound past case before in
+    ( λ _. inr (claim (grind (is))), λ far. absurd (grind (far)), λ is. absurd (grind (is)), within
+    , λ _. inr (save (grind (is))), λ _. inr (file (grind (is))), λ _. inl refl )
+
+-- Whatever the models want, and however often they are asked: an investigation that pays anything keeps the case within
+-- its limit, together with what was spent before.
+pub stays_within_the_limit : (past : List Effect) (case : Investigation) → Reached past case
+    → (paid past ≡ 0) ⊎ (spent_before past + paid past ≤ case.request.limit)
+stays_within_the_limit past case reached = (is_sound past case reached).3
+
+-- So that no other investigation can spend the same money again, not even if this one breaks off at any moment.
+pub every_note_covers_what_was_paid : (total : ℕ) (past : List Effect) (case : Investigation)
+    → Reached (Reserves total ∷ past) case → spent_before past + paid past ≤ total
+every_note_covers_what_was_paid total _ _ (reserves past case _ _ before (is, enough, _)) =
+    let (_, _, sum, _, _, _, _) = is_sound past case before in
+    grind (sum is, enough)
+
+-- What it means that a case is done: another one has taken it over, or its report is saved, in the history, and people
+-- were told.
+pub done_is_over : (past : List Effect) (case : Investigation) → Reached past case → IsOver case.phase
+    → Did Claims past × ((case.phase ≡ Settled)
+      ⊎ (Did (Saves (outcome case.draft case.saved)) past × Did Files past × Did Tells past))
+done_is_over past case reached (inl settled) =
+    let (claim, _, _, _, _, _, _) = is_sound past case reached in (claim (grind (settled)), inl settled)
+done_is_over past case reached (inr told) =
+    let (claim, _, _, _, save, file, tell) = is_sound past case reached in
+    (claim (grind (told)), inr (save (grind (told)), file (grind (told)), tell (grind (told))))

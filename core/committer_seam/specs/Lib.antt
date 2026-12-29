@@ -1,0 +1,47 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+pub from Rattle.commit_protocol.specs use Step, Version
+from Rattle.commit_protocol.specs use follows, seen_at
+from Rattle.commit_protocol.specs.Lemmas.Meaning use all_past
+from Rattle.committing.specs use OwnVersion, stored_at, version_of
+from Rattle.committing.specs.Lemmas.Meaning use Announced, Effect, Looked
+
+-- `committer` works on batches, and names messages by their place. `commit_trace` follows everything that happens to
+-- one key of one table, such as the events of one raw file. Here is what a run of the first means for the second.
+
+-- How often the run has looked at the table.
+abbrev pub looks : List Effect → ℕ
+looks [] = 0
+looks (Looked _ ∷ run) = looks run + 1
+looks (Announced _ ∷ run) = looks run
+
+abbrev pub or_none : Option OwnVersion → Option Version
+or_none None = None
+or_none (Some stored) = Some (version_of stored)
+
+-- Every version that the table had for the key so far. `steps` and this have the oldest first.
+abbrev pub snapshots : (steps : List Step) → List (Option Version)
+snapshots steps = all_past [ None ] steps
+
+-- What we assume of the table: each look gave what one of the snapshots until now has. A snapshot never changes. `seen`
+-- gives each look of the run the snapshot that it saw, and the message at `index` is about the key.
+abbrev pub SeesTable : (index : ℕ) → (seen : ℕ → ℕ) → (steps : List Step) → List Effect → Type 0
+SeesTable _ seen _ [] = seen 0 ≡ 0
+SeesTable index seen steps (Looked table ∷ run) =
+    (seen (looks run + 1) < length (snapshots steps))
+    × (seen_at (snapshots steps) (seen (looks run + 1)) ≡ or_none (stored_at table index))
+    × SeesTable index seen steps run
+SeesTable index seen steps (Announced _ ∷ run) = SeesTable index seen steps run
+
+-- What the run does next for the key. The kinds are those of `commit_trace`.
+abbrev pub step_of : (kind : ℕ) → (seen : ℕ → ℕ) → (run : List Effect) → Version → Step
+step_of kind seen run version = record { kind = kind; snapshot = seen (looks run); version = version; }
+
+abbrev pub MayFollow : (steps : List Step) → Step → Type 0
+MayFollow steps step = follows (steps ++ [ step ]) ≡ true

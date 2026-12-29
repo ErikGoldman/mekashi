@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It joins merges of files to commits of events.
+rattle_library(
+    name = "file_merging",
+    deps = ["@rattle//library/std"],
+)

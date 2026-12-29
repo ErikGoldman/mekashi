@@ -1,0 +1,279 @@
+//! Puts each signal into its groups, and signals that belong together into one case. `specs/Lib.antt` has the
+//! rules, and `outside.rt` the steps that reach other systems.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod calls;
+mod facts;
+mod outside;
+mod score;
+
+use calls::OWN_SIGNAL;
+use facts::{Fact, are_connected, are_one_case, contains, has_joined_all, is_finished, root};
+use outside::{
+    Batch, Parent, add, adopt, ask, count, file, find_other_cases, find_parent, finish_batch, join, keep,
+    list_members, load, look, look_for_case, open, receive_batch, review, set_aside, settle, tell,
+};
+use score::{place_in, with_one_more};
+use stages::destinations;
+
+pub use score::{Counts, score};
+
+/// Many workers can want to change the same group or case. After so many tries, the queue delivers the message
+/// again later.
+const MAX_TRIES: u32 = 20;
+
+#[partial]
+#[unconfined]
+pub fn run() {
+    while let Some(mut batch) = receive_batch() {
+        while batch.ended().len() < batch.attempts().len() {
+            handle_next(&mut batch);
+        }
+        let destinations = destinations(batch.attempts(), batch.ended());
+        if !finish_batch(batch, &destinations) {
+            return;
+        }
+    }
+}
+
+/// A signal that fails does not hold back the next one.
+#[partial]
+#[unconfined]
+fn handle_next(batch: &mut Batch)
+    requires { length batch.old.ended < length batch.old.attempts }
+{
+    if load(batch) && !hand_on(batch) {
+        set_aside(batch);
+    }
+}
+
+/// Every step can be repeated, so after a failure all of them are done again.
+#[partial]
+#[unconfined]
+fn hand_on(batch: &mut Batch) -> bool {
+    let Some(signal) = batch.signal() else {
+        return false;
+    };
+    for group in 0..signal.groups {
+        if is_counted_in(batch, group) {
+            join(batch, group);
+        }
+        if signal.needs_case {
+            open_case(batch, group);
+        }
+    }
+    for group in 0..signal.groups {
+        if !has_joined_its_groups(batch) || !look_for_case(batch, group) || !follow_up(batch, group) {
+            return false;
+        }
+    }
+    is_done(batch) && count(batch)
+}
+
+fn has_joined_its_groups(batch: &Batch) -> bool
+    ensures { specs.Tells (specs.has_joined_its_groups batch.now) result }
+{
+    match batch.signal() {
+        Some(signal) => has_joined_all(batch.log(), signal.groups),
+        None => false,
+    }
+}
+
+fn is_done(batch: &Batch) -> bool
+    ensures { specs.Tells (specs.has_finished batch.now.signal batch.now.log) result }
+{
+    match batch.signal() {
+        Some(signal) => is_finished(batch.log(), signal.needs_case, signal.groups),
+        None => false,
+    }
+}
+
+/// Counts the signal in the group, unless it was counted before.
+#[partial]
+#[unconfined]
+fn is_counted_in(batch: &mut Batch, group: u32) -> bool
+    ensures { specs.Tells (specs.is_counted batch.new group) result }
+{
+    for _try in 0..MAX_TRIES {
+        if !look(batch, group) {
+            return false;
+        }
+        if !is_known(batch, group) && ask(batch) {
+            count_once(batch);
+        }
+        if is_known(batch, group) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the last look, or the question after it, showed that the signal is counted in the group.
+fn is_known(batch: &Batch, group: u32) -> bool
+    ensures { result ≡ specs.is_counted batch.now group }
+{
+    match batch.seen() {
+        Some(seen) => seen.place == group && (seen.remembers_it || matches!(seen.is_member, Some(true))),
+        None => false,
+    }
+}
+
+/// If this fails, another worker may have changed the group, or the reply was lost. The next look tells.
+#[partial]
+#[unconfined]
+fn count_once(batch: &mut Batch) {
+    if !keep(batch) {
+        return;
+    }
+    let (Some(signal), Some(seen)) = (batch.signal(), batch.seen()) else {
+        return;
+    };
+    if seen.remembers_it || !matches!(seen.is_member, Some(false)) {
+        return;
+    }
+    let counts = with_one_more(&seen.counts, signal.severity);
+    let place = place_in(&seen.severities, signal.severity);
+    let opens_case = seen.case.is_none() && score(&counts, seen.is_common) >= signal.investigate_at;
+    add(batch, counts, place, opens_case);
+}
+
+/// Gives the group a case, unless it has one. The next look tells whether it worked.
+#[partial]
+#[unconfined]
+fn open_case(batch: &mut Batch, group: u32) {
+    for _try in 0..MAX_TRIES {
+        if !look(batch, group) {
+            return;
+        }
+        let (Some(signal), Some(seen)) = (batch.signal(), batch.seen()) else {
+            return;
+        };
+        if seen.case.is_some() || !signal.needs_case || open(batch) {
+            return;
+        }
+    }
+}
+
+/// Hands on what the last look found. Scoring never says that a group is harmless, so one without a case stays
+/// visible and waits for a review. If it needs a case, opening one has failed, and the message comes again.
+#[partial]
+#[unconfined]
+fn follow_up(batch: &mut Batch, group: u32) -> bool {
+    match seen_case(batch) {
+        None => {
+            let (Some(signal), Some(score)) = (batch.signal(), seen_score(batch, group)) else {
+                return false;
+            };
+            !signal.needs_case && contains(batch.log(), Fact::HasNoCase(group)) && review(batch, group, score)
+        }
+        Some(case) => {
+            (contains(batch.log(), Fact::Settled(group)) || connect_members(batch, group, case))
+                && connect(batch, group, OWN_SIGNAL, case)
+                && tell_of_case(batch, group, case)
+        }
+    }
+}
+
+fn seen_case(batch: &Batch) -> Option<u128> {
+    Some(batch.seen()?.case?.number)
+}
+
+fn seen_score(batch: &Batch, group: u32) -> Option<u8>
+    ensures { specs.IsScoreIfAny batch.now group result }
+{
+    let seen = batch.seen()?;
+    if seen.place != group {
+        return None;
+    }
+    Some(score(&seen.counts, seen.is_common))
+}
+
+#[partial]
+#[unconfined]
+fn tell_of_case(batch: &mut Batch, group: u32, case: u128) -> bool {
+    let Some(score) = seen_score(batch, group) else {
+        return false;
+    };
+    let root = root(batch.log(), case);
+    contains(batch.log(), Fact::Connected(group, OWN_SIGNAL)) && tell(batch, group, root, score)
+}
+
+/// Whoever opened the case may have stopped before all members were connected, so anybody does it.
+#[partial]
+#[unconfined]
+fn connect_members(batch: &mut Batch, group: u32, case: u128) -> bool {
+    if !contains(batch.log(), Fact::HasCase(group, case)) {
+        return false;
+    }
+    let Some(members) = list_members(batch, group, case) else {
+        return false;
+    };
+    for member in 0..members {
+        if !connect(batch, group, member + 1, case) {
+            return false;
+        }
+    }
+    contains(batch.log(), Fact::Listed(group, members))
+        && are_connected(batch.log(), group, members)
+        && settle(batch, group, members)
+}
+
+/// Makes one case of all cases that have this signal.
+#[partial]
+#[unconfined]
+fn connect(batch: &mut Batch, group: u32, signal: u32, case: u128) -> bool {
+    if !contains(batch.log(), Fact::HasCase(group, case)) {
+        return false;
+    }
+    let Some(others) = find_other_cases(batch, group, signal, case) else {
+        return false;
+    };
+    for place in 0..others.cases.len() {
+        merge(batch, case, others.cases[place]);
+    }
+    contains(batch.log(), Fact::HasCase(others.group, case))
+        && are_all_one_case(batch, case, &others.cases)
+        && file(batch, others, case)
+}
+
+fn are_all_one_case(batch: &Batch, case: u128, others: &[u128]) -> bool
+    ensures { result ≡ specs.are_all_one_case batch.now.log case others.now }
+{
+    for &other in others {
+        if !are_one_case(batch.log(), case, other) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Another worker can merge one of them at the same time, so this may need several tries.
+#[partial]
+#[unconfined]
+fn merge(batch: &mut Batch, a: u128, b: u128) {
+    for _try in 0..MAX_TRIES {
+        if are_one_case(batch.log(), a, b) {
+            return;
+        }
+        let a = last_parent(batch, a);
+        let b = last_parent(batch, b);
+        if a < b {
+            adopt(batch, b, a);
+        } else if b < a {
+            adopt(batch, a, b);
+        }
+    }
+}
+
+/// The case that a case was merged into in the end.
+#[partial]
+#[unconfined]
+fn last_parent(batch: &mut Batch, case: u128) -> u128 {
+    let mut last = root(batch.log(), case);
+    while let Parent::Into(parent) = find_parent(batch, last) {
+        last = parent;
+    }
+    last
+}

@@ -1,0 +1,93 @@
+//! V1. Adds a cost to the totals of a budget, and decides whether people get an alert. `specs/Lib.antt` says when.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+mod percents;
+
+use facts::{Answer, Facts, Totals, push_answer, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+use percents::reached;
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            push_answer(&mut reply, count(&facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+fn count(facts: &Facts) -> Answer
+    ensures { result ≡ specs.count facts.now }
+{
+    let before = on_day(facts.totals, facts.day);
+    let spent_today = add(before.spent_today, facts.cost);
+    let spent_this_month = add(before.spent_this_month, facts.cost);
+    let today = reached(spent_today, facts.daily_limit, &facts.percents, facts.every);
+    let this_month = reached(spent_this_month, facts.monthly_limit, &facts.percents, facts.every);
+    Answer {
+        totals: Totals {
+            day: before.day,
+            spent_today,
+            spent_this_month,
+            alerted_today: larger(before.alerted_today, today),
+            alerted_this_month: larger(before.alerted_this_month, this_month),
+        },
+        daily_alert: if today > before.alerted_today { Some(today) } else { None },
+        monthly_alert: if this_month > before.alerted_this_month { Some(this_month) } else { None },
+    }
+}
+
+/// A new day or month starts at zero. A cost that arrives late counts on the current day.
+fn on_day(totals: Totals, day: u32) -> Totals
+    ensures { result ≡ specs.on_day totals day }
+{
+    if day <= totals.day {
+        return totals;
+    }
+    let is_same_month = day / 100 == totals.day / 100;
+    Totals {
+        day,
+        spent_today: 0,
+        spent_this_month: if is_same_month { totals.spent_this_month } else { 0 },
+        alerted_today: 0,
+        alerted_this_month: if is_same_month { totals.alerted_this_month } else { 0 },
+    }
+}
+
+/// Stays at the largest value instead of overflowing.
+fn add(spent: u64, cost: u64) -> u64
+    ensures { result ≡ specs.add spent cost }
+{
+    if cost > 0xffff_ffff_ffff_ffff - spent { 0xffff_ffff_ffff_ffff } else { spent + cost }
+}
+
+fn larger(a: u32, b: u32) -> u32
+    ensures { result ≡ max a b }
+{
+    if a < b { b } else { a }
+}

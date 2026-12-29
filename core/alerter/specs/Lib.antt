@@ -1,0 +1,70 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.alerting.types use outside-Batch as Batch
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
+
+abbrev pub are_told : (channels : List ℕ) → List Bool
+are_told [] = []
+are_told (channel ∷ rest) = eqb channel 1 ∷ are_told rest
+
+abbrev pub all : List Bool → Bool
+all [] = true
+all (is_told ∷ rest) = is_told && all rest
+
+-- Without a channel nobody knows of the alert.
+abbrev pub is_known_everywhere : (told : List Bool) → Bool
+is_known_everywhere told = all told && ltb 0 (length told)
+
+-- ---- What a step changes. A step that is not confirmed never brings an alert closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = (batch.ended ≡ []) × (batch.is_loaded ≡ false)
+
+abbrev pub after_loading : (told : List Bool) → Batch → Batch
+after_loading told batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  is_loaded = true;
+  told = told;
+}
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended ++ [ end ];
+  is_loaded = false;
+  told = [];
+}
+
+abbrev pub Loads : Batch → (is_loaded : Bool) → Batch → Type 0
+Loads batch true after = after ≡ after_loading after.told batch
+Loads batch false after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+-- Nobody confirmed so far that the channel has the current alert.
+abbrev pub StillNeeds : Batch → (channel : ℕ) → Type 0
+StillNeeds batch channel = (batch.is_loaded ≡ true) × (get_elem? batch.told channel ≡ Some false)
+
+abbrev pub after_telling : (is_done : Bool) → (channel : ℕ) → Batch → Batch
+after_telling is_done channel batch = cond is_done (record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  is_loaded = batch.is_loaded;
+  told = set batch.told channel true;
+}) batch

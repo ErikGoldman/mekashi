@@ -1,0 +1,5 @@
+//! What several investigations may spend on one case. `specs/Lib.antt` says what each may do, and `lemmas/` proves what
+//! follows. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

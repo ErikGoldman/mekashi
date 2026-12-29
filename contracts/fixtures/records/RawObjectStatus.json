@@ -13,6 +13,7 @@
       },
       "newest_received_at": "2026-01-15T10:00:00.000Z",
       "record_states": "pwd",
+      "promotion_seq": 3,
       "deletion_started": false
     }
   ],
@@ -32,6 +33,7 @@
         },
         "newest_received_at": "2026-01-15T10:00:00.000Z",
         "record_states": "px",
+        "promotion_seq": 3,
         "deletion_started": false
       }
     },
@@ -49,7 +51,8 @@
           "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         },
         "newest_received_at": "2026-01-15T10:00:00.000Z",
-        "record_states": "pwd"
+        "record_states": "pwd",
+        "promotion_seq": 3
       }
     }
   ]

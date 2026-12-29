@@ -1,0 +1,107 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes, are_equal, text_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+pub from Rattle.parser_promotion.types use facts-CheckResult as CheckResult, facts-Facts as Facts
+from RattleOwnership.References use RefValue
+
+-- ---- When a parser goes live
+
+abbrev pub has_result : (check : List ℕ) → List CheckResult → Bool
+has_result _ [] = false
+has_result check (one ∷ rest) = are_equal check one.check.now || has_result check rest
+
+abbrev pub never_failed : (check : List ℕ) → List CheckResult → Bool
+never_failed _ [] = true
+never_failed check (one ∷ rest) = (not (are_equal check one.check.now) || one.passed) && never_failed check rest
+
+abbrev pub has_passed : (check : List ℕ) → List CheckResult → Bool
+has_passed check results = never_failed check results && has_result check results
+
+abbrev pub have_all_passed : (required : List (RefValue (List ℕ))) → List CheckResult → Bool
+have_all_passed [] _ = true
+have_all_passed (check ∷ rest) results = has_passed check.now results && have_all_passed rest results
+
+abbrev pub largest_seq : ℕ
+largest_seq = 18446744073709551615
+
+-- The number of the promotion, which is one higher than the last. Nothing if the parser is refused. A list without
+-- any required check is a mistake of the caller, and refuses every parser.
+abbrev pub decide : Facts → Option ℕ
+decide facts =
+    cond (ltb 0 (length facts.required) && have_all_passed facts.required facts.results
+      && ltb facts.last_promotion_seq largest_seq) (Some (facts.last_promotion_seq + 1)) None
+
+-- ---- The bytes of a request
+
+abbrev pub name_bytes : RefValue (List ℕ) → List ℕ
+name_bytes name = text_bytes name.now
+
+abbrev pub NameFits : RefValue (List ℕ) → Type 0
+NameFits name = length name.now < 2 ^ 32
+
+abbrev pub result_bytes : CheckResult → List ℕ
+result_bytes one = text_bytes one.check.now ++ [ cond one.passed 1 0 ]
+
+abbrev pub ResultFits : CheckResult → Type 0
+ResultFits one = length one.check.now < 2 ^ 32
+
+abbrev pub required_bytes : List (RefValue (List ℕ)) → List ℕ
+required_bytes required = little_endian 4 (length required) ++ all_bytes name_bytes required
+
+abbrev pub RequiredFit : List (RefValue (List ℕ)) → Type 0
+RequiredFit required = (length required < 2 ^ 32) × All NameFits required
+
+abbrev pub results_bytes : List CheckResult → List ℕ
+results_bytes results = little_endian 4 (length results) ++ all_bytes result_bytes results
+
+abbrev pub ResultsFit : List CheckResult → Type 0
+ResultsFit results = (length results < 2 ^ 32) × All ResultFits results
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    little_endian 8 facts.last_promotion_seq ++ (required_bytes facts.required ++ results_bytes facts.results)
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    (facts.last_promotion_seq < 2 ^ 64) × RequiredFit facts.required × ResultsFit facts.results
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- The bytes of the reply
+
+abbrev pub decision_bytes : Option ℕ → List ℕ
+decision_bytes None = [ 1 ]
+decision_bytes (Some promotion_seq) = 0 ∷ little_endian 8 promotion_seq
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ decision_bytes (decide facts)
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

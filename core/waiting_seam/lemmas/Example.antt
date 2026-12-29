@@ -1,0 +1,49 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.waiting_seam.specs use
+    Changed, Claimed, Closed, Does, Happened, IsNewRun, Loaded, Looked, Requested, Run, Step, Working, World, changes,
+    claim, claims, close, loads, look, looks, nothing, requests, version, works
+
+-- The assumptions can hold: run 1 looks before change 2 and closes nothing, and run 2 closes after it.
+abbrev Anybody : (run : ℕ) → Type 0
+Anybody _ = ⊤
+
+abbrev asked_once : List Step
+asked_once = Requested 1 ∷ Changed 1 ∷ []
+
+abbrev asked_twice : List Step
+asked_twice = Requested 2 ∷ Changed 2 ∷ Looked 1 ∷ Claimed 1 100 ∷ asked_once
+
+abbrev pub everything : List Step
+everything = Closed 2 ∷ Looked 2 ∷ Claimed 2 400 ∷ asked_twice
+
+first_run : Run 300 1 asked_once (Loaded 100 0) 1
+first_run = loads asked_once 100 0 (λ time was. grind (was), λ was. grind (was)) tt (λ due. grind (due))
+
+second_run : Run 300 2 asked_twice (Loaded 400 400) 3
+second_run = loads asked_twice 400 400 (λ time was. grind (was), λ was. grind (was)) tt (λ due. grind (due))
+
+pub it_can_happen : World 300 Anybody everything
+it_can_happen =
+    let one_claimed = claims asked_once 100 0 1 first_run grind refl in
+    let two_claimed = claims asked_twice 400 400 3 second_run grind refl in
+    let two_looked = looks (Claimed 2 400 ∷ asked_twice) false false 4 two_claimed in
+    let start = requests (Changed 1 ∷ []) 1 (changes [] 1 nothing) (inl refl) in
+    let one = works _ 1 (Looked 1) (works _ 1 (Claimed 1 100) start (claim 100 0 1 first_run grind refl) tt)
+          (look false false 2 one_claimed) tt in
+    let again = requests _ 2 (changes _ 2 one) (inl refl) in
+    works _ 2 (Closed 2)
+      (works _ 2 (Looked 2) (works _ 2 (Claimed 2 400) again (claim 400 400 3 second_run grind refl) tt)
+        (look false false 4 two_claimed) tt)
+      (close false 4 two_looked refl) tt

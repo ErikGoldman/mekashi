@@ -1,0 +1,75 @@
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor, text_bytes
+pub from Rattle.marking.types use facts-Facts as Facts
+from RattleOwnership.References use RefValue
+
+-- ---- What to note
+
+-- A record that a person discarded stays discarded. Any other is parsed if it gave events, and pending if not. A
+-- parsed record becomes pending again if a newer parser cannot read it, because its old events are gone then.
+abbrev pub mark : (states parsed : List ℕ) → List ℕ
+mark [] _ = []
+mark (_ ∷ _) [] = []
+mark (state ∷ states) (is_parsed ∷ parsed) = cond (eqb state 2) 2 is_parsed ∷ mark states parsed
+
+-- 0 says that a newer parser was noted already, 1 writes the states that follow, 2 says that the two are about
+-- different files, and 3 that the file is gone or about to go. All but 1 leave the note as it is.
+abbrev pub decide : Facts → List ℕ
+decide facts =
+    cond facts.deletion_started [ 3 ]
+      (cond (ltb facts.batch_seq facts.marked_seq) [ 0 ]
+        (cond (eqb (length facts.states.now) (length facts.parsed.now))
+          (1 ∷ text_bytes (mark facts.states.now facts.parsed.now)) [ 2 ]))
+
+-- ---- The bytes of a request
+
+abbrev pub are_below : (limit : ℕ) → List ℕ → Bool
+are_below _ [] = true
+are_below limit (byte ∷ rest) = ltb byte limit && are_below limit rest
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    cond facts.deletion_started 1 0 ∷ (little_endian 8 facts.marked_seq ++ (text_bytes facts.states.now
+    ++ (little_endian 8 facts.batch_seq ++ text_bytes facts.parsed.now)))
+
+-- Its numbers fit their fields, and its states are known ones.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    (facts.marked_seq < 2 ^ 64) × (length facts.states.now < 2 ^ 32) × (facts.batch_seq < 2 ^ 64)
+    × (length facts.parsed.now < 2 ^ 32) × (are_below 3 facts.states.now ≡ true)
+    × (are_below 2 facts.parsed.now ≡ true)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- What the program answers
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ decide facts
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

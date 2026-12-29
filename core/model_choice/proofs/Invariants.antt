@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.model_choice.crate.given use choose-given, facts-read_each_model-given
+use Rattle.model_choice.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+
+abbrev pub choose {𝓁} : choose-given {𝓁, _}
+choose = record {
+  loop-model = λ now.
+    (now.index + length now.model-iterator ≡ length now.facts.now.models)
+    × (specs.first_good now.facts.now now.model-iterator now.index
+      ≡ specs.first_good now.facts.now now.facts.now.models 0)
+    × ((now.is_any_usable || specs.any_usable now.facts.now now.model-iterator)
+      ≡ specs.any_usable now.facts.now now.facts.now.models)
+    × ((now.is_any_affordable || specs.any_affordable now.facts.now now.model-iterator)
+      ≡ specs.any_affordable now.facts.now now.facts.now.models);
+}
+
+abbrev pub facts-read_each_model {𝓁} : facts-read_each_model-given {𝓁, _}
+facts-read_each_model = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.ModelFits now.all
+    × (now.bytes.now ≡ all_bytes specs.model_bytes now.all ++ now.rest.now);
+}

@@ -1,0 +1,14 @@
+//! The numbers of the calls and replies between this program and its service. Rust reads this very file, so
+//! it may hold only what both languages understand.
+
+pub const LOAD: u8 = 0;
+pub const ALERT: u8 = 1;
+pub const SCORE: u8 = 2;
+pub const STORE: u8 = 3;
+pub const COUNT: u8 = 4;
+
+/// The other replies are in `stages/src/replies.rt`.
+pub const CANDIDATES: u8 = 3;
+
+/// What an event is for a rule. Every other number is an event that only counts towards the least number.
+pub const COMPLETES: u8 = 1;

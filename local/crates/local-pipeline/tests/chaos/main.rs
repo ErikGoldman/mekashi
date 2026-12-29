@@ -2,52 +2,95 @@
 //! repeated messages and messages in another order. Afterwards nothing may be lost or doubled.
 //!
 //! It uses the wiring of the real pipeline, and fails if a call between processes was not disturbed
-//! in every way. So a new stage or queue is covered without a change here.
+//! in every way. So a new stage or queue is covered without a change here. What the random runs left out gets runs
+//! that aim at it.
 //!
-//! `CHAOS_SEED=7 cargo test -p local-pipeline --test chaos` repeats one run. `make chaos` makes many
+//! `CHAOS_SEED=7 cargo test -p local-pipeline --test chaos` repeats one run, and a failure says which. `make chaos` makes many
 //! more of them, and starts at `CHAOS_FIRST_SEED`. A seed repeats almost everything: the parser runs on
 //! a thread of its own and the stages are real processes, so their timing can differ.
 
+mod alerting;
+mod detection;
+mod investigating;
 mod journal;
+mod judging;
+mod promotion;
+mod repairing;
+mod retention;
+mod reviewing;
+mod scoring;
+mod silence;
+mod slow_attacks;
+mod spending;
+mod volumes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use async_trait::async_trait;
+use budget::CostRecorder;
 use decision_programs::built_programs;
+use detect::{SilenceChecker, SlowAttackFinder, VolumeChecker};
 use futures::future::join_all;
 use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
-use local_pipeline::{LocalStage, Programs, Queues, Seams, install_local_settings};
-use parsers::{read_events, read_failures};
+use local_pipeline::{LocalStage, Programs, Queues, Seams, install_local_settings, parser_sandbox};
+use parsers::{ParserPromoter, ParserRepairer, read_events, read_failures};
+use score::GroupReviewer;
 use siem_contracts::decisions::{
-    Batching, Committing, Decision, DecisionProgram, InboxCleanup, Parsing, RawRetention,
-    StageLogic, StageProgram,
+    Alerting, Batching, CaseStatusRule, Committing, Decision, DecisionProgram, Detecting,
+    InboxCleanup, Investigating, ModelSelection, ParserPromotion, Parsing, RawRetention,
+    RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule, SpendCounter,
+    StageLogic, StageProgram, VolumeCheck,
 };
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{
-    Chaos, Coverage, Faults, Faulty, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, unpack,
+    Aim, Chaos, Coverage, Faults, Faulty, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue,
+    MemorySecrets, MemoryWebhooks, Trouble, unpack,
 };
 use siem_contracts::{
-    ActiveParser, BatchCommitted, BlobPath, Event, RawObjectRef, RawObjectStatus, SourceId,
-    SourceScope, TableName, Timestamp, kv_keys,
+    Event, Id, ParseFailure, SnapshotId, SourceId, SourceScope, TableName, Timestamp, kv_keys,
 };
-use storage::Tables;
 use storage::testing::MemoryTables;
+use storage::{Commit, Tables};
 
+use alerting::{check_alerting, enable_channels};
+use detection::{EventsInMemory, chaos_rules, check_detection, login_line};
+use investigate::Investigator;
+use investigating::{QueriesInTheLab, check_investigations, waiting_investigations};
 use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue};
+use judging::{Judge, check_verdicts};
+use promotion::{change_a_parser, check_parsers};
+use repairing::{check_repairs, waiting_repairs};
+use retention::{check_retention, check_unreadable_files, give_up_a_log};
+use reviewing::{assign_models, check_reviews, models_in_the_lab, waiting_reviews};
+use scoring::check_scoring;
+use silence::{check_silences, expect_senders};
+use slow_attacks::{WeakSignalsInMemory, check_slow_attacks, untold_slow_attacks};
+use spending::{check_spending, pay, set_budgets};
+use volumes::{VolumesInMemory, check_volumes, untold_volume_changes};
 
-const RUNS: u64 = 100;
+const RUNS: u64 = 200;
+/// Some calls, such as an escalation, do not happen in every run.
+const TRIES_TO_HIT: u64 = 50;
 const STEPS: u32 = 120;
+/// More would leave less trouble for each of them, and fewer would leave some stages without work.
+const WORKING_AT_ONCE: usize = 16;
 const TROUBLE_IN: u32 = 20;
-const HOUR_MS: i64 = 60 * 60 * 1000;
+const MINUTE_MS: i64 = 60 * 1000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
+const WAIT_FOR_MORE: Duration = Duration::from_secs(10);
 const LARGE_BODY_BYTES: usize = 200_000;
+/// Those that count logs.
+const STAGES: [&str; 3] = ["ingest", "parse", "detect"];
 const SOURCES: [&str; 2] = ["syslog", "cloudtrail"];
 
 /// What outlives every process.
@@ -57,6 +100,8 @@ struct World {
     blobs: Arc<MemoryBlobStore>,
     tables: Arc<MemoryTables>,
     queues: Queues<Arc<MemoryQueue>>,
+    secrets: Arc<MemorySecrets>,
+    webhooks: Arc<MemoryWebhooks>,
     journal: Arc<Journal>,
 }
 
@@ -65,12 +110,39 @@ enum Role {
     Endpoint,
     Stage(LocalStage),
     Sweepers,
+    SilenceChecker,
+    SlowAttackFinder,
+    VolumeChecker,
+    GroupReviewer,
+    Investigator,
+    ParserRepairer,
+    /// Makes one file of many small ones.
+    FileMerger,
+    /// Anybody who pays for something, such as a model.
+    Payer,
+    /// A person who changes parsers.
+    Promoter,
+    /// A person who closes cases.
+    Judge,
+    /// A person who gives up logs that no parser can read.
+    Cleaner,
 }
 
 enum Program {
     Endpoint(Endpoint),
     Stage(LocalStage, Box<dyn Handler>),
     Sweepers(RawSweeper, InboxSweeper),
+    SilenceChecker(SilenceChecker),
+    SlowAttackFinder(SlowAttackFinder),
+    VolumeChecker(VolumeChecker),
+    GroupReviewer(GroupReviewer),
+    Investigator(Investigator),
+    ParserRepairer(ParserRepairer),
+    FileMerger(Arc<dyn Tables>),
+    Payer(CostRecorder),
+    Promoter(ParserPromoter),
+    Judge(Judge),
+    Cleaner(Arc<dyn Kv>),
 }
 
 struct Process {
@@ -91,6 +163,7 @@ struct Run {
     world: World,
     random: fastrand::Rng,
     coverage: Coverage,
+    aim: Option<Aim>,
     trouble_in: u32,
     unsent: Vec<Log>,
     /// By record ID.
@@ -107,6 +180,8 @@ impl World {
             blobs: Arc::default(),
             tables: Arc::default(),
             queues: Queues::new(|_| Arc::default()),
+            secrets: Arc::default(),
+            webhooks: Arc::default(),
             journal: Arc::default(),
             clock,
         }
@@ -117,15 +192,56 @@ impl World {
             kv: disturbed(&self.recorded(&self.kv), &chaos, role, "kv"),
             blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "blobs"),
             clock: self.clock.clone(),
+            events: disturbed(&self.stored_events(), &chaos, role, "events"),
+            arrivals: disturbed(&self.stored_events(), &chaos, role, "arrivals"),
+            weak_signals: disturbed(
+                &Arc::new(WeakSignalsInMemory(self.tables.clone())),
+                &chaos,
+                role,
+                "weak signals",
+            ),
+            volumes: disturbed(
+                &Arc::new(VolumesInMemory(self.tables.clone())),
+                &chaos,
+                role,
+                "volumes",
+            ),
+            queries: disturbed(
+                &Arc::new(QueriesInTheLab::new(self.tables.clone())),
+                &chaos,
+                role,
+                "queries",
+            ),
             tables: disturbed(&self.recorded(&self.tables), &chaos, role, "tables"),
             queues: self
                 .recorded_queues()
                 .map(|name, queue| disturbed(queue, &chaos, role, name) as Arc<dyn Queue>),
+            secrets: disturbed(&self.secrets, &chaos, role, "secrets"),
+            webhooks: disturbed(&self.webhooks, &chaos, role, "webhooks"),
+            model_providers: models_in_the_lab(self, &chaos),
             programs: disturbed_programs(&chaos, role),
+            sandbox: parser_sandbox(env!("CARGO_BIN_EXE_local-pipeline").into()),
+            starter_rules: chaos_rules(),
+            wait_for_more: WAIT_FOR_MORE,
         };
         let program = match role {
             Role::Endpoint => Program::Endpoint(seams.endpoint()),
             Role::Stage(stage) => Program::Stage(stage, stage.start(&seams)),
+            Role::SilenceChecker => Program::SilenceChecker(seams.silence_checker()),
+            Role::SlowAttackFinder => Program::SlowAttackFinder(seams.slow_attack_finder()),
+            Role::VolumeChecker => Program::VolumeChecker(seams.volume_checker()),
+            Role::GroupReviewer => Program::GroupReviewer(seams.group_reviewer()),
+            Role::Investigator => Program::Investigator(seams.investigator()),
+            Role::ParserRepairer => Program::ParserRepairer(seams.parser_repairer()),
+            Role::FileMerger => Program::FileMerger(seams.tables.clone()),
+            Role::Payer => Program::Payer(seams.cost_recorder()),
+            Role::Promoter => Program::Promoter(seams.parser_promoter()),
+            Role::Judge => Program::Judge(Judge {
+                kv: seams.kv.clone(),
+                verdicts: seams.queues.verdicts.clone(),
+                clock: self.clock.clone(),
+            }),
+            Role::Cleaner => Program::Cleaner(seams.kv.clone()),
             Role::Sweepers => Program::Sweepers(seams.raw_sweeper(), seams.inbox_sweeper()),
         };
         Process {
@@ -133,6 +249,13 @@ impl World {
             program,
             chaos,
         }
+    }
+
+    fn stored_events(&self) -> Arc<EventsInMemory> {
+        Arc::new(EventsInMemory {
+            tables: self.tables.clone(),
+            blobs: self.blobs.clone(),
+        })
     }
 
     fn recorded<T>(&self, inner: &Arc<T>) -> Arc<Recorded<T>> {
@@ -153,29 +276,18 @@ impl World {
         Queues {
             accepted: recorded(&self.queues.accepted, |j, body| j.logs.sent(body)),
             announced: recorded(&self.queues.announced, |j, body| {
-                j.logs.file_announced(body)
+                j.logs.file_announced(body);
+                j.raw_files.announced(body);
             }),
             parsed: recorded(&self.queues.parsed, |j, body| j.commits.asked_for(body)),
             committed: recorded(&self.queues.committed, |j, body| j.commits.announced(body)),
+            signals: recorded(&self.queues.signals, |j, body| j.signals.sent(body)),
+            alerts: recorded(&self.queues.alerts, |j, body| j.alerts.sent(body)),
+            case_requests: recorded(&self.queues.case_requests, |j, body| {
+                j.investigations.requested(body)
+            }),
             ..self.queues.map(|_, queue| recorded(queue, |_, _| {}))
         }
-    }
-
-    async fn raw_objects(&self) -> Vec<RawObjectRef> {
-        let mut found = Vec::new();
-        for source_id in SOURCES.map(source) {
-            let partition = kv_keys::raw_object_statuses(&source_id);
-            let page = self.kv.query(&partition, "", None, usize::MAX).await;
-            found.extend(page.unwrap().records.iter().map(|record| {
-                let status: RawObjectStatus = serde_json::from_str(&record.value).unwrap();
-                status.raw_object
-            }));
-        }
-        found
-    }
-
-    async fn record_ids(&self, raw_object: &RawObjectRef) -> Vec<String> {
-        record_ids_in(&self.blobs.get(&raw_object.path).await.unwrap())
     }
 
     async fn visible<T, E: std::fmt::Debug>(
@@ -222,13 +334,27 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
     ) -> Arc<dyn StageProgram<S>> {
         disturbed(&Arc::new(program), chaos, role, "program")
     }
-    let real = Programs::with_stand_ins(&built_programs());
+    let real = Programs::in_folder(&built_programs());
     Programs {
+        alerter: disturb_stage(real.alerter, chaos, role),
         batcher: disturb_stage(real.batcher, chaos, role),
         parse_worker: disturb_stage(real.parse_worker, chaos, role),
         committer: disturb_stage(real.committer, chaos, role),
+        detector: disturb_stage(real.detector, chaos, role),
+        scorer: disturb_stage(real.scorer, chaos, role),
+        group_reviewer: disturb_stage(real.group_reviewer, chaos, role),
+        investigator: disturb_stage(real.investigator, chaos, role),
+        parser_repairer: disturb_stage(real.parser_repairer, chaos, role),
         retention: disturb(real.retention, chaos, role),
         cleanup: disturb(real.cleanup, chaos, role),
+        silence_check: disturb(real.silence_check, chaos, role),
+        slow_attack: disturb(real.slow_attack, chaos, role),
+        volume_check: disturb(real.volume_check, chaos, role),
+        spend_counter: disturb(real.spend_counter, chaos, role),
+        record_marker: disturb(real.record_marker, chaos, role),
+        parser_promotion: disturb(real.parser_promotion, chaos, role),
+        model_choice: disturb(real.model_choice, chaos, role),
+        case_status: disturb(real.case_status, chaos, role),
     }
 }
 
@@ -299,6 +425,31 @@ impl Process {
                     .deliver(&recorded, max_batch)
                     .await;
             }
+            Program::SilenceChecker(checker) => {
+                let _ = checker.check().await;
+            }
+            Program::SlowAttackFinder(finder) => {
+                let _ = finder.look().await;
+            }
+            Program::VolumeChecker(checker) => {
+                let _ = checker.check().await;
+            }
+            Program::FileMerger(tables) => {
+                let _ = merge_files(&**tables).await;
+            }
+            Program::GroupReviewer(reviewer) => {
+                let _ = reviewer.review_waiting().await;
+            }
+            Program::Investigator(investigator) => {
+                let _ = investigator.investigate_waiting().await;
+            }
+            Program::ParserRepairer(repairer) => {
+                let _ = repairer.repair_waiting().await;
+            }
+            Program::Payer(recorder) => pay(recorder, &world.journal.payments).await,
+            Program::Promoter(promoter) => change_a_parser(promoter).await,
+            Program::Judge(judge) => judge.close_a_case(&world.journal).await,
+            Program::Cleaner(kv) => give_up_a_log(&**kv, world).await,
             Program::Sweepers(raw, inbox) => {
                 let _ = raw.sweep().await;
                 let _ = inbox.sweep().await;
@@ -311,6 +462,23 @@ impl Process {
 struct Sent {
     record_id: String,
     log: Log,
+}
+
+/// To everybody else a merge is a commit without anything in it: the same rows are in other files.
+async fn merge_files(tables: &dyn Tables) -> siem_contracts::Result<()> {
+    for table in [TableName::Events, TableName::ParseFailures] {
+        let past = tables.commits_after(table, None).await?;
+        let merge = Commit {
+            table,
+            base: past.head,
+            files: Vec::new(),
+            rows: Vec::new(),
+            replaced_raw_objects: Vec::new(),
+            items: Vec::new(),
+        };
+        tables.commit(&merge).await?;
+    }
+    Ok(())
 }
 
 async fn send(endpoint: &Endpoint, log: &Log) -> Option<String> {
@@ -340,14 +508,19 @@ fn source(name: &str) -> SourceId {
 }
 
 impl Run {
-    async fn new(seed: u64, coverage: Coverage) -> Self {
+    async fn new(plan: &Plan, coverage: Coverage) -> Self {
         let world = World::new();
         install_local_settings(&*world.kv).await.unwrap();
         keep_raw_files_for_a_day(&*world.kv).await;
+        expect_senders(&*world.kv).await;
+        set_budgets(&*world.kv).await;
+        enable_channels(&world).await;
+        assign_models(&world).await;
         Self {
             world,
-            random: fastrand::Rng::with_seed(seed),
+            random: fastrand::Rng::with_seed(plan.seed),
             coverage,
+            aim: plan.aim.clone(),
             trouble_in: TROUBLE_IN,
             unsent: Vec::new(),
             acknowledged: HashMap::new(),
@@ -357,26 +530,39 @@ impl Run {
 
     fn start(&mut self, role: Role) -> Process {
         let seed = self.random.u64(..);
-        let chaos = Chaos::new(seed, self.trouble_in, self.coverage.clone());
+        let chaos =
+            Chaos::new(seed, self.trouble_in, self.coverage.clone()).aimed(self.aim.clone());
         self.world.start(role, Arc::new(chaos))
     }
 
-    /// Two of each stage, because a deployment can run more than one.
+    /// Two of each, because a deployment can run more than one.
     fn start_all(&mut self) -> Vec<Process> {
         let stages = LocalStage::ALL.map(Role::Stage);
         let mut roles = [stages, stages].concat();
         roles.extend([Role::Endpoint, Role::Endpoint, Role::Sweepers]);
+        roles.extend([Role::SilenceChecker, Role::SilenceChecker]);
+        roles.extend([Role::SlowAttackFinder, Role::SlowAttackFinder]);
+        roles.extend([Role::VolumeChecker, Role::VolumeChecker]);
+        roles.extend([Role::GroupReviewer, Role::GroupReviewer]);
+        roles.extend([Role::Investigator, Role::Investigator]);
+        roles.extend([Role::ParserRepairer, Role::ParserRepairer]);
         roles.into_iter().map(|role| self.start(role)).collect()
     }
 
     async fn disturb(&mut self) {
         let mut processes = self.start_all();
+        for role in [
+            Role::FileMerger,
+            Role::Payer,
+            Role::Promoter,
+            Role::Judge,
+            Role::Cleaner,
+        ] {
+            processes.extend([self.start(role), self.start(role)]);
+        }
         for _ in 0..STEPS {
             self.world.clock.advance_ms(self.random.i64(0..HOUR_MS));
             self.write_logs();
-            if self.random.u32(0..15) == 0 {
-                self.promote_a_parser_and_replay().await;
-            }
             for queue in self.world.queues.all() {
                 queue.shuffle(&mut self.random);
                 if self.random.u32(0..10) == 0 {
@@ -384,7 +570,7 @@ impl Run {
                 }
             }
             self.random.shuffle(&mut processes);
-            self.work_together(&mut processes[..4]).await;
+            self.work_together(&mut processes[..WORKING_AT_ONCE]).await;
         }
     }
 
@@ -392,16 +578,22 @@ impl Run {
     async fn recover(&mut self) {
         self.trouble_in = 0;
         self.world.clock.advance_ms(DAY_MS);
+        // The scorer makes about 40 calls for one signal, so with this much trouble some fail 20 times in a row.
+        // A stage then rightly gives them to a person, who sends them again. No other stage may give up.
+        self.world.queues.signals.resend_dead_letters();
+        self.world.queues.escalations.resend_dead_letters();
         let mut processes = self.start_all();
         for _ in 0..1_000 {
-            if self.unsent.is_empty() && self.unfinished() == 0 {
+            if self.unsent.is_empty() && self.unfinished().await == 0 {
                 return;
             }
+            // A group is reviewed again only after a few minutes, and a case is investigated again after an hour.
+            self.world.clock.advance_ms(MINUTE_MS);
             for process in processes.chunks_mut(1) {
                 self.work_together(process).await;
             }
         }
-        panic!("{} messages are never finished", self.unfinished());
+        panic!("{} things are never finished", self.unfinished().await);
     }
 
     /// Much later the temporary copies of large requests may go. No queue keeps a message that long.
@@ -416,10 +608,14 @@ impl Run {
         }
     }
 
-    /// Detections, which would read the last queue, does not exist yet.
-    fn unfinished(&self) -> usize {
+    async fn unfinished(&self) -> usize {
         let inputs = LocalStage::ALL.map(|stage| stage.input(&self.world.queues).waiting());
-        inputs.into_iter().sum()
+        inputs.into_iter().sum::<usize>()
+            + waiting_reviews(&self.world).await
+            + waiting_investigations(&self.world).await
+            + waiting_repairs(&self.world).await
+            + untold_slow_attacks(&self.world).await
+            + untold_volume_changes(&self.world).await
     }
 
     /// All calls of the given processes are mixed with each other.
@@ -444,12 +640,15 @@ impl Run {
         }
     }
 
-    /// All of them are syslog, so those of another source cannot be parsed.
+    /// All of them are syslog, so those of another source can be parsed only after a promotion.
     fn write_logs(&mut self) {
         for _ in 0..self.random.usize(0..3) {
             self.next_number += 1;
             let number = self.next_number;
-            let line = format!("<13>1 2026-01-15T10:00:00Z host app - - - log {number} ");
+            let line = match self.random.u32(0..4) {
+                0..3 => login_line(number, &mut self.random),
+                _ => format!("<13>1 2026-01-15T10:00:00Z host app - - - log {number} "),
+            };
             let mut body = line.into_bytes();
             if self.random.u32(0..8) == 0 {
                 body.resize(LARGE_BODY_BYTES, b'x');
@@ -462,41 +661,42 @@ impl Run {
         }
     }
 
-    /// The new parser has the same program under another name.
-    async fn promote_a_parser_and_replay(&mut self) {
-        let kv = &self.world.kv;
-        let source_id = source(self.random.choice(SOURCES).unwrap());
-        let record = kv.get(&kv_keys::active_parser(&source_id)).await.unwrap();
-        let mut parser: ActiveParser = serde_json::from_str(&record.value).unwrap();
-        parser.promotion_seq = parser.promotion_seq.checked_add(1).unwrap();
-        parser.parser_id = format!("parser-{}", parser.promotion_seq).parse().unwrap();
-        let value = serde_json::to_string(&parser).unwrap();
-        kv.compare_and_set(&record.key, &record.version, &value, None)
-            .await
-            .unwrap();
-        for raw_object in self.world.raw_objects().await {
-            if raw_object.source_id == source_id && self.random.bool() {
-                let message = serde_json::to_string(&raw_object).unwrap();
-                self.world.queues.announced.send(&message).await.unwrap();
-            }
-        }
-    }
-
     async fn check(&self) {
+        let not_counted = check_unreadable_files(&self.world);
         for queue in self.world.queues.all() {
-            assert_eq!(queue.dead_letters(), [], "a message was given up");
+            let is_checked = Arc::ptr_eq(queue, &self.world.queues.announced);
+            assert!(
+                is_checked || queue.dead_letters().is_empty(),
+                "a message was given up"
+            );
         }
         let events = self.world.visible(TableName::Events, read_events).await;
-        self.check_every_log_arrived(&events).await;
-        self.check_rows_match_raw_objects(&events).await;
+        let failures = self
+            .world
+            .visible(TableName::ParseFailures, read_failures)
+            .await;
+        self.check_every_log_arrived(&events, &failures);
+        self.check_rows_match_raw_objects(&events, &failures);
         self.check_versions(&events).await;
-        self.check_stats().await;
-        self.check_announcements().await;
-        self.check_raw_files_are_kept().await;
+        self.check_stats(&not_counted);
+        self.check_newest_events_were_looked_at(&events).await;
+        check_retention(&self.world, &events).await;
+        check_detection(&self.world).await;
+        check_scoring(&self.world).await;
+        check_reviews(&self.world).await;
+        check_investigations(&self.world).await;
+        check_verdicts(&self.world).await;
+        check_silences(&self.world).await;
+        check_slow_attacks(&self.world).await;
+        check_volumes(&self.world).await;
+        check_spending(&self.world).await;
+        check_alerting(&self.world);
+        check_parsers(&self.world).await;
+        check_repairs(&self.world).await;
         self.world.journal.check().await;
     }
 
-    async fn check_every_log_arrived(&self, events: &[Event]) {
+    fn check_every_log_arrived(&self, events: &[Event], failures: &[ParseFailure]) {
         let texts: HashMap<&str, &str> = events
             .iter()
             .map(|event| {
@@ -506,71 +706,95 @@ impl Run {
                 )
             })
             .collect();
-        let failures = self
-            .world
-            .visible(TableName::ParseFailures, read_failures)
-            .await;
         let failed: HashSet<&str> = failures.iter().map(|f| f.record_id.as_str()).collect();
+        let given_up = self.world.journal.raw_files.given_up();
         assert!(!self.acknowledged.is_empty());
         for (record_id, log) in &self.acknowledged {
             let number = log.number;
-            if *log.source_id == *"syslog" {
-                let text = texts.get(record_id.as_str());
-                let text = text.unwrap_or_else(|| panic!("log {number} was lost"));
-                assert!(
-                    text.starts_with(&format!("log {number}")),
-                    "log {number}: {text}"
-                );
+            if let Some(text) = texts.get(record_id.as_str()) {
+                let is_same = text.starts_with(&format!("log {number}"))
+                    || text.contains(&format!(" port {number} "));
+                assert!(is_same, "log {number}: {text}");
             } else {
-                assert!(failed.contains(record_id.as_str()), "log {number} was lost");
+                assert_ne!(*log.source_id, *"syslog", "log {number} was lost");
+                let is_known = failed.contains(record_id.as_str()) || given_up.contains(record_id);
+                assert!(is_known, "log {number} was lost");
             }
         }
     }
 
     /// A sender that repeats a request can put a record into one raw object twice, or into two of
-    /// them. Queries hide the copies. Storage must not add any of its own, and must not drop any.
-    async fn check_rows_match_raw_objects(&self, events: &[Event]) {
+    /// them. Queries hide the copies. Storage must not add any of its own, and must not drop any. A record
+    /// is an event or a failure and never both, also after a parser was repaired.
+    fn check_rows_match_raw_objects(&self, events: &[Event], failures: &[ParseFailure]) {
+        let given_up = self.world.journal.raw_files.given_up();
         let mut stored: HashMap<&str, Vec<&str>> = HashMap::new();
         for event in events {
             let records = stored.entry(&event.raw_object_id).or_default();
             records.push(&event.record_id);
         }
-        for raw_object in self.world.raw_objects().await {
-            let Some(mut stored) = stored.remove(raw_object.raw_object_id.as_str()) else {
+        for failure in failures {
+            let records = stored.entry(&failure.raw_object_id).or_default();
+            records.push(&failure.record_id);
+        }
+        for file in self.world.journal.raw_files.all() {
+            let raw_object_id = &file.reference.raw_object_id;
+            let Some(mut stored) = stored.remove(raw_object_id.as_str()) else {
                 continue;
             };
-            let mut records = self.world.record_ids(&raw_object).await;
+            let mut records = file.record_ids;
             stored.sort_unstable();
             records.sort_unstable();
-            assert_eq!(stored, records, "{:?}", raw_object.raw_object_id);
+            // Its raw file can go while a newer parser is on its way. The old failure then stays beside the event.
+            if records.iter().any(|it| given_up.contains(it)) {
+                stored.dedup();
+                records.dedup();
+            }
+            assert_eq!(stored, records, "{raw_object_id:?}");
         }
         assert!(stored.is_empty(), "rows of an unknown raw object");
     }
 
-    /// Everything that a parser staged was announced in the end, or parsed again by a newer one.
+    /// Everything that a parser staged was announced in the end, or parsed again by a newer one. The newest
+    /// can have no events, because after a rollback a parser can read less.
     async fn check_versions(&self, events: &[Event]) {
-        let mut staged = BTreeMap::new();
+        let given_up = self.world.journal.raw_files.given_up();
+        let mut newest = HashMap::new();
+        for (_, item) in self.committed_items().await {
+            let raw_object_id = item["raw_object_id"].as_str().unwrap().to_owned();
+            newest.insert(raw_object_id, item["promotion_seq"].as_u64().unwrap());
+        }
+        for event in events {
+            assert_eq!(event.promotion_seq, newest[event.raw_object_id.as_str()]);
+        }
         let page = self.world.blobs.list("staged/events/", None, usize::MAX);
         for path in page.await.unwrap().paths {
             for event in read_events(self.world.blobs.get(&path).await.unwrap()).unwrap() {
-                let newest = staged.entry(event.raw_object_id).or_insert(0);
-                *newest = event.promotion_seq.max(*newest);
+                // Its raw file can be gone before the parser tries again after a crash.
+                if given_up.contains(event.record_id.as_str()) {
+                    continue;
+                }
+                let newest = newest[event.raw_object_id.as_str()];
+                assert!(event.promotion_seq <= newest, "not the newest parser");
             }
         }
-        let visible: BTreeSet<_> = events
-            .iter()
-            .map(|event| (event.raw_object_id.clone(), event.promotion_seq))
-            .collect();
-        assert_eq!(
-            visible,
-            staged.into_iter().collect(),
-            "not the newest parser"
-        );
+    }
+
+    /// What the commits to the events table say about themselves, the oldest first.
+    async fn committed_items(&self) -> Vec<(SnapshotId, serde_json::Value)> {
+        let past = self.world.tables.commits_after(TableName::Events, None);
+        let commits = past.await.unwrap().commits.into_iter();
+        let items = commits.flat_map(|commit| {
+            let snapshot_id = commit.snapshot_id;
+            let items = commit.items.into_iter();
+            items.map(move |item| (snapshot_id.clone(), item))
+        });
+        items.collect()
     }
 
     /// A stage can stop between its result and its count. The retry then counts the log, but maybe in
-    /// another raw object or for a newer parser.
-    async fn check_stats(&self) {
+    /// another raw object or for a newer parser. It cannot count the logs of a file that is deleted by then.
+    fn check_stats(&self, not_counted: &HashSet<Id>) {
         let rows = self.world.tables.rows(TableName::StageStats);
         let mut keys = HashSet::new();
         for row in &rows {
@@ -582,83 +806,84 @@ impl Run {
             .map(|[stage, _, stat_id]| (stage, stat_id.split('-').next().unwrap()))
             .collect();
         let mut counted_logs = HashSet::new();
-        for raw_object in self.world.raw_objects().await {
-            for record_id in self.world.record_ids(&raw_object).await {
-                for stage in ["ingest", "parse"] {
-                    if counted.contains(&(stage, &raw_object.raw_object_id)) {
+        for file in self.world.journal.raw_files.all() {
+            let raw_object_id = &file.reference.raw_object_id;
+            for record_id in file.record_ids {
+                for stage in STAGES {
+                    if counted.contains(&(stage, raw_object_id))
+                        || stage == "parse" && not_counted.contains(raw_object_id)
+                    {
                         counted_logs.insert((stage, record_id.clone()));
                     }
                 }
             }
         }
         for (record_id, log) in &self.acknowledged {
-            for stage in ["ingest", "parse"] {
+            // A log that cannot be parsed gives Detection nothing to look at.
+            let is_parsed = *log.source_id == *"syslog";
+            let stages = if is_parsed { &STAGES[..] } else { &STAGES[..2] };
+            for stage in stages {
                 let is_counted = counted_logs.contains(&(stage, record_id.clone()));
                 assert!(is_counted, "{stage} did not count log {}", log.number);
             }
         }
     }
 
-    /// Later stages heard of the snapshot that holds the rows of each raw object.
-    async fn check_announcements(&self) {
-        let heard = Heard::default();
-        let committed = &self.world.queues.committed;
-        while committed.waiting() > 0 {
-            committed.deliver(&heard, 100).await.unwrap();
-        }
-        let heard = heard.0.into_inner().unwrap();
-        let past = self.world.tables.commits_after(TableName::Events, None);
+    /// Detection looked at the snapshot that holds the events of each raw object.
+    async fn check_newest_events_were_looked_at(&self, events: &[Event]) {
+        let rows = self.world.tables.rows(TableName::StageStats);
+        let looked_at = rows.iter().filter(|row| row["stage"] == "detect");
+        let looked_at: HashSet<&str> = looked_at
+            .map(|row| row["stat_id"].as_str().unwrap())
+            .collect();
         let mut newest = BTreeMap::new();
-        for commit in past.await.unwrap().commits {
-            for item in commit.items {
-                let raw_object_id = item["raw_object_id"].as_str().unwrap().to_owned();
-                newest.insert(raw_object_id, commit.snapshot_id.to_string());
-            }
+        for (snapshot_id, item) in self.committed_items().await {
+            let raw_object_id = item["raw_object_id"].as_str().unwrap().to_owned();
+            newest.insert(raw_object_id, snapshot_id.to_string());
         }
-        for expected in newest {
-            assert!(heard.contains(&expected), "{expected:?} was not announced");
-        }
-    }
-
-    async fn check_raw_files_are_kept(&self) {
-        for raw_object in self.world.raw_objects().await {
-            let path: &BlobPath = &raw_object.path;
-            assert!(self.world.blobs.get(path).await.is_ok(), "{path:?} is gone");
+        let with_events: BTreeSet<&str> = events.iter().map(|e| e.raw_object_id.as_str()).collect();
+        for raw_object_id in with_events {
+            let expected = format!("{raw_object_id}-{}", newest[raw_object_id]);
+            assert!(
+                looked_at.contains(&*expected),
+                "nobody looked at {expected}"
+            );
         }
     }
 }
 
-#[derive(Default)]
-struct Heard(std::sync::Mutex<HashSet<(String, String)>>);
+/// What a run does is almost completely clear from this.
+#[derive(Clone)]
+struct Plan {
+    seed: u64,
+    aim: Option<Aim>,
+}
 
-#[async_trait]
-impl Handler for Heard {
-    async fn handle(&self, messages: &[Message]) -> Disposition {
-        let mut heard = self.0.lock().unwrap();
-        for message in messages {
-            let committed: BatchCommitted = serde_json::from_str(&message.body).unwrap();
-            let snapshot = committed.snapshot_id.to_string();
-            heard.insert((committed.raw_object_id.to_string(), snapshot));
-        }
-        Disposition {
-            succeeded: messages.iter().map(|m| m.message_id.clone()).collect(),
-            ..Disposition::default()
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CHAOS_SEED={}", self.seed)?;
+        match &self.aim {
+            Some(Aim { seam, trouble, .. }) => write!(f, " CHAOS_AIM='{trouble:?} {seam}'"),
+            None => Ok(()),
         }
     }
 }
 
-fn run(seed: u64, coverage: &Coverage) {
+/// Returns how many raw files were deleted.
+fn run(plan: &Plan, coverage: &Coverage) -> usize {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut run = Run::new(seed, coverage.clone()).await;
+        let mut run = Run::new(plan, coverage.clone()).await;
         run.disturb().await;
         run.recover().await;
         run.clean_up().await;
         run.check().await;
-    });
+        let files = run.world.journal.raw_files.all();
+        files.iter().filter(|file| file.is_deleted).count()
+    })
 }
 
 /// A call that no run makes would otherwise go unnoticed.
@@ -668,9 +893,23 @@ fn assert_each_is_used(seams: &[String]) {
     let programs = [
         RawRetention::PROGRAM,
         InboxCleanup::PROGRAM,
+        Alerting::PROGRAM,
         Batching::PROGRAM,
         Parsing::PROGRAM,
         Committing::PROGRAM,
+        Detecting::PROGRAM,
+        Scoring::PROGRAM,
+        Reviewing::PROGRAM,
+        Investigating::PROGRAM,
+        Repairing::PROGRAM,
+        ModelSelection::PROGRAM,
+        CaseStatusRule::PROGRAM,
+        SilenceCheck::PROGRAM,
+        SlowAttackRule::PROGRAM,
+        VolumeCheck::PROGRAM,
+        SpendCounter::PROGRAM,
+        RecordMarking::PROGRAM,
+        ParserPromotion::PROGRAM,
     ];
     let programs = programs.map(|name| format!("to program: {name}"));
     let deletion = ["to blobs: blob.delete".to_owned()];
@@ -685,37 +924,93 @@ fn number_from(variable: &str) -> Option<u64> {
     Some(text.parse().expect("a number"))
 }
 
-#[test]
-fn nothing_is_lost_or_doubled_whatever_goes_wrong_between_processes() {
-    let coverage = Coverage::default();
-    if let Some(seed) = number_from("CHAOS_SEED") {
-        return run(seed, &coverage);
+fn aim_from(variable: &str) -> Option<Aim> {
+    let text = env::var(variable).ok()?;
+    let (trouble, seam) = text.split_once(' ').expect("a trouble and a call");
+    let trouble = Trouble::ALL
+        .into_iter()
+        .find(|known| format!("{known:?}") == trouble);
+    Some(Aim::new(
+        seam.to_owned(),
+        trouble.expect("a known kind of trouble"),
+    ))
+}
+
+#[derive(Default)]
+struct Outcome {
+    coverage: Coverage,
+    deleted: AtomicUsize,
+    failed: Mutex<Vec<String>>,
+}
+
+impl Outcome {
+    fn try_plan(&self, plan: &Plan) {
+        match catch_unwind(AssertUnwindSafe(|| run(plan, &self.coverage))) {
+            Ok(count) => _ = self.deleted.fetch_add(count, Ordering::Relaxed),
+            Err(_) => self.failed.lock().unwrap().push(plan.to_string()),
+        }
     }
-    let runs = number_from("CHAOS_RUNS").unwrap_or(RUNS);
-    let first_seed = number_from("CHAOS_FIRST_SEED").unwrap_or(0);
-    let next_seed = AtomicU64::new(first_seed);
-    let failed = std::sync::Mutex::new(Vec::new());
-    let threads = thread::available_parallelism().map_or(4, |count| count.get().min(8));
+
+    fn assert_all_passed(&self) {
+        let failed = self.failed.lock().unwrap();
+        assert!(failed.is_empty(), "repeat one with {failed:#?}");
+    }
+}
+
+fn for_each_in_parallel<T: Sync>(jobs: &[T], work: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let threads = thread::available_parallelism().map_or(4, |count| count.get().min(16));
     thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(|| {
-                loop {
-                    let seed = next_seed.fetch_add(1, Ordering::Relaxed);
-                    if seed >= first_seed + runs {
-                        return;
-                    }
-                    if catch_unwind(AssertUnwindSafe(|| run(seed, &coverage))).is_err() {
-                        failed.lock().unwrap().push(seed);
-                    }
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    work(job);
                 }
             });
         }
     });
-    let failed = failed.into_inner().unwrap();
-    assert!(failed.is_empty(), "repeat one with CHAOS_SEED: {failed:?}");
-    assert_each_is_used(&coverage.seams());
+}
+
+#[test]
+fn nothing_is_lost_or_doubled_whatever_goes_wrong_between_processes() {
+    let outcome = Outcome::default();
+    if let Some(seed) = number_from("CHAOS_SEED") {
+        let aim = aim_from("CHAOS_AIM");
+        run(&Plan { seed, aim }, &outcome.coverage);
+        return;
+    }
+    let runs = number_from("CHAOS_RUNS").unwrap_or(RUNS);
+    let first_seed = number_from("CHAOS_FIRST_SEED").unwrap_or(0);
+    let seeds: Vec<u64> = (first_seed..first_seed + runs).collect();
+    for_each_in_parallel(&seeds, |&seed| outcome.try_plan(&Plan { seed, aim: None }));
+    outcome.assert_all_passed();
+    assert_ne!(
+        outcome.deleted.load(Ordering::Relaxed),
+        0,
+        "no run deleted a raw file"
+    );
+    assert_each_is_used(&outcome.coverage.seams());
+
+    let gaps = outcome.coverage.gaps().into_iter();
+    let missed: Vec<(String, Trouble)> = gaps
+        .flat_map(|(seam, troubles)| troubles.into_iter().map(move |it| (seam.clone(), it)))
+        .collect();
+    for_each_in_parallel(&missed, |(seam, trouble)| {
+        for seed in first_seed..first_seed + TRIES_TO_HIT {
+            let aim = Aim::new(seam.clone(), *trouble);
+            let plan = Plan {
+                seed,
+                aim: Some(aim.clone()),
+            };
+            outcome.try_plan(&plan);
+            if aim.has_hit() {
+                return;
+            }
+        }
+    });
+    outcome.assert_all_passed();
     assert_eq!(
-        coverage.gaps(),
+        outcome.coverage.gaps(),
         [],
         "these calls were never disturbed that way"
     );

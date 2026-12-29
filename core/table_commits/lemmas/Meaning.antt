@@ -1,0 +1,315 @@
+-- What the catalog's one safe step gives the table, for any number of workers that stop at any time.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use Version, is_newest, newest, past_after, seen_at
+from Rattle.commit_protocol.specs.Lemmas.Meaning use seen_before
+from Rattle.table_commits.specs use
+    AskedToSwitch, Commit, Follows, IsAllowed, MetadataFile, Step, Wrote, WroteSettings, added_for, commit_step,
+    commits_in, current, files, has_number, head, history, is_new_number, is_switched, made_from, next, other_step,
+    start, table
+
+-- ---- Files
+
+pub commits_stay : (all : List MetadataFile) (more : MetadataFile) (file : ℕ) → file < length all
+    → commits_in (all ++ [ more ]) file ≡ commits_in all file
+commits_stay [] more file inside = absurd (grind (inside))
+commits_stay (first ∷ rest) more zero inside = refl
+commits_stay (first ∷ rest) more (suc file) inside = commits_stay rest more file (grind (inside))
+
+origin_stays : (all : List MetadataFile) (more : MetadataFile) (file : ℕ) → file < length all
+    → made_from (all ++ [ more ]) file ≡ made_from all file
+origin_stays [] more file inside = absurd (grind (inside))
+origin_stays (first ∷ rest) more zero inside = refl
+origin_stays (first ∷ rest) more (suc file) inside = origin_stays rest more file (grind (inside))
+
+pub commits_of_last : (all : List MetadataFile) (more : MetadataFile) → commits_in (all ++ [ more ]) (length all) ≡ more.1
+commits_of_last [] more = refl
+commits_of_last (first ∷ rest) more = commits_of_last rest more
+
+origin_of_last : (all : List MetadataFile) (more : MetadataFile) → made_from (all ++ [ more ]) (length all) ≡ more.0
+origin_of_last [] more = refl
+origin_of_last (first ∷ rest) more = origin_of_last rest more
+
+pub old_or_last : (all : List MetadataFile) (more : MetadataFile) (file : ℕ) → file < length (all ++ [ more ])
+    → (file < length all) ⊎ (file ≡ length all)
+old_or_last all more file inside = by_place (ltb file (length all)) refl
+  where
+    by_place : (is_old : Bool) → ltb file (length all) ≡ is_old → (file < length all) ⊎ (file ≡ length all)
+    by_place true is = inl (grind (is))
+    by_place false is = inr (grind (is, inside, lengths))
+
+number_is_new : (all : List MetadataFile) (number file : ℕ) → is_new_number number all ≡ true → file < length all
+    → head (commits_in all file) ≢ Some number
+number_is_new [] number file fresh inside = absurd (grind (inside))
+number_is_new ((origin, []) ∷ rest) number zero fresh inside = λ same. grind (same)
+number_is_new ((origin, newest_one ∷ older) ∷ rest) number zero fresh inside = λ same. grind (fresh, same)
+number_is_new (first ∷ rest) number (suc file) fresh inside =
+    number_is_new rest number file (grind (fresh)) (grind (inside))
+
+-- ---- What holds for all files
+
+-- One has the commits of the other, or one more.
+abbrev pub IsNext : (before after : List Commit) → Type 0
+IsNext before after = (after ≡ before) ⊎ ((commit : Commit) × (after ≡ commit ∷ before))
+
+abbrev pub AddsToItsOrigin : List MetadataFile → Type 0
+AddsToItsOrigin all =
+    (file : ℕ) → file < length all
+    → (made_from all file < length all) × IsNext (commits_in all (made_from all file)) (commits_in all file)
+
+abbrev pub NumbersTell : List MetadataFile → Type 0
+NumbersTell all =
+    (one other : ℕ) → one < length all → other < length all
+    → head (commits_in all one) ≡ head (commits_in all other) → commits_in all one ≡ commits_in all other
+
+still_adds : (all : List MetadataFile) (loaded : ℕ) (commits : List Commit) → loaded < length all
+    → IsNext (commits_in all loaded) commits → AddsToItsOrigin all → AddsToItsOrigin (all ++ [ (loaded, commits) ])
+still_adds all loaded commits inside is_next adds file in_all = by_place (old_or_last all (loaded, commits) file in_all)
+  where
+    more : MetadataFile
+    more = (loaded, commits)
+    by_place : (file < length all) ⊎ (file ≡ length all)
+        → (made_from (all ++ [ more ]) file < length (all ++ [ more ]))
+          × IsNext (commits_in (all ++ [ more ]) (made_from (all ++ [ more ]) file)) (commits_in (all ++ [ more ]) file)
+    by_place (inl old) =
+        let (origin_inside, was_next) = adds file old in
+        ( grind (origin_stays all more file old, origin_inside, lengths)
+        , subst (λ origin. IsNext (commits_in (all ++ [ more ]) origin) (commits_in (all ++ [ more ]) file))
+            (sym (origin_stays all more file old))
+            (subst (λ before. IsNext before (commits_in (all ++ [ more ]) file))
+              (sym (commits_stay all more (made_from all file) origin_inside))
+              (subst (IsNext (commits_in all (made_from all file))) (sym (commits_stay all more file old)) was_next)))
+    by_place (inr last) =
+        subst (λ at. (made_from (all ++ [ more ]) at < length (all ++ [ more ]))
+            × IsNext (commits_in (all ++ [ more ]) (made_from (all ++ [ more ]) at)) (commits_in (all ++ [ more ]) at))
+          (sym last)
+          ( grind (origin_of_last all more, inside, lengths)
+          , subst (λ origin. IsNext (commits_in (all ++ [ more ]) origin) (commits_in (all ++ [ more ]) (length all)))
+              (sym (origin_of_last all more))
+              (subst (λ before. IsNext before (commits_in (all ++ [ more ]) (length all)))
+                (sym (commits_stay all more loaded inside))
+                (subst (IsNext (commits_in all loaded)) (sym (commits_of_last all more)) is_next)))
+
+-- The new file is the only one with its number, or it has the commits of an old one.
+still_tell : (all : List MetadataFile) (more : MetadataFile) → NumbersTell all
+    → ((file : ℕ) → file < length all → head (commits_in all file) ≡ head more.1 → commits_in all file ≡ more.1)
+    → NumbersTell (all ++ [ more ])
+still_tell all more tell tell_new one other one_in other_in same =
+    by_place (old_or_last all more one one_in) (old_or_last all more other other_in)
+  where
+    by_place : (one < length all) ⊎ (one ≡ length all) → (other < length all) ⊎ (other ≡ length all)
+        → commits_in (all ++ [ more ]) one ≡ commits_in (all ++ [ more ]) other
+    by_place (inl one_old) (inl other_old) =
+        let a = commits_stay all more one one_old in
+        let b = commits_stay all more other other_old in
+        a ∙ tell one other one_old other_old (sym (ap head a) ∙ same ∙ ap head b) ∙ sym b
+    by_place (inl one_old) (inr other_last) =
+        let a = commits_stay all more one one_old in
+        let b = ap (commits_in (all ++ [ more ])) other_last ∙ commits_of_last all more in
+        a ∙ tell_new one one_old (sym (ap head a) ∙ same ∙ ap head b) ∙ sym b
+    by_place (inr one_last) (inl other_old) =
+        let a = ap (commits_in (all ++ [ more ])) one_last ∙ commits_of_last all more in
+        let b = commits_stay all more other other_old in
+        a ∙ sym (tell_new other other_old (sym (ap head b) ∙ sym same ∙ ap head a)) ∙ sym b
+    by_place (inr one_last) (inr other_last) = ap (commits_in (all ++ [ more ])) (one_last ∙ sym other_last)
+
+abbrev pub Holds : (past : List Step) → Type 0
+Holds past = (current past < length (files past)) × AddsToItsOrigin (files past) × NumbersTell (files past)
+
+at_start : Holds []
+at_start = (grind, adds, tell)
+  where
+    adds : AddsToItsOrigin (files [])
+    adds zero inside = (grind, inl refl)
+    adds (suc file) inside = absurd (grind (inside))
+    tell : NumbersTell (files [])
+    tell zero zero _ _ _ = refl
+    tell zero (suc other) _ inside _ = absurd (grind (inside))
+    tell (suc one) other inside _ _ = absurd (grind (inside))
+
+pub always_holds : (past : List Step) → Follows past → Holds past
+always_holds [] start = at_start
+always_holds (Wrote loaded seen commit ∷ past) (next _ _ so (inside, is_seen, is_new)) =
+    let (current_in, adds, tell) = always_holds past so in
+    let commits : List Commit = commit ∷ commits_in (files past) loaded in
+    ( grind (current_in, lengths)
+    , still_adds (files past) loaded commits inside (inr (commit, refl)) adds
+    , still_tell (files past) (loaded, commits) tell
+        (λ file in_all same. absurd (number_is_new (files past) commit.0 file is_new in_all same)))
+always_holds (WroteSettings loaded ∷ past) (next _ _ so inside) =
+    let (current_in, adds, tell) = always_holds past so in
+    ( grind (current_in, lengths)
+    , still_adds (files past) loaded (commits_in (files past) loaded) inside (inl refl) adds
+    , still_tell (files past) (loaded, commits_in (files past) loaded) tell
+        (λ file in_all same. tell file loaded in_all inside same))
+always_holds (AskedToSwitch file ∷ past) (next _ _ so inside) =
+    let (current_in, adds, tell) = always_holds past so in
+    (by_answer (is_switched past file) refl current_in, adds, tell)
+  where
+    by_answer : (is_done : Bool) → is_switched past file ≡ is_done → current past < length (files past)
+        → current (AskedToSwitch file ∷ past) < length (files past)
+    by_answer true is _ = grind (is, inside)
+    by_answer false is current_in = grind (is, current_in)
+
+-- ---- The table
+
+abbrev pub starts_with_all : (before after : List Commit) → Type 0
+starts_with_all before after = (newer : List Commit) × (after ≡ newer ++ before)
+
+same_table : (past : List Step) (loaded : ℕ) (commits : List Commit) → current past < length (files past)
+    → commits_in (files past ++ [ (loaded, commits) ]) (current past) ≡ table past
+same_table past loaded commits inside = commits_stay (files past) (loaded, commits) (current past) inside
+
+-- A refused switch changes nothing.
+pub a_refused_commit_changes_nothing : (past : List Step) (file : ℕ) → is_switched past file ≡ false
+    → table (AskedToSwitch file ∷ past) ≡ table past
+a_refused_commit_changes_nothing past file refused = grind (refused)
+
+-- Each step leaves the table as it is, or adds one commit.
+pub at_most_one_commit_more : (past : List Step) (step : Step) → Follows (step ∷ past)
+    → IsNext (table past) (table (step ∷ past))
+at_most_one_commit_more past (Wrote loaded seen commit) (next _ _ so _) =
+    inl (same_table past loaded (commit ∷ commits_in (files past) loaded) (always_holds past so).0)
+at_most_one_commit_more past (WroteSettings loaded) (next _ _ so _) =
+    inl (same_table past loaded (commits_in (files past) loaded) (always_holds past so).0)
+at_most_one_commit_more past (AskedToSwitch file) (next _ _ so inside) =
+    let (_, adds, _) = always_holds past so in
+    by_answer (is_switched past file) refl (adds file inside).1
+  where
+    by_answer : (is_done : Bool) → is_switched past file ≡ is_done
+        → IsNext (commits_in (files past) (made_from (files past) file)) (commits_in (files past) file)
+        → IsNext (table past) (table (AskedToSwitch file ∷ past))
+    by_answer true is is_next =
+        let origin : made_from (files past) file ≡ current past = grind (is) in
+        let now : table (AskedToSwitch file ∷ past) ≡ commits_in (files past) file = grind (is) in
+        subst (IsNext (table past)) (sym now)
+          (subst (λ at. IsNext (commits_in (files past) at) (commits_in (files past) file)) origin is_next)
+    by_answer false is _ = inl (a_refused_commit_changes_nothing past file is)
+
+-- No commit that anybody could see is ever lost, or changes its place.
+pub no_commit_is_lost : (past newer : List Step) → Follows (newer ++ past)
+    → starts_with_all (table past) (table (newer ++ past))
+no_commit_is_lost past [] so = ([], refl)
+no_commit_is_lost past (step ∷ newer) (next _ _ so allowed) =
+    let (added, is) = no_commit_is_lost past newer so in
+    by_step added is (at_most_one_commit_more (newer ++ past) step (next (newer ++ past) step so allowed))
+  where
+    by_step : (added : List Commit) → table (newer ++ past) ≡ added ++ table past
+        → IsNext (table (newer ++ past)) (table (step ∷ (newer ++ past)))
+        → starts_with_all (table past) (table (step ∷ (newer ++ past)))
+    by_step added is (inl same) = (added, same ∙ is)
+    by_step added is (inr (commit, more)) = (commit ∷ added, more ∙ ap (λ rest. commit ∷ rest) is)
+
+follows_until : (past newer : List Step) → Follows (newer ++ past) → Follows past
+follows_until past [] so = so
+follows_until past (step ∷ newer) (next _ _ so _) = follows_until past newer so
+
+-- A file never changes, whatever happens after it was written.
+file_stays : (past newer : List Step) (file : ℕ) → file < length (files past)
+    → (file < length (files (newer ++ past)))
+      × (commits_in (files (newer ++ past)) file ≡ commits_in (files past) file)
+      × (made_from (files (newer ++ past)) file ≡ made_from (files past) file)
+file_stays past [] file inside = (inside, refl, refl)
+file_stays past (Wrote loaded seen commit ∷ newer) file inside =
+    let (still_in, same, from_same) = file_stays past newer file inside in
+    let all : List MetadataFile = files (newer ++ past) in
+    let more : MetadataFile = (loaded, commit ∷ commits_in all loaded) in
+    ( grind (still_in, lengths)
+    , commits_stay all more file still_in ∙ same
+    , origin_stays all more file still_in ∙ from_same)
+file_stays past (WroteSettings loaded ∷ newer) file inside =
+    let (still_in, same, from_same) = file_stays past newer file inside in
+    let all : List MetadataFile = files (newer ++ past) in
+    let more : MetadataFile = (loaded, commits_in all loaded) in
+    ( grind (still_in, lengths)
+    , commits_stay all more file still_in ∙ same
+    , origin_stays all more file still_in ∙ from_same)
+file_stays past (AskedToSwitch _ ∷ newer) file inside = file_stays past newer file inside
+
+-- The committer looked at the table in the file `looked`. A worker then wrote a commit for it, and compared only the
+-- number of the newest commit. Much may have happened until the catalog was asked to switch. If it did switch, the
+-- table still had exactly the commits that the committer had seen, and now has the new one too.
+pub a_commit_is_based_on_what_the_committer_saw : (past newer : List Step) (looked loaded : ℕ) (seen : Option ℕ)
+    (commit : Commit) → Follows (newer ++ (Wrote loaded seen commit ∷ past))
+    → looked < length (files past) → head (commits_in (files past) looked) ≡ seen
+    → is_switched (newer ++ (Wrote loaded seen commit ∷ past)) (length (files past)) ≡ true
+    → (table (newer ++ (Wrote loaded seen commit ∷ past)) ≡ commits_in (files past) looked)
+      × (table (AskedToSwitch (length (files past)) ∷ (newer ++ (Wrote loaded seen commit ∷ past)))
+        ≡ commit ∷ commits_in (files past) looked)
+a_commit_is_based_on_what_the_committer_saw past newer looked loaded seen commit so looked_in saw done =
+    by_rules (follows_until (Wrote loaded seen commit ∷ past) newer so)
+  where
+    then_on : List Step
+    then_on = newer ++ (Wrote loaded seen commit ∷ past)
+    written : ℕ
+    written = length (files past)
+    by_rules : Follows (Wrote loaded seen commit ∷ past)
+        → (table then_on ≡ commits_in (files past) looked)
+          × (table (AskedToSwitch written ∷ then_on) ≡ commit ∷ commits_in (files past) looked)
+    by_rules (next _ _ before (loaded_in, compared, _)) =
+        let (_, _, tell) = always_holds past before in
+        let more : MetadataFile = (loaded, commit ∷ commits_in (files past) loaded) in
+        let (_, has, from) = file_stays (Wrote loaded seen commit ∷ past) newer written (grind (lengths)) in
+        let (_, loaded_has, _) = file_stays (Wrote loaded seen commit ∷ past) newer loaded (grind (loaded_in, lengths)) in
+        let origin : made_from (files then_on) written ≡ loaded = from ∙ origin_of_last (files past) more in
+        let is_current : current then_on ≡ loaded = grind (done, origin) in
+        let same : commits_in (files past) loaded ≡ commits_in (files past) looked =
+          tell loaded looked loaded_in looked_in (compared ∙ sym saw) in
+        let after : table (AskedToSwitch written ∷ then_on) ≡ commits_in (files then_on) written = grind (done) in
+        ( ap (commits_in (files then_on)) is_current ∙ loaded_has ∙ commits_stay (files past) more loaded loaded_in ∙ same
+        , after ∙ has ∙ commits_of_last (files past) more ∙ ap (λ older. commit ∷ older) same)
+
+-- ---- What `commit_trace` assumes of the table
+
+history_length : (raw_object : ℕ) (commits : List Commit) → length (history raw_object commits) ≡ length commits + 1
+history_length raw_object [] = refl
+history_length raw_object (commit ∷ older) = grind (history_length raw_object older, lengths)
+
+-- `before` is what the committer saw, and by the theorem above also what the table had. So a switch that adds a version
+-- for the raw object does what the protocol says of a commit, and the snapshot that the commit is based on is the newest.
+pub a_commit_keeps_to_the_protocol : (raw_object : ℕ) (before : List Commit) (commit : Commit) (version : Version)
+    → added_for raw_object commit.1 ≡ Some version
+    → (is_newest (history raw_object before) (commit_step before version).snapshot ≡ true)
+      × (history raw_object (commit ∷ before) ≡ past_after (commit_step before version) (history raw_object before))
+a_commit_keeps_to_the_protocol raw_object before commit version adds =
+    let is_last : is_newest (history raw_object before) (length before) ≡ true =
+      grind (history_length raw_object before) in
+    (is_last, grind (is_last, adds))
+
+pub a_commit_for_others_keeps_to_the_protocol : (raw_object : ℕ) (before : List Commit) (commit : Commit)
+    (version : Version) → added_for raw_object commit.1 ≡ None
+    → history raw_object (commit ∷ before) ≡ past_after (other_step version) (history raw_object before)
+a_commit_for_others_keeps_to_the_protocol raw_object before commit version none = grind (none)
+
+seen_in_longer : (raw_object : ℕ) (newer older : List Commit)
+    → (length older < length (history raw_object (newer ++ older)))
+      × (seen_at (history raw_object (newer ++ older)) (length older) ≡ newest (history raw_object older))
+seen_in_longer raw_object [] older =
+    let count = history_length raw_object older in
+    (grind (count), ap (seen_at (history raw_object older)) (grind (count)))
+seen_in_longer raw_object (commit ∷ newer) older =
+    let (inside, is) = seen_in_longer raw_object newer older in
+    ( grind (inside, lengths)
+    , seen_before (history raw_object (newer ++ older)) _ (length older) inside ∙ is)
+
+-- What a look gave stays one of the snapshots of the table, whatever happens after it.
+pub a_look_gives_a_snapshot : (raw_object : ℕ) (past newer : List Step) → Follows (newer ++ past)
+    → (length (table past) < length (history raw_object (table (newer ++ past))))
+      × (seen_at (history raw_object (table (newer ++ past))) (length (table past))
+        ≡ newest (history raw_object (table past)))
+a_look_gives_a_snapshot raw_object past newer so =
+    let (added, is) = no_commit_is_lost past newer so in
+    subst (λ now. (length (table past) < length (history raw_object now))
+        × (seen_at (history raw_object now) (length (table past)) ≡ newest (history raw_object (table past))))
+      (sym is) (seen_in_longer raw_object added (table past))

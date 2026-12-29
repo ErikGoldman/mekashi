@@ -20,9 +20,3 @@ pub joins_bytes : {A : Type 0} (item_bytes : A → List ℕ) (first : List A) (i
 joins_bytes item_bytes [] item bytes rest after is_bytes is_rest = grind (is_bytes, is_rest, append_assoc, append-nil)
 joins_bytes item_bytes (_ ∷ first) item bytes rest after is_bytes is_rest =
     grind (is_bytes, joins_bytes item_bytes first item _ rest after refl is_rest, append_assoc)
-
-pub no_more_destinations : (attempts : List ℕ) (ended : List End)
-    → length (destinations attempts ended) ≤ length attempts
-no_more_destinations [] _ = grind
-no_more_destinations (_ ∷ _) [] = grind
-no_more_destinations (_ ∷ attempts) (_ ∷ ended) = omega (no_more_destinations attempts ended)

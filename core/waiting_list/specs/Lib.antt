@@ -1,0 +1,84 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- One thing that waits for a worker, with its note in the database: a group for a review by a model, or a case for an
+-- investigation. Whoever changes the thing writes the note afterwards, and a worker changes the note only if nobody
+-- else
+-- did. Changes and runs of workers are named by numbers, and the time is in milliseconds.
+
+-- ---- What can happen
+
+pub data Step : Type 0 where
+  -- Something new belongs to the thing, such as a signal.
+  Changed : (change : ℕ) → Step
+  -- The note says that the thing waits, because of this change.
+  Requested : (change : ℕ) → Step
+  -- A worker wrote into the note that its run has begun.
+  Claimed : (run time : ℕ) → Step
+  -- The worker looked at the thing.
+  Looked : (run : ℕ) → Step
+  -- A model got the question about a group, which costs money. An investigation has many, and does not use this step.
+  Asked : (run : ℕ) → Step
+  -- The note no longer says that the thing waits.
+  Closed : (run : ℕ) → Step
+
+-- The past has the newest step first.
+abbrev pub Happened : Step → (past : List Step) → Type 0
+Happened _ [] = ⊥
+Happened step (newest ∷ past) = (newest ≡ step) ⊎ Happened step past
+
+pub data Earlier : (before now : List Step) → Type 0 where
+  same : (past : List Step) → Earlier past past
+  later : (before past : List Step) (step : Step) → Earlier before past → Earlier before (step ∷ past)
+
+-- ---- The note
+
+abbrev pub Waits : (past : List Step) → Type 0
+Waits [] = ⊥
+Waits (Requested _ ∷ _) = ⊤
+Waits (Closed _ ∷ _) = ⊥
+Waits (Changed _ ∷ past) = Waits past
+Waits (Claimed _ _ ∷ past) = Waits past
+Waits (Looked _ ∷ past) = Waits past
+Waits (Asked _ ∷ past) = Waits past
+
+-- Nobody has written into the note since this run claimed it.
+abbrev pub IsUntouched : (run : ℕ) → (past : List Step) → Type 0
+IsUntouched _ [] = ⊥
+IsUntouched run (Claimed other _ ∷ _) = other ≡ run
+IsUntouched _ (Requested _ ∷ _) = ⊥
+IsUntouched _ (Closed _ ∷ _) = ⊥
+IsUntouched run (Changed _ ∷ past) = IsUntouched run past
+IsUntouched run (Looked _ ∷ past) = IsUntouched run past
+IsUntouched run (Asked _ ∷ past) = IsUntouched run past
+
+-- ---- The rules. The interval is the least time between two runs.
+
+abbrev pub IsAllowed : (interval : ℕ) → (past : List Step) → Step → Type 0
+IsAllowed _ _ (Changed _) = ⊤
+IsAllowed _ past (Requested change) = Happened (Changed change) past
+-- The note has the time of the last claim. A run is new, because each has its own number.
+IsAllowed interval past (Claimed run time) =
+    Waits past × ((other before : ℕ) → Happened (Claimed other before) past → before + interval ≤ time)
+    × ((before : ℕ) → Happened (Claimed run before) past → ⊥)
+IsAllowed _ past (Looked run) = (time : ℕ) × Happened (Claimed run time) past
+IsAllowed _ past (Asked run) = Happened (Looked run) past × (Happened (Asked run) past → ⊥)
+IsAllowed _ past (Closed run) = Happened (Looked run) past × IsUntouched run past
+
+pub data Follows (interval : ℕ) : (past : List Step) → Type 0 where
+  start : Follows interval []
+  next : (past : List Step) (step : Step) → Follows interval past → IsAllowed interval past step
+      → Follows interval (step ∷ past)

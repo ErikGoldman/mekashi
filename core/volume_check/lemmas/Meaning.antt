@@ -1,0 +1,96 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.findings.specs.Lemmas.Meaning use an_answer_is_small, nothing_there_is_never_found
+from Rattle.volume_check.specs use
+    Facts, Finding, decide, is_drop, is_far_above_all, is_far_below, is_far_below_all, is_known, is_surge, judge
+
+-- `findings` has what holds for every such check: a finding waits until people were told, and two about one thing are
+-- apart by the pause.
+
+-- A day that is among the usual ones.
+pub data IsIn (day : ℕ) : List ℕ → Type 0 where
+  here : (days : List ℕ) → IsIn day (day ∷ days)
+  later : (other : ℕ) (days : List ℕ) → IsIn day days → IsIn day (other ∷ days)
+
+below_each : (facts : Facts) (day : ℕ) (days : List ℕ) → IsIn day days → is_far_below_all facts days ≡ true
+    → (facts.least_logs ≤ day) × (facts.logs * facts.factor < day)
+below_each facts day _ (here days) all = grind (all)
+below_each facts day _ (later other days there) all = below_each facts day days there (grind (all))
+
+above_each : (facts : Facts) (day : ℕ) (days : List ℕ) → IsIn day days → is_far_above_all facts days ≡ true
+    → day * facts.factor < facts.logs
+above_each facts day _ (here days) all = grind (all)
+above_each facts day _ (later other days there) all = above_each facts day days there (grind (all))
+
+-- One day that was as quiet is enough to say nothing, such as the same day of the week before.
+pub a_drop_is_below_every_day : (facts : Facts) (day : ℕ) → IsIn day facts.usual → is_drop facts ≡ true
+    → (facts.least_logs ≤ day) × (facts.logs * facts.factor < day)
+a_drop_is_below_every_day facts day there drop = below_each facts day facts.usual there (grind (drop))
+
+pub a_surge_is_above_every_day : (facts : Facts) (day : ℕ) → IsIn day facts.usual → is_surge facts ≡ true
+    → (facts.least_logs ≤ facts.logs) × (day * facts.factor < facts.logs)
+a_surge_is_above_every_day facts day there surge =
+    (grind (surge), above_each facts day facts.usual there (grind (surge)))
+
+pub a_new_source_is_left_alone : (facts : Facts) → length facts.usual < facts.least_days
+    → (decide facts ≢ 2) × (decide facts ≢ 3)
+a_new_source_is_left_alone facts young =
+    let unknown : is_known facts ≡ false = grind (young) in
+    let none : (is_drop facts || is_surge facts) ≡ false = grind (unknown) in
+    let quiet = subst (λ it. judge facts.finding facts.now facts.pause it ≢ 2) (sym none)
+          (nothing_there_is_never_found facts.finding facts.now facts.pause) in
+    grind (quiet, an_answer_is_small facts.finding facts.now facts.pause (is_drop facts || is_surge facts))
+
+-- ---- What is found
+
+at_least : (many factor : ℕ) → 0 < factor → many ≤ many * factor
+at_least many zero some = absurd (omega some)
+at_least many (suc factor) _ = grind
+
+never_both : (logs day factor : ℕ) → 0 < factor → logs * factor < day → day * factor < logs → ⊥
+never_both logs day factor some below above =
+    omega (at_least logs factor some, at_least day factor some, below, above)
+
+pub nothing_is_both : (facts : Facts) (day : ℕ) → IsIn day facts.usual → 0 < facts.factor → is_drop facts ≡ true
+    → is_surge facts ≡ false
+nothing_is_both facts day there some drop = by_surge (is_surge facts) refl
+  where
+    by_surge : (it : Bool) → is_surge facts ≡ it → it ≡ false
+    by_surge false _ = refl
+    by_surge true surge =
+        let below = (a_drop_is_below_every_day facts day there drop).1 in
+        let above = (a_surge_is_above_every_day facts day there surge).1 in
+        absurd (never_both facts.logs day facts.factor some below above)
+
+pub a_drop_is_found : (facts : Facts) → facts.finding ≡ None → is_drop facts ≡ true → decide facts ≡ 2
+a_drop_is_found facts none drop = grind (none, drop)
+
+pub a_surge_is_found : (facts : Facts) → facts.finding ≡ None → is_drop facts ≡ false → is_surge facts ≡ true
+    → decide facts ≡ 3
+a_surge_is_found facts none no_drop surge = grind (none, no_drop, surge)
+
+pub data Each (Holds : ℕ → Type 0) : List ℕ → Type 0 where
+  none : Each Holds []
+  more : (day : ℕ) (days : List ℕ) → Holds day → Each Holds days → Each Holds (day ∷ days)
+
+silent : (facts : Facts) (days : List ℕ) → facts.logs ≡ 0 → 0 < facts.least_logs
+    → Each (λ day. facts.least_logs ≤ day) days → is_far_below_all facts days ≡ true
+silent facts _ no_logs some none = refl
+silent facts _ no_logs some (more day days enough rest) =
+    grind (no_logs, some, enough, silent facts days no_logs some rest)
+
+-- A source that was busy each day and now sends nothing at all.
+pub a_stop_is_a_drop : (facts : Facts) → facts.logs ≡ 0 → 0 < facts.least_logs → is_known facts ≡ true
+    → Each (λ day. facts.least_logs ≤ day) facts.usual → is_drop facts ≡ true
+a_stop_is_a_drop facts no_logs some known busy = grind (known, silent facts facts.usual no_logs some busy)

@@ -1,0 +1,135 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.detecting.types use outside-Batch as Batch, outside-Candidate as Candidate
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, contains, destination, destinations
+
+-- ---- What is a signal
+
+-- Finds the first event that completes a match. `others` came before these events, and `place` is where they start.
+abbrev pub first_match : (at_least others place : ℕ) → (events : List ℕ) → Option ℕ
+first_match _ _ _ [] = None
+first_match at_least others place (event ∷ rest) =
+    cond (eqb event 1)
+      (cond (leb at_least others) (Some place) (first_match at_least others (place + 1) rest))
+      (first_match at_least (others + 1) (place + 1) rest)
+
+abbrev pub match_in : Candidate → Option ℕ
+match_in candidate = first_match candidate.at_least 0 0 candidate.events
+
+abbrev pub match_at : List Candidate → (index : ℕ) → Option ℕ
+match_at [] _ = None
+match_at (candidate ∷ _) zero = match_in candidate
+match_at (_ ∷ rest) (suc index) = match_at rest index
+
+abbrev pub is_mandatory_at : List Candidate → (index : ℕ) → Bool
+is_mandatory_at [] _ = false
+is_mandatory_at (candidate ∷ _) zero = candidate.is_mandatory
+is_mandatory_at (_ ∷ rest) (suc index) = is_mandatory_at rest index
+
+abbrev pub HasFew : Option (List Candidate) → Type 0
+HasFew None = ⊤
+HasFew (Some candidates) = length candidates < 2 ^ 32
+
+-- ---- What a step changes. A step that is not confirmed never brings a message closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = (batch.ended ≡ []) × (batch.is_loaded ≡ false)
+
+abbrev pub after_loading : List Candidate → Batch → Batch
+after_loading candidates batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  is_loaded = true;
+  candidates = candidates;
+  alerted = [];
+  scored = [];
+  stored = [];
+}
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended ++ [ end ];
+  is_loaded = false;
+  candidates = batch.candidates;
+  alerted = batch.alerted;
+  scored = batch.scored;
+  stored = batch.stored;
+}
+
+abbrev pub Loads : Batch → (is_loaded : Bool) → Batch → Type 0
+Loads batch true after = after ≡ after_loading after.candidates batch
+Loads batch false after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+-- Only a real match becomes a signal.
+abbrev pub IsMatch : Batch → (index last : ℕ) → Type 0
+IsMatch batch index last = (batch.is_loaded ≡ true) × (match_at batch.candidates index ≡ Some last)
+
+abbrev pub after_telling : (alerted scored stored : List ℕ) → Batch → Batch
+after_telling alerted scored stored batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = batch.ended;
+  is_loaded = batch.is_loaded;
+  candidates = batch.candidates;
+  alerted = alerted;
+  scored = scored;
+  stored = stored;
+}
+
+abbrev pub after_alert : (index : ℕ) → Batch → Batch
+after_alert index batch = after_telling (batch.alerted ++ [ index ]) batch.scored batch.stored batch
+
+abbrev pub after_score : (index : ℕ) → Batch → Batch
+after_score index batch = after_telling batch.alerted (batch.scored ++ [ index ]) batch.stored batch
+
+abbrev pub after_store : (index : ℕ) → Batch → Batch
+after_store index batch = after_telling batch.alerted batch.scored (batch.stored ++ [ index ]) batch
+
+abbrev pub after_telling_people : (is_done : Bool) → (index : ℕ) → Batch → Batch
+after_telling_people is_done index batch = cond is_done (after_alert index batch) batch
+
+abbrev pub after_telling_scoring : (is_done : Bool) → (index : ℕ) → Batch → Batch
+after_telling_scoring is_done index batch = cond is_done (after_score index batch) batch
+
+abbrev pub after_telling_storage : (is_done : Bool) → (index : ℕ) → Batch → Batch
+after_telling_storage is_done index batch = cond is_done (after_store index batch) batch
+
+abbrev pub has_reached_all : Batch → (index : ℕ) → (match : Option ℕ) → Bool
+has_reached_all _ _ None = true
+has_reached_all batch index (Some _) =
+    (not (is_mandatory_at batch.candidates index) || contains index batch.alerted)
+    && (contains index batch.scored && contains index batch.stored)
+
+abbrev pub is_handed_over : Batch → (index : ℕ) → Bool
+is_handed_over batch index = has_reached_all batch index (match_at batch.candidates index)
+
+abbrev pub are_handed_over : Batch → (count : ℕ) → Bool
+are_handed_over _ zero = true
+are_handed_over batch (suc count) = are_handed_over batch count && is_handed_over batch count
+
+abbrev pub is_all_handed_over : Batch → Bool
+is_all_handed_over batch = are_handed_over batch (length batch.candidates)
+
+abbrev pub TellsAllHandedOver : Batch → Bool → Type 0
+TellsAllHandedOver batch true = is_all_handed_over batch ≡ true
+TellsAllHandedOver _ false = ⊤
+
+abbrev pub after_counting : (is_done : Bool) → Batch → Batch
+after_counting is_done batch = cond is_done (after_end HandedOn batch) batch

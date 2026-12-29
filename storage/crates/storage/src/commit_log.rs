@@ -63,10 +63,6 @@ impl<I> CommitLog<I> {
             }),
         }
     }
-
-    pub(crate) fn table(&self) -> TableName {
-        self.table
-    }
 }
 
 impl<I: Item> CommitLog<I> {

@@ -1,0 +1,146 @@
+-- No change is missed, however scorers and workers interleave. And a group that changes all the time costs one question
+-- per interval at most.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.waiting_list.specs use
+    Asked, Changed, Claimed, Closed, Earlier, Follows, Happened, IsAllowed, IsUntouched, Looked, Requested, Step, Waits,
+    later, next, same, start
+from Rattle.waiting_list.specs.Lemmas.Past use either_first, follows_earlier, further, still_happened, was_allowed
+
+-- ---- No change is missed
+
+-- A run that is over looked at the group after this change.
+abbrev pub IsHandled : (change : ℕ) → (past : List Step) → Type 0
+IsHandled change past =
+    (run : ℕ) × (look : List Step) × Earlier (Looked run ∷ look) past × Happened (Changed change) look
+    × Happened (Closed run) past
+
+abbrev WasAskedBefore : (interval change run : ℕ) → (past : List Step) → Type 0
+WasAskedBefore interval change run past =
+    (time : ℕ) × (before : List Step) × Earlier (Claimed run time ∷ before) past
+    × Happened (Requested change) before × IsAllowed interval before (Claimed run time)
+
+-- Whoever asked before an untouched claim, asked before the claim itself.
+asked_before : (interval change run : ℕ) (past : List Step) → Follows interval past → IsUntouched run past
+    → Happened (Requested change) past → WasAskedBefore interval change run past
+asked_before interval change run _ start none _ = absurd none
+asked_before interval change run _ (next past (Claimed other time) so allowed) is (inl wrong) = absurd (grind (wrong))
+asked_before interval change run _ (next past (Claimed other time) so allowed) is (inr was) =
+    subst (λ it. WasAskedBefore interval change it (Claimed other time ∷ past)) is
+      (time, past, same (Claimed other time ∷ past), was, allowed)
+asked_before interval change run _ (next past (Requested _) so _) none _ = absurd none
+asked_before interval change run _ (next past (Closed _) so _) none _ = absurd none
+asked_before interval change run _ (next past (Changed x) so _) is (inl wrong) = absurd (grind (wrong))
+asked_before interval change run _ (next past (Changed x) so _) is (inr was) =
+    let (time, before, then, asked, rule) = asked_before interval change run past so is was in
+    (time, before, later _ past (Changed x) then, asked, rule)
+asked_before interval change run _ (next past (Looked x) so _) is (inl wrong) = absurd (grind (wrong))
+asked_before interval change run _ (next past (Looked x) so _) is (inr was) =
+    let (time, before, then, asked, rule) = asked_before interval change run past so is was in
+    (time, before, later _ past (Looked x) then, asked, rule)
+asked_before interval change run _ (next past (Asked x) so _) is (inl wrong) = absurd (grind (wrong))
+asked_before interval change run _ (next past (Asked x) so _) is (inr was) =
+    let (time, before, then, asked, rule) = asked_before interval change run past so is was in
+    (time, before, later _ past (Asked x) then, asked, rule)
+
+closing_covers : (interval change run : ℕ) (past : List Step) → Follows interval past
+    → IsAllowed interval past (Closed run) → Happened (Requested change) past
+    → IsHandled change (Closed run ∷ past)
+closing_covers interval change run past so (had_looked, untouched) was =
+    let (time, before, claim_then, asked, (_, _, is_new)) = asked_before interval change run past so untouched was in
+    let (look, look_then, (at, claimed)) = was_allowed interval (Looked run) past so had_looked in
+    let look_first = further look (Looked run ∷ look) past (later look look (Looked run) (same look)) look_then in
+    let before_so = follows_earlier interval before past
+          (further before (Claimed run time ∷ before) past (later before before (Claimed run time) (same before))
+            claim_then) so in
+    let (change_at, change_then, has_changed) = was_allowed interval (Requested change) before before_so asked in
+    let changed_before = still_happened (Changed change) change_at before
+          (further change_at (Requested change ∷ change_at) before
+            (later change_at change_at (Requested change) (same change_at)) change_then) has_changed in
+    ( run, look, later _ past (Closed run) look_then
+    , elim (either_first look (Claimed run time ∷ before) past look_first claim_then)
+        [ inl look_was_first ↦ too_early time before look at claimed is_new changed_before look_was_first
+        | inr claim_was_first ↦ still_happened (Changed change) (Claimed run time ∷ before) look claim_was_first
+            (inr changed_before) ]
+    , inl refl )
+  where
+    -- A look follows its claim, and there was only this one.
+    too_early : (time : ℕ) (before look : List Step) (at : ℕ) → Happened (Claimed run at) look
+        → ((earlier : ℕ) → Happened (Claimed run earlier) before → ⊥) → Happened (Changed change) before
+        → Earlier look (Claimed run time ∷ before) → Happened (Changed change) look
+    too_early time before _ at claimed is_new changed (same _) = inr changed
+    too_early time before look at claimed is_new changed (later _ _ _ then) =
+        absurd (is_new at (still_happened (Claimed run at) look before then claimed))
+
+still_handled : (change : ℕ) (past : List Step) (step : Step) → IsHandled change past → IsHandled change (step ∷ past)
+still_handled change past step (run, look, then, changed, closed) =
+    (run, look, later _ past step then, changed, inr closed)
+
+pub no_change_is_missed : (interval change : ℕ) (past : List Step) → Follows interval past
+    → Happened (Requested change) past → (Waits past → ⊥) → IsHandled change past
+no_change_is_missed interval change _ start none _ = absurd none
+no_change_is_missed interval change _ (next past (Requested x) so _) _ over = absurd (over tt)
+no_change_is_missed interval change _ (next past (Closed run) so allowed) (inl wrong) _ = absurd (grind (wrong))
+no_change_is_missed interval change _ (next past (Closed run) so allowed) (inr was) _ =
+    closing_covers interval change run past so allowed was
+no_change_is_missed interval change _ (next past (Changed x) so _) (inl wrong) _ = absurd (grind (wrong))
+no_change_is_missed interval change _ (next past (Changed x) so _) (inr was) over =
+    still_handled change past (Changed x) (no_change_is_missed interval change past so was over)
+no_change_is_missed interval change _ (next past (Claimed x at) so _) (inl wrong) _ = absurd (grind (wrong))
+no_change_is_missed interval change _ (next past (Claimed x at) so _) (inr was) over =
+    still_handled change past (Claimed x at) (no_change_is_missed interval change past so was over)
+no_change_is_missed interval change _ (next past (Looked x) so _) (inl wrong) _ = absurd (grind (wrong))
+no_change_is_missed interval change _ (next past (Looked x) so _) (inr was) over =
+    still_handled change past (Looked x) (no_change_is_missed interval change past so was over)
+no_change_is_missed interval change _ (next past (Asked x) so _) (inl wrong) _ = absurd (grind (wrong))
+no_change_is_missed interval change _ (next past (Asked x) so _) (inr was) over =
+    still_handled change past (Asked x) (no_change_is_missed interval change past so was over)
+
+-- ---- Questions are apart
+
+pub claims_are_apart : (interval a b at_a at_b : ℕ) (past : List Step) → Follows interval past → a ≢ b
+    → Happened (Claimed a at_a) past → Happened (Claimed b at_b) past
+    → (at_a + interval ≤ at_b) ⊎ (at_b + interval ≤ at_a)
+claims_are_apart interval a b at_a at_b _ start _ none _ = absurd none
+claims_are_apart interval a b at_a at_b _ (next past step so allowed) other (inl is_a) (inl is_b) =
+    absurd (other (grind (is_a, is_b)))
+claims_are_apart interval a b at_a at_b _ (next past step so allowed) other (inl is_a) (inr was_b) =
+    inr ((subst (IsAllowed interval past) is_a allowed).1 b at_b was_b)
+claims_are_apart interval a b at_a at_b _ (next past step so allowed) other (inr was_a) (inl is_b) =
+    inl ((subst (IsAllowed interval past) is_b allowed).1 a at_a was_a)
+claims_are_apart interval a b at_a at_b _ (next past step so allowed) other (inr was_a) (inr was_b) =
+    claims_are_apart interval a b at_a at_b past so other was_a was_b
+
+abbrev pub WasClaimedAt : (run time : ℕ) → (past : List Step) → Type 0
+WasClaimedAt run time past = Happened (Claimed run time) past
+
+claimed_at : (interval run : ℕ) (past : List Step) → Follows interval past → Happened (Asked run) past
+    → (time : ℕ) × WasClaimedAt run time past
+claimed_at interval run past so asked =
+    let (before, then, (had_looked, _)) = was_allowed interval (Asked run) past so asked in
+    let before_first = further before (Asked run ∷ before) past (later before before (Asked run) (same before)) then in
+    let before_so = follows_earlier interval before past before_first so in
+    let (look, look_then, (time, claimed)) = was_allowed interval (Looked run) before before_so had_looked in
+    let look_first = further look (Looked run ∷ look) before (later look look (Looked run) (same look)) look_then in
+    (time, still_happened (Claimed run time) look past (further look before past look_first before_first) claimed)
+
+-- Two questions about one group belong to claims that are at least the interval apart. Each claim has one question.
+pub questions_are_apart : (interval a b : ℕ) (past : List Step) → Follows interval past → a ≢ b
+    → Happened (Asked a) past → Happened (Asked b) past
+    → (at_a : ℕ) × (at_b : ℕ) × WasClaimedAt a at_a past × WasClaimedAt b at_b past
+      × ((at_a + interval ≤ at_b) ⊎ (at_b + interval ≤ at_a))
+questions_are_apart interval a b past so other asked_a asked_b =
+    let (at_a, claimed_a) = claimed_at interval a past so asked_a in
+    let (at_b, claimed_b) = claimed_at interval b past so asked_b in
+    (at_a, at_b, claimed_a, claimed_b, claims_are_apart interval a b at_a at_b past so other claimed_a claimed_b)

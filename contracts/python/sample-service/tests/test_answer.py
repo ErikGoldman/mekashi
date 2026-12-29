@@ -7,9 +7,13 @@ BATCH = ParsedBatch(
     schema_version=1,
     trace_id="0" * 32,
     raw_object_id="raw-1",
+    source_id="syslog",
+    raw_object_path="raw/syslog/1",
+    record_states="p",
     parser_id="syslog-parser",
     promotion_seq=1,
     staged_path="staged/events/raw-1.parquet",
+    failures_path="staged/parse_failures/raw-1.parquet",
     event_count=7,
     failure_count=0,
 )

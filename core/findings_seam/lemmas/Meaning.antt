@@ -1,0 +1,82 @@
+-- No finding is forgotten between the note, its signal and the tables.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.appended_rows.specs use IsHistory, Step as RowStep, Version, copies, was_asked_for
+from Rattle.appended_rows.specs.Lemmas.Meaning use every_row_arrives_once
+from Rattle.commit_protocol.specs.Lemmas.Meaning use AllFinished
+from Rattle.findings.specs use Finding, judge
+from Rattle.findings_seam.specs use
+    Cleared, Follows, Found, Happened, IsAllowed, Retired, Sent, Step, Told, is_free, next, note, start, waiting
+
+pub a_finding_is_new_only_if_nobody_waits : (noted : Option Finding) (now pause : ℕ) (is_there : Bool)
+    → judge noted now pause is_there ≡ 2 → is_free noted ≡ true
+a_finding_is_new_only_if_nobody_waits None now pause is_there _ = refl
+a_finding_is_new_only_if_nobody_waits (Some finding) now pause is_there is = by_told finding.is_told refl
+  where
+    by_told : (told : Bool) → finding.is_told ≡ told → finding.is_told ≡ true
+    by_told true is_told = is_told
+    by_told false untold = absurd (grind (is, untold))
+
+-- ---- The promises
+
+abbrev IsKept : (at : ℕ) → (past : List Step) → Type 0
+IsKept at past = Happened (Sent at) past ⊎ ((note past ≡ Some (waiting at)) ⊎ Happened Retired past)
+
+still_kept : (at : ℕ) (past : List Step) (step : Step) → IsAllowed past step → IsKept at past → IsKept at (step ∷ past)
+still_kept at past step allowed (inl sent) = inl (inr sent)
+still_kept at past step allowed (inr (inr retired)) = inr (inr (inr retired))
+still_kept at past (Found _) allowed (inr (inl waits)) = absurd (grind (allowed, waits))
+still_kept at past (Sent _) allowed (inr (inl waits)) = inr (inl waits)
+still_kept at past (Told other) allowed (inr (inl waits)) =
+    let same : other ≡ at = grind (sym allowed.0 ∙ waits) in
+    inl (inr (subst (λ it. Happened (Sent it) past) same allowed.1))
+still_kept at past Cleared allowed (inr (inl waits)) = absurd (grind (allowed, waits))
+still_kept at past Retired allowed (inr (inl waits)) = inr (inr (inl refl))
+
+-- A finding that was ever noted has its signal, or the note still says that it waits. Only a person can end that.
+pub no_finding_is_forgotten : (at : ℕ) (past : List Step) → Follows past → Happened (Found at) past
+    → Happened (Sent at) past ⊎ ((note past ≡ Some (waiting at)) ⊎ Happened Retired past)
+no_finding_is_forgotten at _ start none = absurd none
+no_finding_is_forgotten at _ (next past step so allowed) (inl is) = inr (inl (ap (λ it. note (it ∷ past)) is))
+no_finding_is_forgotten at _ (next past step so allowed) (inr before) =
+    still_kept at past step allowed (no_finding_is_forgotten at past so before)
+
+-- While it waits, the next look tells it, whatever that sees.
+pub the_next_look_tells_it : (at : ℕ) (past : List Step) (now pause : ℕ) (is_there : Bool)
+    → note past ≡ Some (waiting at) → judge (note past) now pause is_there ≡ 1
+the_next_look_tells_it at past now pause is_there waits = grind (waits)
+
+pub no_signal_from_nowhere : (at : ℕ) (past : List Step) → Follows past → Happened (Sent at) past
+    → Happened (Found at) past
+no_signal_from_nowhere at _ start none = absurd none
+no_signal_from_nowhere at _ (next past step so allowed) (inl is) = inr (subst (IsAllowed past) is allowed)
+no_signal_from_nowhere at _ (next past step so allowed) (inr before) = inr (no_signal_from_nowhere at past so before)
+
+-- `row` has the history of each row in the tables of signals. Row `number` belongs to the finding at `at` if `is_of`
+-- says so. We assume that Rust confirms a signal only after it sent a message for each of its rows.
+pub a_finding_is_in_the_tables : (only : Version) (row : ℕ → List RowStep) (is_of : (at number : ℕ) → Bool)
+    → ((number : ℕ) → IsHistory only (row number)) → ((number : ℕ) → AllFinished (row number))
+    → (past : List Step) → Follows past
+    → ((at number : ℕ) → Happened (Sent at) past → is_of at number ≡ true → was_asked_for only (row number) ≡ true)
+    → (at number : ℕ) → Happened (Found at) past → is_of at number ≡ true
+    → note past ≢ Some (waiting at) → (Happened Retired past → ⊥) → copies (row number) ≡ 1
+a_finding_is_in_the_tables only row is_of histories done past so sends at number found belongs told watched =
+    elim (no_finding_is_forgotten at past so found)
+      [ inl sent ↦ every_row_arrives_once only (row number) (histories number) (done number)
+          (sends at number sent belongs)
+      | inr other ↦ elim other [ inl waits ↦ absurd (told waits) | inr retired ↦ absurd (watched retired) ] ]
+
+-- ---- The rules can be met
+
+-- Two checks send the signal of one finding, because the first stopped before it noted that. Then another one is found.
+abbrev pub twice : List Step
+twice = Found 9 ∷ Told 5 ∷ Sent 5 ∷ Sent 5 ∷ Found 5 ∷ []
+
+pub twice_follows : Follows twice
+twice_follows =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start refl) (inl refl)) (inr (inl refl))) (refl, inl refl)) refl

@@ -46,6 +46,7 @@ impl<T: BlobStore> BlobStore for Recorded<T> {
             self.journal.logs.body(BodySaved, path);
         } else if path.starts_with("raw/") {
             let record_ids = record_ids_in(data);
+            self.journal.raw_files.saved(path, record_ids.clone());
             self.journal.logs.file_saved(path, record_ids);
         }
         Ok(())
@@ -65,11 +66,13 @@ impl<T: BlobStore> BlobStore for Recorded<T> {
 
     async fn delete(&self, path: &BlobPath) -> Result<()> {
         self.inner.delete(path).await?;
-        assert!(
-            path.starts_with("inbox/"),
-            "the protocol says nothing about deleting {path:?}"
-        );
-        self.journal.logs.body(BodyDeleted, path);
+        if path.starts_with("inbox/") {
+            self.journal.logs.body(BodyDeleted, path);
+        } else if path.starts_with("raw/") {
+            self.journal.raw_files.deleted(path);
+        } else {
+            panic!("no protocol says anything about deleting {path:?}");
+        }
         Ok(())
     }
 }
@@ -89,6 +92,7 @@ impl<T: Kv> Kv for Recorded<T> {
         let version = self.inner.put_if_absent(key, value, expires_at).await?;
         if let Ok(status) = serde_json::from_str::<RawObjectStatus>(value) {
             self.journal.logs.status_created(&status.raw_object.path);
+            self.journal.raw_files.noted(status.raw_object);
         } else if value.starts_with("inbox/") {
             let path = BlobPath::try_from(value).unwrap();
             self.journal.logs.body(BodyMarked, &path);

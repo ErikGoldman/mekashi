@@ -1,0 +1,5 @@
+//! What a table shows while files of it are merged and raw files are read again. `specs/Lib.antt` says what each may do,
+//! and `lemmas/` proves what follows. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

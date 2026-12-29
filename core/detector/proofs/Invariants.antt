@@ -1,0 +1,48 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.detecting.specs as specs
+from Rattle.detecting.crate.given use
+    alert_people-given, first_match-given, is_all_handed_over-given, outside-read_candidates-given,
+    tell_other_stages-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub alert_people {𝓁} : alert_people-given {𝓁, _}
+alert_people = record {
+  loop-candidate = λ now. now.batch.old.is_loaded ≡ true;
+}
+
+abbrev pub tell_other_stages {𝓁} : tell_other_stages-given {𝓁, _}
+tell_other_stages = record {
+  loop-candidate = λ now. now.batch.old.is_loaded ≡ true;
+}
+
+abbrev pub is_all_handed_over {𝓁} : is_all_handed_over-given {𝓁, _}
+is_all_handed_over = record {
+  loop-candidate = λ now. specs.are_handed_over now.batch.now now.candidate ≡ true;
+}
+
+abbrev pub first_match {𝓁} : first_match-given {𝓁, _}
+first_match = record {
+  loop-place = λ now.
+    (specs.first_match now.at_least now.others now.place (drop now.place now.events.now)
+      ≡ specs.first_match now.at_least 0 0 now.events.now)
+    × (now.others ≤ now.place);
+}
+
+abbrev pub outside-read_candidates {𝓁} : outside-read_candidates-given {𝓁, _}
+outside-read_candidates = record {
+  loop-_i = λ now. length now.candidates ≤ now._i;
+}

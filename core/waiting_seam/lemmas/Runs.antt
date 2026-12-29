@@ -1,0 +1,187 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.waiting_list.specs use Follows, IsAllowed, IsUntouched, next, start
+from Rattle.waiting_list.specs.Lemmas.Claims use IsHandled, claims_are_apart, no_change_is_missed
+from Rattle.waiting_seam.specs use
+    Asked, Changed, Claimed, Closed, Does, Happened, IfClosed, IsNewRun, IsOfOther, IsRightAboutTime, Knows, Loaded,
+    Looked, Requested, Run, Step, Waits, Working, World, ask, asks, asks_nobody, changes, claim, claims, close, free_at,
+    loads, look, looks, nothing, others, requests, version, works
+
+-- ---- What a run knows is true
+
+abbrev IsTrue : (interval run : ℕ) → (world : List Step) → Knows → (seen : ℕ) → Type 0
+IsTrue interval run world (Loaded now not_before) seen =
+    (seen ≤ version world) × IsNewRun run world
+    × (seen ≡ version world → Waits world × IsRightAboutTime interval world now not_before)
+IsTrue interval run world (Working has_looked is_asked) seen =
+    (seen ≤ version world) × ((time : ℕ) × Happened (Claimed run time) world)
+    × (has_looked ≡ true → Happened (Looked run) world) × (is_asked ≡ false → Happened (Asked run) world → ⊥)
+    × (seen ≡ version world → IsUntouched run world)
+
+never_claimed : (run : ℕ) (world : List Step) (step : Step) → IsOfOther run step
+    → ((time : ℕ) → Happened (Claimed run time) world → ⊥) → (time : ℕ) → Happened (Claimed run time) (step ∷ world) → ⊥
+never_claimed run world step other never time (inr was) = never time was
+never_claimed run world (Claimed _ _) other never time (inl is) = other (grind (is))
+never_claimed run world (Asked _) other never time (inl is) = grind (is)
+never_claimed run world (Changed _) other never time (inl is) = grind (is)
+never_claimed run world (Requested _) other never time (inl is) = grind (is)
+never_claimed run world (Looked _) other never time (inl is) = grind (is)
+never_claimed run world (Closed _) other never time (inl is) = grind (is)
+
+never_asked : (run : ℕ) (world : List Step) (step : Step) → IsOfOther run step
+    → (Happened (Asked run) world → ⊥) → Happened (Asked run) (step ∷ world) → ⊥
+never_asked run world step other never (inr was) = never was
+never_asked run world (Claimed _ _) other never (inl is) = grind (is)
+never_asked run world (Asked _) other never (inl is) = other (grind (is))
+never_asked run world (Changed _) other never (inl is) = grind (is)
+never_asked run world (Requested _) other never (inl is) = grind (is)
+never_asked run world (Looked _) other never (inl is) = grind (is)
+never_asked run world (Closed _) other never (inl is) = grind (is)
+
+-- If the note still has the version that somebody saw, then a step in between did not write it.
+abbrev IsAsSeen : (interval run : ℕ) → (world : List Step) → Step → (seen : ℕ) → Type 0
+IsAsSeen interval run world step seen =
+    (seen ≡ version world) × (Waits world → Waits (step ∷ world))
+    × (free_at interval (step ∷ world) ≡ free_at interval world) × (IsUntouched run world → IsUntouched run
+        (step ∷ world))
+
+as_seen : (interval run : ℕ) (world : List Step) (step : Step) (seen : ℕ) → seen ≤ version world
+    → seen ≡ version (step ∷ world) → IsAsSeen interval run world step seen
+as_seen interval run world (Claimed _ _) seen old is = absurd (omega (old, is))
+as_seen interval run world (Requested _) seen old is = absurd (omega (old, is))
+as_seen interval run world (Closed _) seen old is = absurd (omega (old, is))
+as_seen interval run world (Asked _) seen old is = (is, λ it. it, refl, λ it. it)
+as_seen interval run world (Changed _) seen old is = (is, λ it. it, refl, λ it. it)
+as_seen interval run world (Looked _) seen old is = (is, λ it. it, refl, λ it. it)
+
+only_grows : (world : List Step) (step : Step) → version world ≤ version (step ∷ world)
+only_grows world (Claimed _ _) = omega
+only_grows world (Requested _) = omega
+only_grows world (Closed _) = omega
+only_grows world (Asked _) = omega
+only_grows world (Changed _) = omega
+only_grows world (Looked _) = omega
+
+is_true : (interval run : ℕ) (world : List Step) (knows : Knows) (seen : ℕ) → Run interval run world knows seen
+    → IsTrue interval run world knows seen
+is_true interval run _ _ _ (loads world now not_before new waits free) = (omega, new, λ _. (waits, free))
+is_true interval run _ _ _ (others world (Loaded now not_before) seen step before other) =
+    let (old, (no_claim, no_question), as_read) = is_true interval run world (Loaded now not_before) seen before in
+    ( omega (old, only_grows world step)
+    , (never_claimed run world step other no_claim, never_asked run world step other no_question)
+    , λ is. let (same, waits, free, _) = as_seen interval run world step seen old is in
+        (waits (as_read same).0, λ due. omega (free, (as_read same).1 due)) )
+is_true interval run _ _ _ (others world (Working has_looked is_asked) seen step before other) =
+    let (old, (time, was_claimed), had_looked, no_question, untouched) =
+          is_true interval run world (Working has_looked is_asked) seen before in
+    ( omega (old, only_grows world step), (time, inr was_claimed), λ is. inr (had_looked is)
+    , λ is. never_asked run world step other (no_question is)
+    , λ is. let (same, _, _, keeps) = as_seen interval run world step seen old is in keeps (untouched same) )
+is_true interval run _ _ _ (claims world now not_before seen before due as_now) =
+    let (old, (_, no_question), _) = is_true interval run world (Loaded now not_before) seen before in
+    ( omega (old), (now, inl refl), λ wrong. absurd (grind (wrong))
+    , λ _ was. elim was [ inl is ↦ grind (is) | inr did ↦ no_question did ], λ _. refl )
+is_true interval run _ _ _ (looks world has_looked is_asked seen before) =
+    let (old, (time, was_claimed), had_looked, no_question, untouched) =
+          is_true interval run world (Working has_looked is_asked) seen before in
+    ( old, (time, inr was_claimed), λ _. inl refl
+    , λ is. never_asked run world (Looked run) tt (no_question is), untouched )
+is_true interval run _ _ _ (asks world seen before) =
+    let (old, (time, was_claimed), had_looked, no_question, untouched) = is_true interval run world
+        (Working true false) seen before in
+    (old, (time, inr was_claimed), λ is. inr (had_looked is), λ wrong. absurd (grind (wrong)), untouched)
+is_true interval run _ _ _ (asks_nobody world seen before) =
+    let (old, was_claimed, had_looked, no_question, untouched) = is_true interval run world
+        (Working true false) seen before in
+    (old, was_claimed, had_looked, λ wrong. absurd (grind (wrong)), untouched)
+
+-- ---- So everybody keeps to the rules
+
+-- No claim is newer than the last one, because each waited for the one before.
+all_are_over : (interval : ℕ) (world : List Step) → Follows interval world → (other time : ℕ)
+    → Happened (Claimed other time) world → time + interval ≤ free_at interval world
+all_are_over interval _ start other time none = absurd none
+all_are_over interval _ (next past (Claimed _ at) so allowed) other time (inl is) = grind (is)
+all_are_over interval _ (next past (Claimed _ at) so allowed) other time (inr was) = omega (allowed.1 other time was)
+all_are_over interval _ (next past (Requested _) so _) other time (inl is) = absurd (grind (is))
+all_are_over interval _ (next past (Requested _) so _) other time (inr was) =
+    all_are_over interval past so other time was
+all_are_over interval _ (next past (Closed _) so _) other time (inl is) = absurd (grind (is))
+all_are_over interval _ (next past (Closed _) so _) other time (inr was) = all_are_over interval past so other time was
+all_are_over interval _ (next past (Asked _) so _) other time (inl is) = absurd (grind (is))
+all_are_over interval _ (next past (Asked _) so _) other time (inr was) = all_are_over interval past so other time was
+all_are_over interval _ (next past (Changed _) so _) other time (inl is) = absurd (grind (is))
+all_are_over interval _ (next past (Changed _) so _) other time (inr was) = all_are_over interval past so other time was
+all_are_over interval _ (next past (Looked _) so _) other time (inl is) = absurd (grind (is))
+all_are_over interval _ (next past (Looked _) so _) other time (inr was) = all_are_over interval past so other time was
+
+is_allowed : (interval run : ℕ) (world : List Step) (step : Step) → Follows interval world
+    → Does interval run world step
+    → IsAllowed interval world step
+is_allowed interval run world _ so (claim now not_before seen knows due as_now) =
+    let (_, (no_claim, _), as_read) = is_true interval run world (Loaded now not_before) seen knows in
+    let (waits, on_time) = as_read as_now in
+    (waits, λ other before was. omega (all_are_over interval world so other before was, on_time due), no_claim)
+is_allowed interval run world _ so (look has_looked is_asked seen knows) =
+    (is_true interval run world (Working has_looked is_asked) seen knows).1
+is_allowed interval run world _ so (ask seen knows) =
+    let (_, _, had_looked, no_question, _) = is_true interval run world (Working true false) seen knows in
+    (had_looked refl, no_question refl)
+is_allowed interval run world _ so (close is_asked seen knows as_now) =
+    let (_, _, had_looked, _, untouched) = is_true interval run world (Working true is_asked) seen knows in
+    (had_looked refl, untouched as_now)
+
+pub keeps_the_rules : (interval : ℕ) (IsDone : (run : ℕ) → Type 0) (world : List Step) → World interval IsDone world
+    → Follows interval world
+keeps_the_rules interval IsDone _ nothing = start
+keeps_the_rules interval IsDone _ (changes past change before) =
+    next past (Changed change) (keeps_the_rules interval IsDone past before) tt
+keeps_the_rules interval IsDone _ (requests past change before changed) =
+    next past (Requested change) (keeps_the_rules interval IsDone past before) changed
+keeps_the_rules interval IsDone _ (works past run step before does _) =
+    let so = keeps_the_rules interval IsDone past before in
+    next past step so (is_allowed interval run past step so does)
+
+-- ---- What follows
+
+whoever_closed_was_done : (interval : ℕ) (IsDone : (run : ℕ) → Type 0) (world : List Step)
+    → World interval IsDone world → (run : ℕ) → Happened (Closed run) world → IsDone run
+whoever_closed_was_done interval IsDone _ nothing run none = absurd none
+whoever_closed_was_done interval IsDone _ (changes past _ before) run (inl is) = absurd (grind (is))
+whoever_closed_was_done interval IsDone _ (changes past _ before) run (inr was) =
+    whoever_closed_was_done interval IsDone past before run was
+whoever_closed_was_done interval IsDone _ (requests past _ before _) run (inl is) = absurd (grind (is))
+whoever_closed_was_done interval IsDone _ (requests past _ before _) run (inr was) =
+    whoever_closed_was_done interval IsDone past before run was
+whoever_closed_was_done interval IsDone _ (works past _ step before _ done) run (inl is) =
+    subst (IfClosed IsDone) is done
+whoever_closed_was_done interval IsDone _ (works past _ _ before _ _) run (inr was) =
+    whoever_closed_was_done interval IsDone past before run was
+
+-- After the change, a run looked at the thing, and then did everything that `IsDone` says.
+abbrev pub IsDoneAfter : (IsDone : (run : ℕ) → Type 0) → (change : ℕ) → (world : List Step) → Type 0
+IsDoneAfter IsDone change world = (handled : IsHandled change world) × IsDone handled.0
+
+pub nothing_is_left_undone : (interval change : ℕ) (IsDone : (run : ℕ) → Type 0) (world : List Step)
+    → World interval IsDone world → Happened (Requested change) world → (Waits world → ⊥)
+    → IsDoneAfter IsDone change world
+nothing_is_left_undone interval change IsDone world all asked over =
+    let handled = no_change_is_missed interval change world (keeps_the_rules interval IsDone world all) asked over in
+    (handled, whoever_closed_was_done interval IsDone world all handled.0 handled.4)
+
+pub two_claims_are_apart : (interval a b at_a at_b : ℕ) (IsDone : (run : ℕ) → Type 0) (world : List Step)
+    → World interval IsDone world → a ≢ b → Happened (Claimed a at_a) world → Happened (Claimed b at_b) world
+    → (at_a + interval ≤ at_b) ⊎ (at_b + interval ≤ at_a)
+two_claims_are_apart interval a b at_a at_b IsDone world all =
+    claims_are_apart interval a b at_a at_b world (keeps_the_rules interval IsDone world all)

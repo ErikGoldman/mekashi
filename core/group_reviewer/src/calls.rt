@@ -1,0 +1,21 @@
+//! The numbers of the calls and replies between this program and its service. Rust reads this very file, so
+//! it may hold only what both languages understand.
+
+pub const LOAD: u8 = 0;
+pub const CLAIM: u8 = 1;
+pub const LOOK: u8 = 2;
+pub const ASK: u8 = 3;
+pub const WRITE: u8 = 4;
+pub const ESCALATE: u8 = 5;
+pub const CLOSE: u8 = 6;
+
+/// The other replies are in `stages/src/replies.rt`.
+pub const REQUEST: u8 = 3;
+pub const GROUP: u8 = 4;
+pub const ANSWER: u8 = 5;
+
+/// What a model said about a group. Any other number means that nobody knows.
+pub const SAYS_ESCALATE: u8 = 0;
+pub const SAYS_DISMISS: u8 = 1;
+/// It was paid, and gave no answer that can be used.
+pub const SAYS_NOTHING: u8 = 2;

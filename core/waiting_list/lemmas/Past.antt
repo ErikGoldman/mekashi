@@ -1,0 +1,47 @@
+-- What stays true once it is.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.waiting_list.specs use Earlier, Follows, Happened, IsAllowed, Step, later, next, same, start
+
+pub further : (a b c : List Step) → Earlier a b → Earlier b c → Earlier a c
+further a b _ first (same _) = first
+further a b _ first (later _ rest step then) = later a rest step (further a b rest first then)
+
+pub either_first : (a b past : List Step) → Earlier a past → Earlier b past → Earlier a b ⊎ Earlier b a
+either_first a _ _ is_a (same _) = inl is_a
+either_first _ b _ (same _) is_b = inr is_b
+either_first a b _ (later _ rest _ is_a) (later _ _ _ is_b) = either_first a b rest is_a is_b
+
+pub still_happened : (step : Step) (before now : List Step) → Earlier before now → Happened step before
+    → Happened step now
+still_happened step before _ (same _) was = was
+still_happened step before _ (later _ past _ then) was = inr (still_happened step before past then was)
+
+pub follows_earlier : (interval : ℕ) (before now : List Step) → Earlier before now → Follows interval now
+    → Follows interval before
+follows_earlier interval before _ (same _) so = so
+follows_earlier interval before _ (later _ past step then) (next _ _ so _) =
+    follows_earlier interval before past then so
+
+-- The step was allowed at the moment before it.
+pub was_allowed : (interval : ℕ) (step : Step) (past : List Step) → Follows interval past → Happened step past
+    → (before : List Step) × Earlier (step ∷ before) past × IsAllowed interval before step
+was_allowed interval step _ start none = absurd none
+was_allowed interval step _ (next past other so allowed) (inl is) =
+    ( past
+    , subst (λ it. Earlier (it ∷ past) (other ∷ past)) is (same (other ∷ past))
+    , subst (IsAllowed interval past) is allowed )
+was_allowed interval step _ (next past other so allowed) (inr was) =
+    let (before, earlier, rule) = was_allowed interval step past so was in
+    (before, later (step ∷ before) past other earlier, rule)

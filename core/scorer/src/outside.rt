@@ -1,0 +1,537 @@
+//! Everything that the scorer does to the world. The service carries it out and says whether it is done.
+//!
+//! Only this module can change a [`Batch`], and it notes only what the service confirmed. A step without
+//! a confirmation may have happened or not, so nothing may count on it. The `requires` of each function
+//! says what must be known before.
+
+use crate::calls::{
+    ADD, ADOPT, ASK, CASES, COUNT, FILE, GROUP, HAS_NO_PARENT, HAS_PARENT, IS_MEMBER, IS_NO_MEMBER, JOIN, KEEP,
+    LOAD, LOOK, MEMBER_COUNT, MEMBERS, NO_CASE, OPEN, OPEN_CASE, OTHER_CASES, PARENT, REVIEW, SETTLE, SETTLED_CASE,
+    SIGNAL, TELL,
+};
+use crate::facts::Fact;
+use crate::score::Counts;
+use messages::{split_text, split_u8, split_u32, split_u64, split_u128};
+use stages::{DONE, End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+
+/// Messages of the queue, and what is confirmed so far. They are handled in order, so the first one that has
+/// not ended is the current one. Each names one signal.
+#[derive(Drop)]
+pub struct Batch {
+    request_id: u64,
+    /// How often the queue has delivered each message, this time included.
+    attempts: Vec<u32>,
+    ended: Vec<End>,
+    /// That of the current message, once it is loaded.
+    signal: Option<Signal>,
+    log: Vec<Fact>,
+    /// The last look at a group, until the group is changed.
+    seen: Option<Group>,
+    ghost few: { length attempts < 2 ^ 32 },
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Signal {
+    /// From 0 for informational to 4 for critical.
+    pub severity: u8,
+    /// One for each entity of the signal.
+    pub groups: u32,
+    /// The least score at which a group gets a case.
+    pub investigate_at: u8,
+    /// Whether the message comes from a review, which asks for a case of its group. Then the signal is one that
+    /// was counted there before, and this group is the only one.
+    pub needs_case: bool,
+}
+
+/// All signals with the same entity in the same window of time.
+#[derive(Drop)]
+pub struct Group {
+    pub place: u32,
+    pub counts: Counts,
+    /// Of the signals that the group remembers as its most severe, with the most severe first.
+    pub severities: Vec<u8>,
+    /// Whether it remembers the signal of the message.
+    pub remembers_it: bool,
+    pub is_common: bool,
+    pub case: Option<Case>,
+    /// Whether the signal is listed as a member. None until the service was asked, which is after the look.
+    pub is_member: Option<bool>,
+    /// Whether every signal that the group will forget is listed as a member.
+    pub is_ready: bool,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Case {
+    /// An older case has a smaller number.
+    pub number: u128,
+    pub is_settled: bool,
+}
+
+/// Other cases that a signal is in too.
+#[derive(Drop)]
+pub struct OtherCases {
+    pub group: u32,
+    pub signal: u32,
+    pub cases: Vec<u128>,
+}
+
+impl Batch {
+    pub fn attempts(&self) -> &[u32]
+        ensures { result.now ≡ self.now.attempts }
+    {
+        &self.attempts
+    }
+
+    pub fn ended(&self) -> &[End]
+        ensures { result.now ≡ self.now.ended }
+    {
+        &self.ended
+    }
+
+    pub fn signal(&self) -> Option<Signal>
+        ensures { result ≡ self.now.signal }
+    {
+        self.signal
+    }
+
+    pub fn log(&self) -> &[Fact]
+        ensures { result.now ≡ self.now.log }
+    {
+        &self.log
+    }
+
+    pub fn seen(&self) -> Option<&Group>
+        ensures { specs.now_of result ≡ self.now.seen }
+    {
+        self.seen.as_ref()
+    }
+}
+
+/// Waits for the next batch. None if the service is gone.
+#[partial]
+#[unconfined]
+pub fn receive_batch() -> Option<Batch>
+    ensures { specs.Receives result }
+{
+    let (request_id, attempts) = receive_attempts()?;
+    Some(Batch { request_id, attempts, ended: Vec::new(), signal: None, log: Vec::new(), seen: None })
+}
+
+/// Loads the signal of the current message. If that fails, the message ends.
+#[partial]
+#[unconfined]
+pub fn load(batch: &mut Batch) -> bool
+    requires { length batch.old.ended < length batch.old.attempts }
+    ensures { specs.Loads batch.old result batch.new }
+{
+    let mut call = begin_call(batch.request_id, LOAD);
+    call.extend_from_slice(&(batch.ended.len() as u32).to_le_bytes());
+    let end = match exchange(&call) {
+        Some(reply) => match split_u8(&reply) {
+            Some((SIGNAL, bytes)) => match read_signal(bytes) {
+                Some(signal) => {
+                    batch.signal = Some(signal);
+                    batch.log = Vec::new();
+                    batch.seen = None;
+                    return true;
+                }
+                None => End::Failed,
+            },
+            Some((UNUSABLE, _)) => End::Unusable,
+            _ => End::Failed,
+        },
+        None => End::Failed,
+    };
+    end_message(batch, end);
+    false
+}
+
+fn read_signal(bytes: &[u8]) -> Option<Signal> {
+    let (severity, bytes) = split_u8(bytes)?;
+    let (groups, bytes) = split_u32(bytes)?;
+    let (investigate_at, bytes) = split_u8(bytes)?;
+    match split_u8(bytes)? {
+        (needs_case, []) => Some(Signal { severity, groups, investigate_at, needs_case: needs_case != 0 }),
+        _ => None,
+    }
+}
+
+/// Looks at a group as it is now.
+#[partial]
+#[unconfined]
+pub fn look(batch: &mut Batch, group: u32) -> bool
+    ensures { specs.Looks group batch.old result batch.new }
+{
+    match exchange(&call_about(batch.request_id, LOOK, group)) {
+        Some(reply) => match split_u8(&reply) {
+            Some((GROUP, bytes)) => match read_group(group, bytes) {
+                Some(seen) => {
+                    batch.seen = Some(seen);
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+fn read_group(place: u32, bytes: &[u8]) -> Option<Group>
+    ensures { specs.ReadsGroup place result }
+{
+    let (informational, bytes) = split_u64(bytes)?;
+    let (low, bytes) = split_u64(bytes)?;
+    let (medium, bytes) = split_u64(bytes)?;
+    let (high, bytes) = split_u64(bytes)?;
+    let (critical, bytes) = split_u64(bytes)?;
+    let (severities, bytes) = split_text(bytes)?;
+    let (remembers_it, bytes) = split_u8(bytes)?;
+    let (is_common, bytes) = split_u8(bytes)?;
+    let (case_state, bytes) = split_u8(bytes)?;
+    let (number, bytes) = split_u128(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    let case = match case_state {
+        NO_CASE => None,
+        OPEN_CASE => Some(Case { number, is_settled: false }),
+        SETTLED_CASE => Some(Case { number, is_settled: true }),
+        _ => return None,
+    };
+    Some(Group {
+        place,
+        counts: Counts { informational, low, medium, high, critical },
+        severities: severities.to_vec(),
+        remembers_it: remembers_it != 0,
+        is_common: is_common != 0,
+        case,
+        is_member: None,
+        is_ready: false,
+    })
+}
+
+/// Asks whether the signal is listed as a member of the group that was looked at last. A group forgets a
+/// signal only after it is listed. So if the signal is in neither place, in this order, it was never counted
+/// before the look.
+#[partial]
+#[unconfined]
+pub fn ask(batch: &mut Batch) -> bool
+    ensures { specs.Asks batch.old batch.new }
+{
+    let Some(seen) = &mut batch.seen else {
+        return false;
+    };
+    seen.is_member = match exchange(&call_about(batch.request_id, ASK, seen.place)) {
+        Some(reply) => match split_u8(&reply) {
+            Some((IS_MEMBER, [])) => Some(true),
+            Some((IS_NO_MEMBER, [])) => Some(false),
+            _ => None,
+        },
+        None => None,
+    };
+    seen.is_member.is_some()
+}
+
+/// Lists as members all signals that the group forgets if one more is added.
+#[partial]
+#[unconfined]
+pub fn keep(batch: &mut Batch) -> bool
+    ensures { specs.Keeps batch.old result batch.new }
+{
+    let Some(seen) = &mut batch.seen else {
+        return false;
+    };
+    seen.is_ready = carry_out(&call_about(batch.request_id, KEEP, seen.place));
+    seen.is_ready
+}
+
+/// Counts the signal in the group that was looked at last. This fails if the group has changed since then.
+/// `place` is where it goes among the most severe signals. The group also puts it first among its newest.
+#[partial]
+#[unconfined]
+pub fn add(batch: &mut Batch, counts: Counts, place: usize, opens_case: bool) -> bool
+    requires { specs.CanAdd batch.old counts place opens_case }
+    ensures { batch.new ≡ specs.with_seen None batch.old }
+{
+    let Some(seen) = &batch.seen else {
+        return false;
+    };
+    let mut call = call_about(batch.request_id, ADD, seen.place);
+    call.extend_from_slice(&counts.informational.to_le_bytes());
+    call.extend_from_slice(&counts.low.to_le_bytes());
+    call.extend_from_slice(&counts.medium.to_le_bytes());
+    call.extend_from_slice(&counts.high.to_le_bytes());
+    call.extend_from_slice(&counts.critical.to_le_bytes());
+    call.extend_from_slice(&(place as u64).to_le_bytes());
+    call.push(opens_case as u8);
+    let is_done = carry_out(&call);
+    batch.seen = None;
+    is_done
+}
+
+/// Gives a case to the group that was looked at last, because a review asked for one. This fails if the group
+/// has changed since then.
+#[partial]
+#[unconfined]
+pub fn open(batch: &mut Batch) -> bool
+    requires { specs.CanOpen batch.old }
+    ensures { batch.new ≡ specs.with_seen None batch.old }
+{
+    let Some(seen) = &batch.seen else {
+        return false;
+    };
+    let is_done = carry_out(&call_about(batch.request_id, OPEN, seen.place));
+    batch.seen = None;
+    is_done
+}
+
+/// Lists the signal as a member of the group. It must be counted, which the last look has shown.
+#[partial]
+#[unconfined]
+pub fn join(batch: &mut Batch, group: u32) -> bool
+    requires { specs.is_counted batch.old group ≡ true }
+    ensures { batch.new ≡ specs.after result (specs.Joined group) batch.old }
+{
+    let is_done = carry_out(&call_about(batch.request_id, JOIN, group));
+    note_if(batch, is_done, Fact::Joined(group))
+}
+
+/// Looks whether a group has a case. Whoever opens a case later finds the signal among the members, so it
+/// must have joined all its groups before.
+#[partial]
+#[unconfined]
+pub fn look_for_case(batch: &mut Batch, group: u32) -> bool
+    requires { specs.has_joined_its_groups batch.old ≡ true }
+    ensures { specs.LooksForCase group batch.old result batch.new }
+{
+    if !look(batch, group) {
+        return false;
+    }
+    let Some(seen) = &batch.seen else {
+        return false;
+    };
+    match seen.case {
+        None => batch.log.push(Fact::HasNoCase(group)),
+        Some(case) => {
+            batch.log.push(Fact::HasCase(group, case.number));
+            if case.is_settled {
+                batch.log.push(Fact::Settled(group));
+            }
+        }
+    }
+    true
+}
+
+/// Lets people see that nobody looked into the group so far, and asks for a review.
+#[partial]
+#[unconfined]
+pub fn review(batch: &mut Batch, group: u32, score: u8) -> bool
+    requires { specs.CanReview batch.old group score }
+    ensures { batch.new ≡ specs.after result (specs.Reviewed group) batch.old }
+{
+    let mut call = call_about(batch.request_id, REVIEW, group);
+    call.push(score);
+    let is_done = carry_out(&call);
+    note_if(batch, is_done, Fact::Reviewed(group))
+}
+
+/// Lists all members of a group. A group with a case never loses it, so whoever joins after this sees it.
+#[partial]
+#[unconfined]
+pub fn list_members(batch: &mut Batch, group: u32, case: u128) -> Option<u32>
+    requires { specs.contains batch.old.log (specs.HasCase group case) ≡ true }
+    ensures { specs.Lists group batch.old result batch.new }
+{
+    let reply = exchange(&call_about(batch.request_id, MEMBERS, group))?;
+    let (MEMBER_COUNT, bytes) = split_u8(&reply)? else {
+        return None;
+    };
+    let (count, []) = split_u32(bytes)? else {
+        return None;
+    };
+    batch.log.push(Fact::Listed(group, count));
+    Some(count)
+}
+
+/// Finds all cases of the groups that a signal of this group is in.
+#[partial]
+#[unconfined]
+pub fn find_other_cases(batch: &Batch, group: u32, signal: u32, case: u128) -> Option<OtherCases>
+    requires { specs.contains batch.now.log (specs.HasCase group case) ≡ true }
+    ensures { specs.FindsCases group signal result }
+{
+    let mut call = call_about(batch.request_id, OTHER_CASES, group);
+    call.extend_from_slice(&signal.to_le_bytes());
+    let reply = exchange(&call)?;
+    let (CASES, bytes) = split_u8(&reply)? else {
+        return None;
+    };
+    Some(OtherCases { group, signal, cases: read_cases(bytes)? })
+}
+
+fn read_cases(bytes: &[u8]) -> Option<Vec<u128>> {
+    let (count, mut rest) = split_u32(bytes)?;
+    let mut cases = Vec::new();
+    for _i in 0..count {
+        let (case, after) = split_u128(rest)?;
+        cases.push(case);
+        rest = after;
+    }
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(cases)
+}
+
+/// Writes into the history of the case that the signal is in it.
+#[partial]
+#[unconfined]
+pub fn file(batch: &mut Batch, others: OtherCases, case: u128) -> bool
+    requires { specs.CanFile batch.old others case }
+    ensures { batch.new ≡ specs.after result (specs.Connected others.group others.signal) batch.old }
+{
+    let mut call = call_about(batch.request_id, FILE, others.group);
+    call.extend_from_slice(&others.signal.to_le_bytes());
+    let is_done = carry_out(&call);
+    note_if(batch, is_done, Fact::Connected(others.group, others.signal))
+}
+
+/// What a case was merged into, or that it was not merged so far.
+#[derive(Drop)]
+pub enum Parent {
+    Unknown,
+    NotMerged,
+    Into(u128),
+}
+
+#[partial]
+#[unconfined]
+pub fn find_parent(batch: &mut Batch, case: u128) -> Parent
+    ensures { specs.FindsParent case batch.old result batch.new }
+{
+    let parent = read_parent(exchange(&call_about_case(batch.request_id, PARENT, case)), case);
+    note_parent(batch, case, &parent);
+    parent
+}
+
+/// Merges a case into an older one, unless it is merged already. The reply names the one it is merged into.
+#[partial]
+#[unconfined]
+pub fn adopt(batch: &mut Batch, case: u128, parent: u128)
+    requires { parent < case }
+    ensures { specs.Adopts case batch.old batch.new }
+{
+    let mut call = call_about_case(batch.request_id, ADOPT, case);
+    call.extend_from_slice(&parent.to_le_bytes());
+    let parent = read_parent(exchange(&call), case);
+    note_parent(batch, case, &parent);
+}
+
+/// A case is only ever merged into an older one. Otherwise two could be merged into each other.
+fn read_parent(reply: Option<Vec<u8>>, case: u128) -> Parent
+    ensures { specs.IsOlder case result }
+{
+    let Some(reply) = reply else {
+        return Parent::Unknown;
+    };
+    match split_u8(&reply) {
+        Some((HAS_NO_PARENT, [])) => Parent::NotMerged,
+        Some((HAS_PARENT, bytes)) => match split_u128(bytes) {
+            Some((parent, [])) => if parent < case { Parent::Into(parent) } else { Parent::Unknown },
+            _ => Parent::Unknown,
+        },
+        _ => Parent::Unknown,
+    }
+}
+
+fn note_parent(batch: &mut Batch, case: u128, parent: &Parent)
+    ensures { batch.new ≡ specs.after_parent case parent.now batch.old }
+{
+    if let Parent::Into(parent) = parent {
+        batch.log.push(Fact::Merged(case, *parent));
+    }
+}
+
+/// Notes in the group that all its members are in the case.
+#[partial]
+#[unconfined]
+pub fn settle(batch: &mut Batch, group: u32, members: u32) -> bool
+    requires { specs.CanSettle batch.old group members }
+    ensures { batch.new ≡ specs.after result (specs.Settled group) batch.old }
+{
+    let is_done = carry_out(&call_about(batch.request_id, SETTLE, group));
+    note_if(batch, is_done, Fact::Settled(group))
+}
+
+/// Asks Investigation to look into a case, which has the signal by now. `root` is the case that it was merged into.
+#[partial]
+#[unconfined]
+pub fn tell(batch: &mut Batch, group: u32, root: u128, score: u8) -> bool
+    requires { (specs.contains batch.old.log (specs.Connected group 0) ≡ true) × specs.IsScore batch.old group score }
+    ensures { batch.new ≡ specs.after result (specs.Told group) batch.old }
+{
+    let mut call = call_about(batch.request_id, TELL, group);
+    call.extend_from_slice(&root.to_le_bytes());
+    call.push(score);
+    let is_done = carry_out(&call);
+    note_if(batch, is_done, Fact::Told(group))
+}
+
+/// Reports how much was looked at. This is the last step of a message.
+#[partial]
+#[unconfined]
+pub fn count(batch: &mut Batch) -> bool
+    requires { specs.IsFinished batch.old }
+    ensures { batch.new ≡ specs.after_counting result batch.old }
+{
+    let is_done = carry_out(&begin_call(batch.request_id, COUNT));
+    if is_done {
+        end_message(batch, End::HandedOn);
+    }
+    is_done
+}
+
+fn call_about(request_id: u64, call: u8, group: u32) -> Vec<u8> {
+    let mut call = begin_call(request_id, call);
+    call.extend_from_slice(&group.to_le_bytes());
+    call
+}
+
+fn call_about_case(request_id: u64, call: u8, case: u128) -> Vec<u8> {
+    let mut call = begin_call(request_id, call);
+    call.extend_from_slice(&case.to_le_bytes());
+    call
+}
+
+fn note_if(batch: &mut Batch, is_done: bool, fact: Fact) -> bool
+    ensures { (result ≡ is_done) × (batch.new ≡ specs.after is_done fact batch.old) }
+{
+    if is_done {
+        batch.log.push(fact);
+    }
+    is_done
+}
+
+/// Ends the current message without success.
+pub fn set_aside(batch: &mut Batch)
+    ensures { batch.new ≡ specs.after_end specs.Failed batch.old }
+{
+    end_message(batch, End::Failed);
+}
+
+fn end_message(batch: &mut Batch, end: End)
+    ensures { batch.new ≡ specs.after_end end batch.old }
+{
+    batch.ended.push(end);
+    batch.signal = None;
+}
+
+/// Tells the queue what to do with each message. False if the service is gone.
+#[partial]
+#[unconfined]
+pub fn finish_batch(batch: Batch, destinations: &[u8]) -> bool
+    requires { destinations.now ≡ specs.destinations batch.attempts batch.ended }
+{
+    answer_destinations(batch.request_id, destinations)
+}

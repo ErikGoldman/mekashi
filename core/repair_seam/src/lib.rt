@@ -1,0 +1,5 @@
+//! What becomes of a log that a parser cannot read, while parse workers and parser repairers work at once.
+//! `specs/Lib.antt` says what each may do, and `lemmas/` proves what follows. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

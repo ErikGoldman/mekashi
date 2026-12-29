@@ -1,0 +1,200 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from std.Option use map as option_map
+pub from Rattle.reviewing.types use
+    escalation-NextStep as NextStep, escalation-Verdict as Verdict, outside-Batch as Batch, outside-Group as Group,
+    outside-Review as Review
+pub from Rattle.reviewing.types use Dismiss, Escalate, Investigate, LeaveUnreviewed, Nothing
+from Rattle.scoring.specs use score
+pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
+
+-- ---- V6
+
+abbrev pub by_score : (score investigate_at : ℕ) → NextStep
+by_score score investigate_at = cond (leb investigate_at score) Investigate LeaveUnreviewed
+
+abbrev pub next_step : (score investigate_at : ℕ) → Option Verdict → NextStep
+next_step _ _ (Some Escalate) = Investigate
+next_step _ _ (Some Dismiss) = Dismiss
+next_step score investigate_at (Some Nothing) = by_score score investigate_at
+next_step score investigate_at None = by_score score investigate_at
+
+-- ---- What a step changes. A step that is not confirmed never brings a group closer to its end.
+
+abbrev pub Receives : Option Batch → Type 0
+Receives None = ⊤
+Receives (Some batch) = (batch.ended ≡ []) × (batch.review ≡ None)
+
+abbrev pub batch_with : List End → Option Review → Batch → Batch
+batch_with ended review batch = record {
+  request_id = batch.request_id;
+  attempts = batch.attempts;
+  ended = ended;
+  review = review;
+}
+
+abbrev pub after_end : End → Batch → Batch
+after_end end batch = batch_with (batch.ended ++ [ end ]) None batch
+
+abbrev pub IsNew : Review → Type 0
+IsNew review =
+    (review.is_claimed ≡ false) × (review.group ≡ None) × (review.is_asked ≡ false) × (review.verdict ≡ None)
+    × (review.is_written ≡ false) × (review.is_escalated ≡ false)
+
+abbrev pub IsNewIfAny : Option Review → Type 0
+IsNewIfAny None = ⊤
+IsNewIfAny (Some review) = IsNew review
+
+abbrev pub Loads : Batch → (is_done : Bool) → Batch → Type 0
+Loads batch true after = (review : Review) × IsNew review × (after ≡ batch_with batch.ended (Some review) batch)
+Loads batch false after = (after ≡ after_end Failed batch) ⊎ (after ≡ after_end Unusable batch)
+
+abbrev pub claimed : Review → Review
+claimed review = record {
+  now = review.now;
+  not_before = review.not_before;
+  investigate_at = review.investigate_at;
+  is_claimed = true;
+  group = review.group;
+  is_asked = review.is_asked;
+  verdict = review.verdict;
+  is_written = review.is_written;
+  is_escalated = review.is_escalated;
+}
+
+abbrev pub looked : Group → Review → Review
+looked group review = record {
+  now = review.now;
+  not_before = review.not_before;
+  investigate_at = review.investigate_at;
+  is_claimed = review.is_claimed;
+  group = Some group;
+  is_asked = review.is_asked;
+  verdict = review.verdict;
+  is_written = review.is_written;
+  is_escalated = review.is_escalated;
+}
+
+abbrev pub asked : Option Verdict → Review → Review
+asked verdict review = record {
+  now = review.now;
+  not_before = review.not_before;
+  investigate_at = review.investigate_at;
+  is_claimed = review.is_claimed;
+  group = review.group;
+  is_asked = true;
+  verdict = verdict;
+  is_written = review.is_written;
+  is_escalated = review.is_escalated;
+}
+
+abbrev pub written : Review → Review
+written review = record {
+  now = review.now;
+  not_before = review.not_before;
+  investigate_at = review.investigate_at;
+  is_claimed = review.is_claimed;
+  group = review.group;
+  is_asked = review.is_asked;
+  verdict = review.verdict;
+  is_written = true;
+  is_escalated = review.is_escalated;
+}
+
+abbrev pub escalated : Review → Review
+escalated review = record {
+  now = review.now;
+  not_before = review.not_before;
+  investigate_at = review.investigate_at;
+  is_claimed = review.is_claimed;
+  group = review.group;
+  is_asked = review.is_asked;
+  verdict = review.verdict;
+  is_written = review.is_written;
+  is_escalated = true;
+}
+
+abbrev pub changed : (Review → Review) → Batch → Batch
+changed step batch = batch_with batch.ended (option_map step batch.review) batch
+
+abbrev pub after : (is_done : Bool) → (Review → Review) → Batch → Batch
+after is_done step batch = cond is_done (changed step batch) batch
+
+abbrev pub Looks : Batch → (is_done : Bool) → Batch → Type 0
+Looks batch true after = (group : Group) × (after ≡ changed (looked group) batch)
+Looks batch false after = after ≡ batch
+
+abbrev pub Asks : Batch → Batch → Type 0
+Asks batch after = (verdict : Option Verdict) × (after ≡ changed (asked verdict) batch)
+
+abbrev pub after_closing : (is_done : Bool) → Batch → Batch
+after_closing is_done batch = cond is_done (after_end HandedOn batch) batch
+
+-- ---- What must be known before a step
+
+abbrev pub score_of : Group → ℕ
+score_of group = score group.counts group.is_common
+
+abbrev pub CanClaim : Batch → Type 0
+CanClaim batch =
+    (review : Review) × (batch.review ≡ Some review) × (review.is_claimed ≡ false) × (review.not_before ≤ review.now)
+
+abbrev pub CanLook : Batch → Type 0
+CanLook batch =
+    (review : Review) × (batch.review ≡ Some review) × (review.is_claimed ≡ true) × (review.is_asked ≡ false)
+
+-- A model sees only groups without a case, and only those whose score is too low for one.
+abbrev pub CanAsk : Batch → Type 0
+CanAsk batch =
+    (review : Review) × (group : Group) × (batch.review ≡ Some review) × (review.group ≡ Some group)
+    × (review.is_claimed ≡ true) × (review.is_asked ≡ false) × (group.has_case ≡ false)
+    × (score_of group < review.investigate_at)
+
+abbrev pub has_verdict : Option Verdict → Bool
+has_verdict None = false
+has_verdict (Some _) = true
+
+-- Without a model only a high score is enough to go on.
+abbrev pub is_decided : Review → (score : ℕ) → Bool
+is_decided review score = has_verdict review.verdict || leb review.investigate_at score
+
+abbrev pub CanWrite : Batch → (score : ℕ) → Type 0
+CanWrite batch score =
+    (review : Review) × (group : Group) × (batch.review ≡ Some review) × (review.group ≡ Some group)
+    × (group.has_case ≡ false) × (score ≡ score_of group) × (is_decided review score ≡ true)
+
+abbrev pub CanEscalate : Batch → Type 0
+CanEscalate batch =
+    (review : Review) × (group : Group) × (batch.review ≡ Some review) × (review.group ≡ Some group)
+    × (review.is_written ≡ true) × (next_step (score_of group) review.investigate_at review.verdict ≡ Investigate)
+
+abbrev pub IsHandled : Review → Group → Type 0
+IsHandled review group =
+    (is_decided review (score_of group) ≡ true) × (review.is_written ≡ true)
+    × ((next_step (score_of group) review.investigate_at review.verdict ≡ Investigate) → review.is_escalated ≡ true)
+
+-- Either the group got a case in the meantime, or everything that follows from the review is done.
+abbrev pub CanClose : Batch → Type 0
+CanClose batch =
+    (review : Review) × (group : Group) × (batch.review ≡ Some review) × (review.group ≡ Some group)
+    × (review.is_claimed ≡ true) × ((group.has_case ≡ true) ⊎ IsHandled review group)
+
+-- The group was claimed and looked at just now, and nothing else happened.
+abbrev pub ShowsGroup : Batch → Option Group → Type 0
+ShowsGroup _ None = ⊤
+ShowsGroup batch (Some group) =
+    (review : Review) × (batch.review ≡ Some review) × (review.group ≡ Some group) × (review.is_claimed ≡ true)
+    × (review.is_asked ≡ false) × (review.verdict ≡ None) × (review.is_written ≡ false) × (review.is_escalated ≡ false)

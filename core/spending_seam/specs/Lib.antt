@@ -1,0 +1,82 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.case_spending.specs use Run, sum
+pub from Rattle.investigating.specs use CanPay, CanReserve, Costs, Investigation, Open, Settled, after_reserving, looked
+
+-- The money of one case, and every investigation of it. `case_spending` has rules for the number in the database. Here each
+-- step comes from the program and from what the database promises, and the rules follow.
+
+pub record Purse : Type 0 where
+  -- What the program knows.
+  pub case : Investigation
+  -- What really happened, which nobody can see as a whole.
+  pub run : Run
+  -- The version of the number that the service read or wrote last.
+  pub seen : ℕ
+
+abbrev pub it_wrote : (new : ℕ) → Run → Run
+it_wrote new run = record { found = run.found; written = new; paid = run.paid; }
+
+abbrev pub it_paid : (cost : ℕ) → Run → Run
+it_paid cost run = record { found = run.found; written = run.written; paid = run.paid + cost; }
+
+abbrev pub purse : Investigation → Run → (seen : ℕ) → Purse
+purse case run seen = record { case = case; run = run; seen = seen; }
+
+abbrev pub HasLooked : Investigation → (total : ℕ) → Investigation → Type 0
+HasLooked before total case = (case ≡ looked total Settled before) ⊎ (case ≡ looked total Open before)
+
+-- `Spending limit total version purses`: the database says `total`, and each write gives that a new version. A write that
+-- names an older one fails, and that is all that the database must promise.
+pub data Spending (limit : ℕ) : (total version : ℕ) → List Purse → Type 0 where
+  start : Spending limit 0 0 []
+  looks : (total version : ℕ) (purses : List Purse) (before case : Investigation) → Spending limit total version purses
+      → HasLooked before total case → case.request.limit ≡ limit
+      → Spending limit total version
+          (purse case (record { found = total; written = total; paid = 0; }) version ∷ purses)
+  reserves : (total version new : ℕ) (before after : List Purse) (it : Purse)
+      → Spending limit total version (before ++ it ∷ after) → CanReserve it.case new → it.seen ≡ version
+      → Spending limit new (suc version)
+          (before ++ purse (after_reserving true new it.case) (it_wrote new it.run) (suc version) ∷ after)
+  -- It was written, and nobody heard of it.
+  loses : (total version new : ℕ) (before after : List Purse) (it : Purse)
+      → Spending limit total version (before ++ it ∷ after) → CanReserve it.case new → it.seen ≡ version
+      → Spending limit new (suc version)
+          (before ++ purse (after_reserving false new it.case)
+            (it_wrote (min it.run.written new) it.run) it.seen ∷ after)
+  -- It was not written.
+  fails : (total version new : ℕ) (before after : List Purse) (it : Purse)
+      → Spending limit total version (before ++ it ∷ after)
+      → Spending limit total version (before ++ purse (after_reserving false new it.case) it.run it.seen ∷ after)
+  -- A question or a query that costs at most `most`. What the program counts is never less than what was paid. The
+  -- model gateway and the query engine see to that.
+  pays : (total version most cost : ℕ) (before after : List Purse) (it : Purse) (next : Investigation)
+      → Spending limit total version (before ++ it ∷ after) → CanPay it.case most → Costs most it.case next
+      → (next.money.reserved ≡ it.case.money.reserved) × (next.request.limit ≡ it.case.request.limit)
+      → it.case.money.spent + cost ≤ next.money.spent
+      → Spending limit total version (before ++ purse next (it_paid cost it.run) it.seen ∷ after)
+  -- Every other step leaves the money alone.
+  works : (total version : ℕ) (before after : List Purse) (it : Purse) (next : Investigation)
+      → Spending limit total version (before ++ it ∷ after) → next.money ≡ it.case.money
+      → next.request.limit ≡ it.case.request.limit
+      → Spending limit total version (before ++ purse next it.run it.seen ∷ after)
+
+abbrev pub runs : List Purse → List Run
+runs [] = []
+runs (it ∷ rest) = it.run ∷ runs rest
+
+abbrev pub all_paid : List Purse → ℕ
+all_paid purses = sum (λ run. run.paid) (runs purses)

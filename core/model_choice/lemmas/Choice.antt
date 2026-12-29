@@ -1,0 +1,59 @@
+-- What V8 means for whoever pays and for whoever owns the logs. `specs/Lib.antt` says how a model is chosen, and these
+-- lemmas say what follows for the chosen one.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.model_choice.specs use Facts, Model, first_good, is_affordable, is_good, is_usable
+
+pub record IsAllowed (facts : Facts) (model : Model) : Type 0 where
+  is_enabled : model.is_enabled ≡ true
+  may_see_it : (model.may_receive_log_content ≡ true) ⊎ (facts.task ≡ 4)
+  fits : facts.input_tokens + facts.output_tokens ≤ model.context_limit_tokens
+  costs_at_most : facts.input_tokens * model.input_price + facts.output_tokens * model.output_price
+      ≤ facts.max_cost * 1000000
+  is_up : model.is_down ≡ false
+
+good_is_allowed : (facts : Facts) (model : Model) → is_good facts model ≡ true → IsAllowed facts model
+good_is_allowed facts model good = record {
+  is_enabled = grind (good);
+  may_see_it = may_see_it model.may_receive_log_content refl;
+  fits = grind (good);
+  costs_at_most = grind (good);
+  is_up = grind (good);
+}
+  where
+    may_see_it : (flag : Bool) → model.may_receive_log_content ≡ flag
+        → (model.may_receive_log_content ≡ true) ⊎ (facts.task ≡ 4)
+    may_see_it true is = inl is
+    may_see_it false is = inr (grind (good, is))
+
+-- `models` splits into the ones before the chosen one, itself, and the rest.
+abbrev pub Chosen : Facts → (models : List Model) → (start index : ℕ) → Type 0
+Chosen facts models start index =
+    (before : List Model) × (chosen : Model) × (after : List Model)
+        × (models ≡ before ++ (chosen ∷ after)) × (index ≡ start + length before) × IsAllowed facts chosen
+
+pub chosen_is_allowed : (facts : Facts) (models : List Model) (start index : ℕ)
+    → first_good facts models start ≡ Some index → Chosen facts models start index
+chosen_is_allowed facts [] start index chosen = absurd (grind (chosen))
+chosen_is_allowed facts (model ∷ rest) start index chosen =
+    by_case (is_good facts model) refl (λ in_rest. chosen_is_allowed facts rest (start + 1) index in_rest)
+  where
+    by_case : (good : Bool) → is_good facts model ≡ good
+        → (first_good facts rest (start + 1) ≡ Some index → Chosen facts rest (start + 1) index)
+        → Chosen facts (model ∷ rest) start index
+    by_case true is _ = ([], model, rest, refl, grind (chosen, is), good_is_allowed facts model is)
+    by_case false is later =
+        let found = later (grind (chosen, is)) in
+        (model ∷ found.0, found.1, found.2, grind (found.3), grind (found.4), found.5)

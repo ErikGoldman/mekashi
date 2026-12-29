@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
@@ -58,6 +59,33 @@ impl Coverage {
     }
 }
 
+/// Gives one kind of trouble to the first call of a seam, for a call that is too rare to leave to chance. All processes of
+/// a test share it.
+#[derive(Clone, Debug)]
+pub struct Aim {
+    pub seam: String,
+    pub trouble: Trouble,
+    has_hit: Arc<AtomicBool>,
+}
+
+impl Aim {
+    pub fn new(seam: String, trouble: Trouble) -> Self {
+        Self {
+            seam,
+            trouble,
+            has_hit: Arc::default(),
+        }
+    }
+
+    pub fn has_hit(&self) -> bool {
+        self.has_hit.load(Ordering::Relaxed)
+    }
+
+    fn hits(&self, seam: &str) -> bool {
+        self.seam == seam && !self.has_hit.swap(true, Ordering::Relaxed)
+    }
+}
+
 /// Makes the calls of one process fail at random. The same seed makes the same choices.
 ///
 /// A crash is a call that never returns. [`Chaos::crashed`] tells the test, which then drops the
@@ -67,6 +95,7 @@ pub struct Chaos {
     trouble_in: u32,
     crash: Notify,
     coverage: Coverage,
+    aim: Option<Aim>,
 }
 
 impl Chaos {
@@ -77,7 +106,12 @@ impl Chaos {
             trouble_in,
             crash: Notify::new(),
             coverage,
+            aim: None,
         }
+    }
+
+    pub fn aimed(self, aim: Option<Aim>) -> Self {
+        Self { aim, ..self }
     }
 
     pub async fn crashed(&self) {
@@ -85,7 +119,7 @@ impl Chaos {
     }
 
     pub async fn around<T>(&self, seam: &str, work: impl Future<Output = Result<T>>) -> Result<T> {
-        let trouble = self.choose();
+        let trouble = self.choose(seam);
         self.coverage.visit(seam, trouble);
         let lost = || {
             let message = format!("{trouble:?} in {seam}");
@@ -113,9 +147,15 @@ impl Chaos {
         }
     }
 
-    fn choose(&self) -> Option<Trouble> {
+    fn choose(&self, seam: &str) -> Option<Trouble> {
+        if self.trouble_in == 0 {
+            return None;
+        }
+        if let Some(aim) = self.aim.as_ref().filter(|aim| aim.hits(seam)) {
+            return Some(aim.trouble);
+        }
         let mut random = self.random.lock().unwrap();
-        let has_trouble = self.trouble_in > 0 && random.u32(0..self.trouble_in) == 0;
+        let has_trouble = random.u32(0..self.trouble_in) == 0;
         has_trouble.then(|| Trouble::ALL[random.usize(..Trouble::ALL.len())])
     }
 

@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.alerting.specs as specs
+from Rattle.alerting.crate.given use is_known_everywhere-given, outside-are_told-given, run-given, tell_all-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub run {𝓁} : run-given {𝓁, _}
+run = record {
+  loop-batch = λ _. ⊤;
+  loop-batch-in-Some = λ now. now.batch.is_loaded ≡ false;
+}
+
+abbrev pub tell_all {𝓁} : tell_all-given {𝓁, _}
+tell_all = record { loop-channel = λ now. now.batch.old.is_loaded ≡ true; }
+
+abbrev pub is_known_everywhere {𝓁} : is_known_everywhere-given {𝓁, _}
+is_known_everywhere = record { loop-is_told = λ now. specs.all now.is_told-iterator ≡ specs.all now.told.now; }
+
+abbrev pub outside-are_told {𝓁} : outside-are_told-given {𝓁, _}
+outside-are_told = record {
+  loop-channel = λ now. now.told ++ specs.are_told now.channel-iterator ≡ specs.are_told now.channels.now;
+}

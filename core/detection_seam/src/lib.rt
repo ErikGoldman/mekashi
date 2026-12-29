@@ -1,0 +1,5 @@
+//! One promise from the sender of a log to the events table. `specs/Lib.antt` says what may happen to a
+//! log on its way, and `lemmas/Meaning.antt` proves the promise. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

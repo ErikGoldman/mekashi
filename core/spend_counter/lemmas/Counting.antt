@@ -1,0 +1,269 @@
+-- What follows for a budget that many processes count, each of which can stop at any moment.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.spend_counter.specs use
+    Facts, Totals, add, alert, count, most_u64, on_day, reached_this_month, reached_today
+
+-- ---- One cost
+
+abbrev pub month_of : (day : ℕ) → ℕ
+month_of day = day / 100
+
+pub a_new_day_starts_at_zero : (facts : Facts) → facts.totals.day < facts.day
+    → (count facts).totals.spent_today ≡ min facts.cost most_u64
+a_new_day_starts_at_zero facts later = grind (later)
+
+pub a_new_month_starts_at_zero : (facts : Facts) → month_of facts.totals.day < month_of facts.day
+    → (count facts).totals.spent_this_month ≡ min facts.cost most_u64
+a_new_month_starts_at_zero facts later = grind (later)
+
+pub a_new_day_keeps_the_month : (facts : Facts) → month_of facts.day ≡ month_of facts.totals.day
+    → (count facts).totals.spent_this_month ≡ add facts.totals.spent_this_month facts.cost
+a_new_day_keeps_the_month facts same = grind (same)
+
+-- ---- Many costs and many processes
+
+-- The name of an alert. A repeated alert has the same name, and each channel sends a name once.
+pub data Alert : Type 0 where
+  Daily : (day percent : ℕ) → Alert
+  Monthly : (month percent : ℕ) → Alert
+
+pub data Has {A : Type 0} (item : A) : List A → Type 0 where
+  here : (rest : List A) → Has item (item ∷ rest)
+  there : (other : A) (rest : List A) → Has item rest → Has item (other ∷ rest)
+
+abbrev IsSent : (name : ℕ → Alert) → Option ℕ → List Alert → Type 0
+IsSent name None _ = ⊤
+IsSent name (Some percent) sent = Has (name percent) sent
+
+-- Whether everybody who must hear of this cost did.
+abbrev pub AreSent : Facts → List Alert → Type 0
+AreSent facts sent =
+    IsSent (Daily (count facts).totals.day) (count facts).daily_alert sent
+    × IsSent (Monthly (month_of (count facts).totals.day)) (count facts).monthly_alert sent
+
+-- What the stored totals and the sent alerts can be. A process reads the totals, sends the alerts, and then replaces
+-- the totals only if they are still those that it read. It can stop after each of these, so a sent alert says nothing
+-- about the totals. `counted` has the costs whose replacement worked, with the latest first.
+pub data Reaches (first : Totals) : (stored : Totals) → (sent : List Alert) → (counted : List Facts) → Type 0 where
+  nothing : Reaches first first [] []
+  sends : (stored : Totals) (sent : List Alert) (counted : List Facts) (alert : Alert)
+      → Reaches first stored sent counted → Reaches first stored (alert ∷ sent) counted
+  stores : (facts : Facts) (sent : List Alert) (counted : List Facts)
+      → Reaches first facts.totals sent counted → AreSent facts sent
+      → Reaches first (count facts).totals sent (facts ∷ counted)
+
+more_were_sent : (name : ℕ → Alert) (percent : Option ℕ) (alert : Alert) (sent : List Alert)
+    → IsSent name percent sent → IsSent name percent (alert ∷ sent)
+more_were_sent name None alert sent is = tt
+more_were_sent name (Some percent) alert sent is = there alert sent is
+
+-- So a process that stops between sending and storing takes no alert with it.
+abbrev IsKnown : (name : ℕ → Alert) → (alerted : ℕ) → List Alert → Type 0
+IsKnown name alerted sent = (alerted ≡ 0) ⊎ Has (name alerted) sent
+
+still_known : (name : ℕ → Alert) (alerted : ℕ) (alert : Alert) (sent : List Alert)
+    → IsKnown name alerted sent → IsKnown name alerted (alert ∷ sent)
+still_known name alerted alert sent (inl none) = inl none
+still_known name alerted alert sent (inr is) = inr (there alert sent is)
+
+known_after : (name : ℕ → Alert) (reached alerted : ℕ) (sent : List Alert) → IsKnown name alerted sent
+    → IsSent name (alert reached alerted) sent → IsKnown name (max alerted reached) sent
+known_after name reached alerted sent before told = by (ltb alerted reached) refl
+  where
+    by : (is_more : Bool) → ltb alerted reached ≡ is_more → IsKnown name (max alerted reached) sent
+    by true more =
+        let is_told : alert reached alerted ≡ Some reached = grind (more) in
+        let is_new : reached ≡ max alerted reached = grind (more) in
+        inr (subst (λ it. Has (name it) sent) is_new (subst (λ it. IsSent name it sent) is_told told))
+    by false less =
+        let is_old : alerted ≡ max alerted reached = grind (less) in
+        subst (λ it. IsKnown name it sent) is_old before
+
+known_on_day : (totals : Totals) (day : ℕ) (sent : List Alert) → IsKnown (Daily totals.day) totals.alerted_today sent
+    → IsKnown (Daily (on_day totals day).day) (on_day totals day).alerted_today sent
+known_on_day totals day sent known = by (leb day totals.day) refl
+  where
+    by : (is_late : Bool) → leb day totals.day ≡ is_late
+        → IsKnown (Daily (on_day totals day).day) (on_day totals day).alerted_today sent
+    by true late =
+        let is_same : totals ≡ on_day totals day = grind (late) in
+        subst (λ (it : Totals). IsKnown (Daily it.day) it.alerted_today sent) is_same known
+    by false early = inl (grind (early))
+
+known_in_month : (totals : Totals) (day : ℕ) (sent : List Alert)
+    → IsKnown (Monthly (month_of totals.day)) totals.alerted_this_month sent
+    → IsKnown (Monthly (month_of (on_day totals day).day)) (on_day totals day).alerted_this_month sent
+known_in_month totals day sent known = by (leb day totals.day) refl (eqb (day / 100) (totals.day / 100)) refl
+  where
+    same_name : leb day totals.day ≡ false → eqb (day / 100) (totals.day / 100) ≡ true
+        → Monthly (month_of totals.day) totals.alerted_this_month
+          ≡ Monthly (month_of (on_day totals day).day) (on_day totals day).alerted_this_month
+    same_name early same = grind (early, same)
+    by : (is_late : Bool) → leb day totals.day ≡ is_late
+        → (is_same : Bool) → eqb (day / 100) (totals.day / 100) ≡ is_same
+        → IsKnown (Monthly (month_of (on_day totals day).day)) (on_day totals day).alerted_this_month sent
+    by true late _ _ =
+        let is_same : totals ≡ on_day totals day = grind (late) in
+        subst (λ (it : Totals). IsKnown (Monthly (month_of it.day)) it.alerted_this_month sent) is_same known
+    by false early true same =
+        elim known
+          [ inl none ↦ inl (grind (early, same, none))
+          | inr is ↦ inr (subst (λ it. Has it sent) (same_name early same) is) ]
+    by false early false other = inl (grind (early, other))
+
+-- The stored totals never say that people were told of something they were not told of.
+pub no_alert_is_lost : (first stored : Totals) (sent : List Alert) (counted : List Facts)
+    → first.alerted_today ≡ 0 → first.alerted_this_month ≡ 0 → Reaches first stored sent counted
+    → IsKnown (Daily stored.day) stored.alerted_today sent
+      × IsKnown (Monthly (month_of stored.day)) stored.alerted_this_month sent
+no_alert_is_lost first _ _ _ no_daily no_monthly nothing = (inl no_daily, inl no_monthly)
+no_alert_is_lost first _ _ _ no_daily no_monthly (sends stored sent counted alert before) =
+    let known = no_alert_is_lost first stored sent counted no_daily no_monthly before in
+    (still_known (Daily stored.day) stored.alerted_today alert sent known.0,
+     still_known (Monthly (month_of stored.day)) stored.alerted_this_month alert sent known.1)
+no_alert_is_lost first _ _ _ no_daily no_monthly (stores facts sent counted before told) =
+    let known = no_alert_is_lost first facts.totals sent counted no_daily no_monthly before in
+    let now = on_day facts.totals facts.day in
+    (known_after (Daily now.day) (reached_today facts) now.alerted_today sent
+       (known_on_day facts.totals facts.day sent known.0) told.0,
+     known_after (Monthly (month_of now.day)) (reached_this_month facts) now.alerted_this_month sent
+       (known_in_month facts.totals facts.day sent known.1) told.1)
+
+-- And they say it of everything that is reached.
+pub what_is_reached_is_told : (facts : Facts)
+    → (reached_today facts ≤ (count facts).totals.alerted_today)
+      × (reached_this_month facts ≤ (count facts).totals.alerted_this_month)
+what_is_reached_is_told facts = grind
+
+-- ---- The totals are the sums of the costs
+
+abbrev day_after : (first : Totals) → List Facts → ℕ
+day_after first [] = first.day
+day_after first (facts ∷ earlier) = max (day_after first earlier) facts.day
+
+-- A cost that arrives late counts on the current day.
+abbrev pub sum_of_day : (first : Totals) → List Facts → ℕ
+sum_of_day first [] = first.spent_today
+sum_of_day first (facts ∷ earlier) =
+    cond (leb facts.day (day_after first earlier)) (sum_of_day first earlier + facts.cost) facts.cost
+
+abbrev pub sum_of_month : (first : Totals) → List Facts → ℕ
+sum_of_month first [] = first.spent_this_month
+sum_of_month first (facts ∷ earlier) =
+    cond (leb (month_of facts.day) (month_of (day_after first earlier))) (sum_of_month first earlier + facts.cost)
+      facts.cost
+
+months_in_order : (a b : ℕ) → a ≤ b → a / 100 ≤ b / 100
+months_in_order a b before = grind (before)
+
+pub no_cost_is_lost : (first stored : Totals) (sent : List Alert) (counted : List Facts)
+    → first.spent_today ≤ most_u64 → first.spent_this_month ≤ most_u64 → Reaches first stored sent counted
+    → (stored.day ≡ day_after first counted) × (stored.spent_today ≡ min (sum_of_day first counted) most_u64)
+      × (stored.spent_this_month ≡ min (sum_of_month first counted) most_u64)
+no_cost_is_lost first _ _ _ fits_day fits_month nothing = (refl, grind (fits_day), grind (fits_month))
+no_cost_is_lost first _ _ _ fits_day fits_month (sends stored sent counted alert before) =
+    no_cost_is_lost first stored sent counted fits_day fits_month before
+no_cost_is_lost first _ _ _ fits_day fits_month (stores facts sent counted before told) =
+    let sums = no_cost_is_lost first facts.totals sent counted fits_day fits_month before in
+    (grind (sums.0), grind (sums.0, sums.1),
+     by (leb facts.day facts.totals.day) refl sums.0 sums.2)
+  where
+    by : (is_late : Bool) → leb facts.day facts.totals.day ≡ is_late → facts.totals.day ≡ day_after first counted
+        → facts.totals.spent_this_month ≡ min (sum_of_month first counted) most_u64
+        → (count facts).totals.spent_this_month ≡ min (sum_of_month first (facts ∷ counted)) most_u64
+    by true late day sum = grind (late, day, sum, months_in_order facts.day facts.totals.day (grind (late)))
+    by false early day sum = grind (early, day, sum, months_in_order facts.totals.day facts.day (grind (early)))
+
+-- ---- Each percent once a day and once a month
+
+abbrev IsPast : (now alerted period : ℕ) → Option ℕ → Type 0
+IsPast now alerted period None = ⊤
+IsPast now alerted period (Some percent) = (period < now) ⊎ ((period ≡ now) × (percent ≤ alerted))
+
+-- `period` is a day or a month.
+past_after : (now alerted later alerted_later period : ℕ) (percent : Option ℕ) → IsPast now alerted period percent
+    → (now < later) ⊎ ((now ≡ later) × (alerted ≤ alerted_later)) → IsPast later alerted_later period percent
+past_after now alerted later alerted_later period None is goes_on = tt
+past_after now alerted later alerted_later period (Some percent) is goes_on = grind (is, goes_on)
+
+abbrev ArePast : Totals → List Facts → Type 0
+ArePast _ [] = ⊤
+ArePast stored (facts ∷ earlier) =
+    IsPast stored.day stored.alerted_today (count facts).totals.day (count facts).daily_alert
+    × IsPast (month_of stored.day) stored.alerted_this_month (month_of (count facts).totals.day) (count facts).monthly_alert
+    × ArePast stored earlier
+
+abbrev GoesOn : (before after : Totals) → Type 0
+GoesOn before after =
+    ((before.day < after.day) ⊎ ((before.day ≡ after.day) × (before.alerted_today ≤ after.alerted_today)))
+    × ((month_of before.day < month_of after.day)
+      ⊎ ((month_of before.day ≡ month_of after.day) × (before.alerted_this_month ≤ after.alerted_this_month)))
+
+all_past_after : (before after : Totals) → GoesOn before after → (counted : List Facts) → ArePast before counted
+    → ArePast after counted
+all_past_after before after goes_on [] are = tt
+all_past_after before after goes_on (facts ∷ earlier) are =
+    (past_after _ _ _ _ _ (count facts).daily_alert are.0 goes_on.0,
+     past_after _ _ _ _ _ (count facts).monthly_alert are.1 goes_on.1,
+     all_past_after before after goes_on earlier are.2)
+
+a_count_goes_on : (facts : Facts) → GoesOn facts.totals (count facts).totals
+a_count_goes_on facts = (today (leb facts.day facts.totals.day) refl, this_month (leb facts.day facts.totals.day) refl)
+  where
+    today : (is_late : Bool) → leb facts.day facts.totals.day ≡ is_late
+        → (facts.totals.day < (count facts).totals.day)
+          ⊎ ((facts.totals.day ≡ (count facts).totals.day)
+            × (facts.totals.alerted_today ≤ (count facts).totals.alerted_today))
+    today true late = inr (grind (late), grind (late))
+    today false early = inl (grind (early))
+    this_month : (is_late : Bool) → leb facts.day facts.totals.day ≡ is_late
+        → (month_of facts.totals.day < month_of (count facts).totals.day)
+          ⊎ ((month_of facts.totals.day ≡ month_of (count facts).totals.day)
+            × (facts.totals.alerted_this_month ≤ (count facts).totals.alerted_this_month))
+    this_month true late = inr (grind (late), grind (late))
+    this_month false early = grind (early, months_in_order facts.totals.day facts.day (grind (early)))
+
+just_told : (now reached alerted : ℕ) → IsPast now (max alerted reached) now (alert reached alerted)
+just_told now reached alerted = by (ltb alerted reached) refl
+  where
+    by : (is_more : Bool) → ltb alerted reached ≡ is_more → IsPast now (max alerted reached) now (alert reached alerted)
+    by true more =
+        let is_told : Some reached ≡ alert reached alerted = grind (more) in
+        subst (IsPast now (max alerted reached) now) is_told (inr (refl, grind))
+    by false less =
+        let is_none : None ≡ alert reached alerted = grind (less) in
+        subst (IsPast now (max alerted reached) now) is_none tt
+
+-- Every alert that goes with a stored total is behind that total: it is of an earlier day, or not above what the total
+-- says people were told. The next alert must be above it. So no percent goes with two stored totals of one day.
+pub alerts_only_rise : (first stored : Totals) (sent : List Alert) (counted : List Facts)
+    → Reaches first stored sent counted → ArePast stored counted
+alerts_only_rise first _ _ _ nothing = tt
+alerts_only_rise first _ _ _ (sends stored sent counted alert before) =
+    alerts_only_rise first stored sent counted before
+alerts_only_rise first _ _ _ (stores facts sent counted before told) =
+    (just_told _ (reached_today facts) (on_day facts.totals facts.day).alerted_today,
+     just_told _ (reached_this_month facts) (on_day facts.totals facts.day).alerted_this_month,
+     all_past_after facts.totals (count facts).totals (a_count_goes_on facts) counted
+       (alerts_only_rise first facts.totals sent counted before))
+
+pub a_percent_is_new : (facts : Facts) (percent : ℕ) → (count facts).daily_alert ≡ Some percent
+    → (facts.totals.day < (count facts).totals.day) ⊎ (facts.totals.alerted_today < percent)
+a_percent_is_new facts percent is = by (leb facts.day facts.totals.day) refl
+  where
+    by : (is_late : Bool) → leb facts.day facts.totals.day ≡ is_late
+        → (facts.totals.day < (count facts).totals.day) ⊎ (facts.totals.alerted_today < percent)
+    by true late = inr (grind (late, is))
+    by false early = inl (grind (early))

@@ -4,22 +4,6 @@
       "type": "string",
       "enum": ["events", "parse_failures", "signals", "stage_stats", "cost_log", "value_index", "signal_entities", "group_reviews", "case_history"]
     },
-    "StagedFile": {
-      "description": "Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.",
-      "type": "object",
-      "required": ["schema_version", "trace_id", "batch_id", "table", "staged_path", "row_count"],
-      "properties": {
-        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
-        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
-        "batch_id": {
-          "description": "Same on every retry of the same rows, so Storage can tell whether they already landed.",
-          "$ref": "common.json#/$defs/Id"
-        },
-        "table": { "$ref": "tables.json#/$defs/TableName" },
-        "staged_path": { "$ref": "common.json#/$defs/BlobPath" },
-        "row_count": { "type": "integer", "minimum": 0 }
-      }
-    },
     "SignalEntity": {
       "description": "Row of signal_entities. Unique by signal_id, entity_type and entity_value.",
       "type": "object",
@@ -89,16 +73,28 @@
         "merged_into_case_id": {
           "description": "Present only when change is merged.",
           "$ref": "common.json#/$defs/Id"
+        },
+        "verdict_label": {
+          "description": "Present only when a person made the change.",
+          "$ref": "records.json#/$defs/VerdictLabel"
+        },
+        "note": {
+          "description": "What the person wrote. Present only when a person made the change.",
+          "type": "string"
         }
       }
     },
     "CostLogEntry": {
       "description": "Row of cost_log. One per paid call.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "request_id", "stage", "spent_at", "cost_microusd"],
+      "required": ["schema_version", "trace_id", "cost_id", "request_id", "stage", "spent_at", "cost_microusd"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "cost_id": {
+          "description": "Names this payment. A request that is tried again and paid twice has two.",
+          "$ref": "common.json#/$defs/Id"
+        },
         "request_id": { "$ref": "common.json#/$defs/Id" },
         "stage": { "$ref": "common.json#/$defs/Stage" },
         "source_id": {

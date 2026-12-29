@@ -1,0 +1,5 @@
+//! One promise from the events table to the deletion of a raw file. `specs/Lib.antt` says what may happen to
+//! the file, and `lemmas/Meaning.antt` proves the promise. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

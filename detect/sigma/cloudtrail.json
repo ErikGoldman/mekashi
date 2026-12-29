@@ -1,0 +1,24 @@
+{
+  "logsource": { "product": "aws", "service": "cloudtrail" },
+  "source_id": "cloudtrail",
+  "fields": {
+    "awsRegion": ["cloud.region"],
+    "errorCode": ["api.response.error"],
+    "errorMessage": ["api.response.error_message"],
+    "eventID": ["metadata.uid"],
+    "eventName": ["api.operation"],
+    "eventSource": ["api.service.name"],
+    "eventVersion": ["metadata.log_version"],
+    "recipientAccountId": ["cloud.account.uid"],
+    "requestID": ["api.request.uid"],
+    "sourceIPAddress": ["src_endpoint.ip"],
+    "userAgent": ["http_request.user_agent"],
+    "userIdentity.accessKeyId": ["user.credential_uid", "actor.user.credential_uid"],
+    "userIdentity.accountId": ["user.account.uid", "actor.user.account.uid"],
+    "userIdentity.arn": ["user.uid_alt", "actor.user.uid_alt"],
+    "userIdentity.principalId": ["user.uid", "actor.user.uid"],
+    "userIdentity.type": ["user.type", "actor.user.type"],
+    "userIdentity.userName": ["user.name", "actor.user.name"]
+  },
+  "not_kept": ["eventTime"]
+}

@@ -1,0 +1,37 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+pub from Rattle.commit_protocol.specs use Step, Version
+from Rattle.commit_protocol.specs use contains, follows, is_newest, past_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use sent_in
+
+-- The tables of signals, of their entities and of costs only grow. A row has a key, and nothing ever replaces it. So
+-- all requests for a row name one version, and the table gets one more copy with every commit that takes effect.
+
+pub data IsOneVersion (only : Version) : List Step → Type 0 where
+  none : IsOneVersion only []
+  more : (step : Step) (rest : List Step) → step.version ≡ only → IsOneVersion only rest
+      → IsOneVersion only (step ∷ rest)
+
+-- What happened to one row, with the oldest step first.
+abbrev pub IsHistory : (only : Version) → List Step → Type 0
+IsHistory only steps = (follows steps ≡ true) × IsOneVersion only steps
+
+abbrev pub takes_effect : (past : List (Option Version)) → Step → Bool
+takes_effect past step = not (eqb step.kind 2) && (eqb step.kind 1 && is_newest past step.snapshot)
+
+abbrev pub copies_after : (past : List (Option Version)) → List Step → ℕ
+copies_after _ [] = 0
+copies_after past (step ∷ rest) = cond (takes_effect past step) 1 0 + copies_after (past_after step past) rest
+
+-- How many copies of the row the table has.
+abbrev pub copies : List Step → ℕ
+copies steps = copies_after [ None ] steps
+
+abbrev pub was_asked_for : (only : Version) → List Step → Bool
+was_asked_for only steps = contains (sent_in steps) only

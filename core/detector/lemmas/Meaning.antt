@@ -1,0 +1,335 @@
+-- What the detector promises. If a rule finds something in the events of a raw file, everybody who has to know of it
+-- does before the queue drops the message.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.detecting.specs use
+    Batch, Candidate, End, Failed, HandedOn, IsMatch, Receives, Unusable, after_counting, after_end, after_loading,
+    after_telling_people, after_telling_scoring, after_telling_storage, are_handed_over, contains, destination, first_match, has_reached_all,
+    is_all_handed_over, is_handed_over, is_mandatory_at, match_at, match_in
+from Rattle.stages.specs.Lemmas.Ends use end_of, last_or_before
+
+-- ---- What a match is
+
+abbrev pub event_at : (events : List ℕ) → (place : ℕ) → Option ℕ
+event_at [] _ = None
+event_at (event ∷ _) zero = Some event
+event_at (_ ∷ rest) (suc place) = event_at rest place
+
+-- How many events before this place only count.
+abbrev pub others_before : (events : List ℕ) → (place : ℕ) → ℕ
+others_before [] _ = 0
+others_before (_ ∷ _) zero = 0
+others_before (event ∷ rest) (suc place) = cond (eqb event 1) 0 1 + others_before rest place
+
+-- The event completes a match, and enough others came before it.
+abbrev pub Completes : (at_least : ℕ) → (events : List ℕ) → (place : ℕ) → Type 0
+Completes at_least events place = (event_at events place ≡ Some 1) × (at_least ≤ others_before events place)
+
+found_is_real : (at_least others start : ℕ) (events : List ℕ) (last : ℕ)
+    → first_match at_least others start events ≡ Some last
+    → (place : ℕ) × (last ≡ start + place) × (event_at events place ≡ Some 1)
+      × (at_least ≤ others + others_before events place)
+found_is_real at_least others start [] last is = absurd (grind (is))
+found_is_real at_least others start (event ∷ rest) last is =
+    by_kind (eqb event 1) refl (leb at_least others) refl
+      (found_is_real at_least others (start + 1) rest last) (found_is_real at_least (others + 1) (start + 1) rest last)
+  where
+    Found : Type 0
+    Found = (place : ℕ) × (last ≡ start + place) × (event_at (event ∷ rest) place ≡ Some 1)
+      × (at_least ≤ others + others_before (event ∷ rest) place)
+    later : (more : ℕ) → more ≡ cond (eqb event 1) 0 1
+        → (place : ℕ) × (last ≡ start + 1 + place) × (event_at rest place ≡ Some 1)
+          × (at_least ≤ others + more + others_before rest place)
+        → Found
+    later more is_more (place, there, completes, enough) =
+        (suc place, omega there, completes, grind (enough, is_more))
+    by_kind : (completes : Bool) → eqb event 1 ≡ completes → (is_enough : Bool) → leb at_least others ≡ is_enough
+        → (first_match at_least others (start + 1) rest ≡ Some last
+          → (place : ℕ) × (last ≡ start + 1 + place) × (event_at rest place ≡ Some 1)
+            × (at_least ≤ others + others_before rest place))
+        → (first_match at_least (others + 1) (start + 1) rest ≡ Some last
+          → (place : ℕ) × (last ≡ start + 1 + place) × (event_at rest place ≡ Some 1)
+            × (at_least ≤ others + 1 + others_before rest place))
+        → Found
+    by_kind true completes true enough _ _ = (0, grind (is, completes, enough), grind (completes), grind (enough))
+    by_kind true completes false enough in_rest _ =
+        later 0 (grind (completes)) (subst (λ n. (place : ℕ) × (last ≡ start + 1 + place)
+            × (event_at rest place ≡ Some 1) × (at_least ≤ n + others_before rest place)) (omega)
+          (in_rest (grind (is, completes, enough))))
+    by_kind false completes _ _ _ in_rest = later 1 (grind (completes)) (in_rest (grind (is, completes)))
+
+nothing_is_missed : (at_least others start : ℕ) (events : List ℕ) (place : ℕ) → event_at events place ≡ Some 1
+    → at_least ≤ others + others_before events place → first_match at_least others start events ≢ None
+nothing_is_missed at_least others start [] place is enough = absurd (grind (is))
+nothing_is_missed at_least others start (event ∷ rest) zero is enough = λ none. grind (is, enough, none)
+nothing_is_missed at_least others start (event ∷ rest) (suc place) is enough =
+    by_kind (eqb event 1) refl (nothing_is_missed at_least others (start + 1) rest place is)
+      (nothing_is_missed at_least (others + 1) (start + 1) rest place is)
+  where
+    by_kind : (completes : Bool) → eqb event 1 ≡ completes
+        → (at_least ≤ others + others_before rest place → first_match at_least others (start + 1) rest ≢ None)
+        → (at_least ≤ others + 1 + others_before rest place
+          → first_match at_least (others + 1) (start + 1) rest ≢ None)
+        → first_match at_least others start (event ∷ rest) ≢ None
+    by_kind true completes in_rest _ = λ none.
+        by_count (leb at_least others) refl (in_rest (grind (enough, completes))) none
+      where
+        by_count : (is_enough : Bool) → leb at_least others ≡ is_enough
+            → first_match at_least others (start + 1) rest ≢ None
+            → first_match at_least others start (event ∷ rest) ≢ None
+        by_count true is_enough _ = λ none. grind (completes, is_enough, none)
+        by_count false is_enough there = λ none. there (grind (completes, is_enough, none))
+    by_kind false completes _ in_rest = λ none. in_rest (grind (enough, completes)) (grind (completes, none))
+
+-- The program finds a match only where there is one, and finds one wherever there is one.
+pub a_match_is_real : (candidate : Candidate) (last : ℕ) → match_in candidate ≡ Some last
+    → Completes candidate.at_least candidate.events last
+a_match_is_real candidate last is =
+    let (place, there, completes, enough) = found_is_real candidate.at_least 0 0 candidate.events last is in
+    subst (Completes candidate.at_least candidate.events) (sym (grind (there))) (completes, omega enough)
+
+pub no_match_is_missed : (candidate : Candidate) (place : ℕ)
+    → Completes candidate.at_least candidate.events place → match_in candidate ≢ None
+no_match_is_missed candidate place (completes, enough) =
+    nothing_is_missed candidate.at_least 0 0 candidate.events place completes (omega enough)
+
+-- ---- What can happen to a batch
+
+-- What the service confirmed. A message and a candidate are named by their place, and `last` is the event that
+-- completes the match.
+pub data Effect : Type 0 where
+  Loaded : (index : ℕ) → List Candidate → Effect
+  PeopleTold : (index candidate last : ℕ) → Effect
+  ScoringTold : (index candidate last : ℕ) → Effect
+  StorageTold : (index candidate last : ℕ) → Effect
+  Counted : (index : ℕ) → Effect
+
+-- The batch after some calls, each of which met its `requires`. The newest effect is first. A call without a
+-- confirmation adds no effect.
+pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
+  nothing : Happened start [] start
+  loaded : (past : List Effect) (batch after : Batch) (candidates : List Candidate) → Happened start past batch
+      → after ≡ after_loading candidates batch → Happened start (Loaded (length batch.ended) candidates ∷ past) after
+  ended_early : (past : List Effect) (batch after : Batch) (end : End) → Happened start past batch
+      → end ≢ HandedOn → after ≡ after_end end batch → Happened start past after
+  people_told : (past : List Effect) (batch after : Batch) (candidate last : ℕ) → Happened start past batch
+      → IsMatch batch candidate last → is_mandatory_at batch.candidates candidate ≡ true
+      → after ≡ after_telling_people true candidate batch
+      → Happened start (PeopleTold (length batch.ended) candidate last ∷ past) after
+  scoring_told : (past : List Effect) (batch after : Batch) (candidate last : ℕ) → Happened start past batch
+      → IsMatch batch candidate last → contains candidate batch.stored ≡ true
+      → after ≡ after_telling_scoring true candidate batch
+      → Happened start (ScoringTold (length batch.ended) candidate last ∷ past) after
+  storage_told : (past : List Effect) (batch after : Batch) (candidate last : ℕ) → Happened start past batch
+      → IsMatch batch candidate last → after ≡ after_telling_storage true candidate batch
+      → Happened start (StorageTold (length batch.ended) candidate last ∷ past) after
+  counted : (past : List Effect) (batch after : Batch) → Happened start past batch → batch.is_loaded ≡ true
+      → is_all_handed_over batch ≡ true → after ≡ after_counting true batch
+      → Happened start (Counted (length batch.ended) ∷ past) after
+
+abbrev pub Did : List Effect → Effect → Type 0
+Did [] _ = ⊥
+Did (newest ∷ past) effect = (newest ≡ effect) ⊎ Did past effect
+
+-- ---- Finished messages
+
+-- Everybody who has to know of the candidate does. There is nothing to know if it is no match.
+abbrev pub IsKnown : (index : ℕ) → List Candidate → List Effect → (candidate : ℕ) → Type 0
+IsKnown index candidates past candidate =
+    (last : ℕ) → match_at candidates candidate ≡ Some last
+    → (is_mandatory_at candidates candidate ≡ true → Did past (PeopleTold index candidate last))
+      × Did past (ScoringTold index candidate last) × Did past (StorageTold index candidate last)
+
+abbrev pub IsHandedOn : (index : ℕ) → List Effect → Type 0
+IsHandedOn index past =
+    (candidates : List Candidate) × Did past (Loaded index candidates)
+    × ((candidate : ℕ) → IsKnown index candidates past candidate)
+
+-- What the list of a stage says is true.
+abbrev Tells : (told : List ℕ) → (batch : Batch) → List Effect → (ℕ → ℕ → ℕ → Effect) → Type 0
+Tells told batch past effect =
+    (candidate last : ℕ) → contains candidate told ≡ true → match_at batch.candidates candidate ≡ Some last
+    → Did past (effect (length batch.ended) candidate last)
+
+abbrev IsUnderWay : Batch → List Effect → Type 0
+IsUnderWay batch past =
+    batch.is_loaded ≡ true
+    → Did past (Loaded (length batch.ended) batch.candidates) × Tells batch.alerted batch past PeopleTold
+      × Tells batch.scored batch past ScoringTold × Tells batch.stored batch past StorageTold
+
+abbrev IsSound : List Effect → Batch → Type 0
+IsSound past batch =
+    IsUnderWay batch past × ((index : ℕ) → end_of batch.ended index ≡ HandedOn → IsHandedOn index past)
+
+stays_handed_on : (index : ℕ) (effect : Effect) (past : List Effect) → IsHandedOn index past
+    → IsHandedOn index (effect ∷ past)
+stays_handed_on index effect past (candidates, was_loaded, known) =
+    ( candidates, inr was_loaded
+    , λ candidate last is. let (people, scoring, storage) = known candidate last is in
+      (λ mandatory. inr (people mandatory), inr scoring, inr storage))
+
+in_longer : (told : List ℕ) (new other : ℕ) → contains other (told ++ [ new ]) ≡ true
+    → (contains other told ≡ true) ⊎ (new ≡ other)
+in_longer [] new other there = inr (grind (there))
+in_longer (first ∷ rest) new other there = by_first (eqb first other) refl (in_longer rest new other)
+  where
+    by_first : (is_first : Bool) → eqb first other ≡ is_first
+        → (contains other (rest ++ [ new ]) ≡ true → (contains other rest ≡ true) ⊎ (new ≡ other))
+        → (contains other (first ∷ rest) ≡ true) ⊎ (new ≡ other)
+    by_first true is _ = inl (grind (is))
+    by_first false is in_rest =
+        elim (in_rest (grind (is, there))) [ inl before ↦ inl (grind (before)) | inr same ↦ inr same ]
+
+tells_one_more : (told : List ℕ) (batch : Batch) (past : List Effect) (effect : ℕ → ℕ → ℕ → Effect)
+    (new last : ℕ) → match_at batch.candidates new ≡ Some last → Tells told batch past effect
+    → Tells (told ++ [ new ]) batch (effect (length batch.ended) new last ∷ past) effect
+tells_one_more told batch past effect new last is_match tells other its_last there is =
+    elim (in_longer told new other there)
+      [ inl before ↦ inr (tells other its_last before is)
+      | inr same ↦ inl (same_effect same (grind (is_match, is, same))) ]
+  where
+    same_effect : new ≡ other → last ≡ its_last
+        → effect (length batch.ended) new last ≡ effect (length batch.ended) other its_last
+    same_effect one two = ap (λ it. effect (length batch.ended) it last) one ∙ ap (effect (length batch.ended) other) two
+
+each_is_handed_over : (batch : Batch) (count candidate : ℕ) → are_handed_over batch count ≡ true → candidate < count
+    → is_handed_over batch candidate ≡ true
+each_is_handed_over batch zero candidate all inside = absurd (grind (inside))
+each_is_handed_over batch (suc count) candidate all inside =
+    by_place (eqb candidate count) refl (each_is_handed_over batch count candidate (grind (all)))
+  where
+    by_place : (is_last : Bool) → eqb candidate count ≡ is_last
+        → (candidate < count → is_handed_over batch candidate ≡ true) → is_handed_over batch candidate ≡ true
+    by_place true is _ =
+        let same : count ≡ candidate = grind (is) in
+        subst (λ it. is_handed_over batch it ≡ true) same (grind (all))
+    by_place false is in_rest = in_rest (grind (is, inside))
+
+a_match_is_inside : (candidates : List Candidate) (candidate last : ℕ) → match_at candidates candidate ≡ Some last
+    → candidate < length candidates
+a_match_is_inside [] candidate last is = absurd (grind (is))
+a_match_is_inside (_ ∷ rest) zero last is = grind
+a_match_is_inside (_ ∷ rest) (suc candidate) last is = grind (a_match_is_inside rest candidate last is)
+
+pub is_sound : (start : Batch) → Receives (Some start) → (past : List Effect) (batch : Batch)
+    → Happened start past batch → IsSound past batch
+is_sound start fresh _ _ nothing =
+    (λ is_loaded. absurd (grind (is_loaded, fresh.1)), λ index has. absurd (grind (has, fresh.0)))
+is_sound start fresh _ _ (loaded past batch after candidates before is) =
+    let (_, handed_on) = is_sound start fresh past batch before in
+    subst (IsSound (Loaded (length batch.ended) candidates ∷ past)) (sym is)
+      ( λ _. (inl refl, λ _ _ none _. absurd (grind (none)), λ _ _ none _. absurd (grind (none))
+        , λ _ _ none _. absurd (grind (none)))
+      , λ index has. stays_handed_on index _ past (handed_on index has))
+is_sound start fresh _ _ (ended_early past batch after end before other is) =
+    let (_, handed_on) = is_sound start fresh past batch before in
+    subst (IsSound past) (sym is)
+      ( λ is_loaded. absurd (grind (is_loaded))
+      , λ index has. elim (last_or_before batch.ended end index HandedOn has)
+          [ inl was ↦ handed_on index was | inr (_, same) ↦ absurd (other same) ])
+is_sound start fresh _ _ (people_told past batch after candidate last before (is_loaded, is_match) _ is) =
+    let (under_way, handed_on) = is_sound start fresh past batch before in
+    let (was_loaded, alerted, scored, stored) = under_way is_loaded in
+    subst (IsSound (PeopleTold (length batch.ended) candidate last ∷ past)) (sym is)
+      ( λ _. (inr was_loaded, tells_one_more batch.alerted batch past PeopleTold candidate last is_match alerted
+        , λ other its_last there its. inr (scored other its_last there its)
+        , λ other its_last there its. inr (stored other its_last there its))
+      , λ index has. stays_handed_on index _ past (handed_on index has))
+is_sound start fresh _ _ (scoring_told past batch after candidate last before (is_loaded, is_match) _ is) =
+    let (under_way, handed_on) = is_sound start fresh past batch before in
+    let (was_loaded, alerted, scored, stored) = under_way is_loaded in
+    subst (IsSound (ScoringTold (length batch.ended) candidate last ∷ past)) (sym is)
+      ( λ _. (inr was_loaded, λ other its_last there its. inr (alerted other its_last there its)
+        , tells_one_more batch.scored batch past ScoringTold candidate last is_match scored
+        , λ other its_last there its. inr (stored other its_last there its))
+      , λ index has. stays_handed_on index _ past (handed_on index has))
+is_sound start fresh _ _ (storage_told past batch after candidate last before (is_loaded, is_match) is) =
+    let (under_way, handed_on) = is_sound start fresh past batch before in
+    let (was_loaded, alerted, scored, stored) = under_way is_loaded in
+    subst (IsSound (StorageTold (length batch.ended) candidate last ∷ past)) (sym is)
+      ( λ _. (inr was_loaded, λ other its_last there its. inr (alerted other its_last there its)
+        , λ other its_last there its. inr (scored other its_last there its)
+        , tells_one_more batch.stored batch past StorageTold candidate last is_match stored)
+      , λ index has. stays_handed_on index _ past (handed_on index has))
+is_sound start fresh _ _ (counted past batch after before is_loaded all is) =
+    let (under_way, handed_on) = is_sound start fresh past batch before in
+    subst (IsSound (Counted (length batch.ended) ∷ past)) (sym is)
+      ( λ now_loaded. absurd (grind (now_loaded))
+      , λ index has. elim (last_or_before batch.ended HandedOn index HandedOn has)
+          [ inl was ↦ stays_handed_on index _ past (handed_on index was)
+          | inr (here, _) ↦ subst (λ at. IsHandedOn at (Counted (length batch.ended) ∷ past)) (sym here)
+              (stays_handed_on (length batch.ended) _ past (is_done (under_way is_loaded))) ])
+  where
+    is_done : Did past (Loaded (length batch.ended) batch.candidates) × Tells batch.alerted batch past PeopleTold
+          × Tells batch.scored batch past ScoringTold × Tells batch.stored batch past StorageTold
+        → IsHandedOn (length batch.ended) past
+    is_done (was_loaded, alerted, scored, stored) =
+        ( batch.candidates, was_loaded
+        , λ candidate last is_match.
+          let reached : is_handed_over batch candidate ≡ true
+            = each_is_handed_over batch (length batch.candidates) candidate all
+                (a_match_is_inside batch.candidates candidate last is_match) in
+          ( λ mandatory. alerted candidate last (grind (reached, is_match, mandatory)) is_match
+          , scored candidate last (grind (reached, is_match)) is_match
+          , stored candidate last (grind (reached, is_match)) is_match))
+
+-- The queue drops a message as succeeded only if its signals are known to Scoring and Storage, and those that are
+-- mandatory alerts also to people.
+pub succeeded_is_handed_on : (start batch : Batch) (past : List Effect) (index attempt : ℕ)
+    → Receives (Some start) → Happened start past batch → destination attempt (end_of batch.ended index) ≡ 0
+    → IsHandedOn index past
+succeeded_is_handed_on start batch past index attempt fresh happened succeeded =
+    (is_sound start fresh past batch happened).1 index (by_end _ refl)
+  where
+    by_end : (end : End) → end_of batch.ended index ≡ end → end_of batch.ended index ≡ HandedOn
+    by_end HandedOn is = is
+    by_end Unusable is = absurd (grind (is, succeeded))
+    by_end Failed is = absurd (grind (is, succeeded))
+
+-- ---- What Scoring knows, Storage knows too
+
+-- A case can be opened for the signal, so everybody must be able to load it.
+pub scoring_knows_only_what_is_stored : (start : Batch) → Receives (Some start) → (past : List Effect)
+    (batch : Batch) → Happened start past batch → (index candidate last : ℕ)
+    → Did past (ScoringTold index candidate last) → Did past (StorageTold index candidate last)
+scoring_knows_only_what_is_stored start fresh _ _ nothing index candidate last knows = absurd knows
+scoring_knows_only_what_is_stored start fresh _ _ (loaded past batch _ _ before _) index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
+scoring_knows_only_what_is_stored start fresh _ _ (ended_early past batch _ _ before _ _) index candidate last knows =
+    scoring_knows_only_what_is_stored start fresh past batch before index candidate last knows
+scoring_knows_only_what_is_stored start fresh _ _ (people_told past batch _ _ _ before _ _ _)
+    index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
+scoring_knows_only_what_is_stored start fresh _ _ (storage_told past batch _ _ _ before _ _)
+    index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
+scoring_knows_only_what_is_stored start fresh _ _ (counted past batch _ before _ _ _) index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
+scoring_knows_only_what_is_stored start fresh _ _
+    (scoring_told past batch _ told its_last before (is_loaded, is_match) is_stored _) index candidate last knows =
+    elim knows
+      [ inl same ↦ inr (by_place (grind (same)) (grind (same)) (grind (same)))
+      | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
+  where
+    stored_now : Did past (StorageTold (length batch.ended) told its_last)
+    stored_now =
+        let (under_way, _) = is_sound start fresh past batch before in
+        let (_, _, _, stored) = under_way is_loaded in stored told its_last is_stored is_match
+    by_place : length batch.ended ≡ index → told ≡ candidate → its_last ≡ last
+        → Did past (StorageTold index candidate last)
+    by_place one two three =
+        subst (λ it. Did past (StorageTold it candidate last)) one
+          (subst (λ it. Did past (StorageTold (length batch.ended) it last)) two
+            (subst (λ it. Did past (StorageTold (length batch.ended) told it)) three stored_now))

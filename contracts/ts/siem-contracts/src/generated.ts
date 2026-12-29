@@ -15,15 +15,15 @@ export type SourceId = string;
 export type Id = string;
 export type NonEmptyText = string;
 /**
- * Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.
- */
-export type TraceId = string;
-export type AlertKind = "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready";
-export type Severity = "informational" | "low" | "medium" | "high" | "critical";
-/**
  * UTC time in one fixed form with millisecond precision, such as 2026-01-31T09:30:00.000Z. The fixed form makes string order equal time order and keeps the text identical in every language.
  */
 export type Timestamp = string;
+/**
+ * Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.
+ */
+export type TraceId = string;
+export type AlertKind = "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready" | "parser_repair";
+export type Severity = "informational" | "low" | "medium" | "high" | "critical";
 export type TableName =
   | "events"
   | "parse_failures"
@@ -54,6 +54,7 @@ export type CaseChange =
  * A SHA-256 digest as 64 lowercase hex digits.
  */
 export type Sha256 = string;
+export type VerdictLabel = "true_positive" | "false_positive" | "benign_expected" | "undetermined";
 /**
  * At least one signal.
  *
@@ -90,6 +91,10 @@ export type EnvelopeBody = InlineBody | StoredBody;
  */
 export type ErrorKind = "retryable" | "conflict" | "not_found" | "denied" | "permanent";
 /**
+ * Somebody is silent once nothing arrived for this long. A year at most.
+ */
+export type SilentAfterMinutes = number;
+/**
  * Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.
  */
 export type FieldPath = string;
@@ -107,18 +112,26 @@ export type GroupModelResult = "escalate" | "do_not_escalate" | "not_run";
 export type KeepLimit = number;
 export type ModelFeature = "structured_output" | "tool_use";
 /**
- * no_usable_model means the work was skipped, and the caller records that.
+ * failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.
  */
-export type ModelOutcome = ModelCompleted | ModelUnavailable;
+export type ModelOutcome = ModelCompleted | ModelFailed | ModelUnavailable;
 /**
  * What a model call is for. Code names a task and never a model.
  */
 export type ModelTask =
   "parser_repair" | "group_review" | "investigate_simple" | "investigate_complex" | "draft_alert_payload";
 /**
+ * Tokens of a model.
+ */
+export type TokenCount = number;
+/**
  * Raw data is kept while a failure is open or in_repair. Only resolved and discarded release it.
  */
 export type ParseFailureState = "open" | "in_repair" | "resolved" | "discarded";
+/**
+ * One letter per record of a raw object, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+ */
+export type RecordStates = string;
 export type QueryStatus = QueryRunning | QuerySucceeded | QueryFailed | QueryCancelled;
 export type RawTtl = KeepForever | KeepDays;
 /**
@@ -140,7 +153,6 @@ export type SettingName =
   | "task_assignment"
   | "alert_channel"
   | "source";
-export type VerdictLabel = "true_positive" | "false_positive" | "benign_expected" | "undetermined";
 
 /**
  * The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
@@ -157,6 +169,18 @@ export interface ActiveParser {
    * Source code in VRL.
    */
   program: NonEmptyText;
+  /**
+   * Absent for a parser that came with the installation.
+   */
+  promoted_at?: Timestamp;
+  /**
+   * After a rollback, the promotion_seq of the older version that is active again.
+   */
+  restores?: number;
+  /**
+   * True if a model wrote the program to repair the one before it.
+   */
+  written_by_ai?: boolean;
 }
 /**
  * Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.
@@ -268,6 +292,14 @@ export interface CaseHistory {
    * Present only when change is merged.
    */
   merged_into_case_id?: Id;
+  /**
+   * Present only when a person made the change.
+   */
+  verdict_label?: VerdictLabel;
+  /**
+   * What the person wrote. Present only when a person made the change.
+   */
+  note?: string;
 }
 /**
  * Asks for an investigation. Written by Scoring.
@@ -295,6 +327,10 @@ export interface Entity {
 export interface CostLogEntry {
   schema_version: SchemaVersion;
   trace_id: TraceId;
+  /**
+   * Names this payment. A request that is tried again and paid twice has two.
+   */
+  cost_id: Id;
   request_id: Id;
   stage: Stage;
   /**
@@ -412,6 +448,33 @@ export interface OcsfProduct {
    */
   [k: string]: unknown;
 }
+export interface ExpectedEvent {
+  event_time: Timestamp;
+  ocsf: OcsfFields;
+  unmapped: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * Who should send logs, so that Detection notices when nothing arrives any more. Written by Console, or from an inventory.
+ */
+export interface ExpectedSender {
+  schema_version: SchemaVersion;
+  source_id: SourceId;
+  /**
+   * The machine or other entity that the logs are about. Without it, any log of the source counts.
+   */
+  entity?: Entity;
+  silent_after_minutes: SilentAfterMinutes;
+  /**
+   * Counts as the last arrival until something arrives.
+   */
+  expected_since: Timestamp;
+  /**
+   * Nobody expects its logs any more.
+   */
+  is_retired: boolean;
+}
 export interface GroupField {
   field: FieldPath;
   entity_type: EntityType;
@@ -477,6 +540,14 @@ export interface ModelCompleted {
   cost_microusd: Microusd;
 }
 /**
+ * The model was asked and paid, but refused, was cut off, or gave something that does not match output_schema.
+ */
+export interface ModelFailed {
+  outcome: "failed";
+  reason: NonEmptyText;
+  cost_microusd: Microusd;
+}
+/**
  * No assigned model is usable.
  */
 export interface ModelUnavailable {
@@ -493,6 +564,10 @@ export interface ModelRequest {
   output_schema: {
     [k: string]: unknown;
   };
+  /**
+   * The model stops here, and its reasoning counts too. An answer that is cut off is a failed one, so leave room.
+   */
+  max_output_tokens: TokenCount;
   /**
    * A call that could cost more is refused with a permanent error before it spends anything.
    */
@@ -535,24 +610,51 @@ export interface ParseFailure {
   state: ParseFailureState;
 }
 /**
- * Events parsed from one raw object, staged for commit to the events table. Written by Parsers.
+ * What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
  */
 export interface ParsedBatch {
   schema_version: SchemaVersion;
   trace_id: TraceId;
+  source_id: SourceId;
   raw_object_id: Id;
+  raw_object_path: BlobPath;
   parser_id: Id;
   /**
    * Increases with every parser promotion or rollback. The highest value wins.
    */
   promotion_seq: number;
+  /**
+   * The events.
+   */
   staged_path: BlobPath;
+  failures_path: BlobPath;
   event_count: number;
   failure_count: number;
+  /**
+   * What this parser made of each record: p if it gave events, or else w.
+   */
+  record_states: RecordStates;
   /**
    * True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
    */
   is_replay?: boolean;
+}
+/**
+ * A record, and what every later parser of the source must make of it. Tests are only added, and never changed or removed.
+ */
+export interface ParserTest {
+  schema_version: SchemaVersion;
+  source_id: SourceId;
+  content_type: NonEmptyText;
+  received_at: Timestamp;
+  /**
+   * The body of the record.
+   */
+  base64: string;
+  /**
+   * In order. A parser may return more fields than these. An empty list means that it must refuse the record.
+   */
+  expected_events: ExpectedEvent[];
 }
 export interface QueryEstimate {
   scanned_bytes: number;
@@ -582,6 +684,10 @@ export interface QueryRequest {
    * One read-only statement in DuckDB's dialect. Storage translates it for the large engines.
    */
   sql: NonEmptyText;
+  /**
+   * If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.
+   */
+  about?: Entity;
   /**
    * A call that could cost more is refused with a permanent error before it spends anything.
    */
@@ -615,6 +721,10 @@ export interface RawObjectRef {
    * Digest of the stored object's bytes, after framing and compression.
    */
   sha256: Sha256;
+  /**
+   * True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.
+   */
+  is_replay?: boolean;
 }
 /**
  * Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.
@@ -626,10 +736,11 @@ export interface RawObjectStatus {
    * The time to live counts from here.
    */
   newest_received_at: Timestamp;
+  record_states: RecordStates;
   /**
-   * One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.
+   * The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.
    */
-  record_states: string;
+  promotion_seq: number;
   /**
    * When true, the object may already be gone. Do not parse or replay it.
    */
@@ -654,6 +765,10 @@ export interface RegisteredModel {
   schema_version: SchemaVersion;
   name: NonEmptyText;
   provider: NonEmptyText;
+  /**
+   * What the provider calls it.
+   */
+  model_id: NonEmptyText;
   endpoint: NonEmptyText;
   /**
    * Name of a secret in the secret store. Never the secret itself.
@@ -661,7 +776,7 @@ export interface RegisteredModel {
   credential_ref: NonEmptyText;
   input_microusd_per_million_tokens: Microusd;
   output_microusd_per_million_tokens: Microusd;
-  context_limit_tokens: number;
+  context_limit_tokens: TokenCount;
   features: ModelFeature[];
   enabled: boolean;
   /**
@@ -802,20 +917,6 @@ export interface StageStat {
   bytes: number;
 }
 /**
- * Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.
- */
-export interface StagedFile {
-  schema_version: SchemaVersion;
-  trace_id: TraceId;
-  /**
-   * Same on every retry of the same rows, so Storage can tell whether they already landed.
-   */
-  batch_id: Id;
-  table: TableName;
-  staged_path: BlobPath;
-  row_count: number;
-}
-/**
  * Names registered models for one task.
  */
 export interface TaskAssignment {
@@ -823,12 +924,20 @@ export interface TaskAssignment {
   task: ModelTask;
   primary: NonEmptyText;
   /**
-   * Used when the primary's provider is down.
+   * Used when the primary's provider is down, and when the primary cannot do the task.
    */
+  fallback?: NonEmptyText;
+  previous?: PreviousAssignment;
+}
+/**
+ * What was assigned before, so that a person can go back in one step.
+ */
+export interface PreviousAssignment {
+  primary: NonEmptyText;
   fallback?: NonEmptyText;
 }
 /**
- * A person's judgment of a case. Written by Console.
+ * A person's judgment of a case. Written by Console, and applied by Scoring.
  */
 export interface Verdict {
   schema_version: SchemaVersion;
@@ -838,4 +947,8 @@ export interface Verdict {
   decided_at: Timestamp;
   label: VerdictLabel;
   note: string;
+  /**
+   * How often the case had got new signals when the person saw it. If it has got more since, the verdict does not close it.
+   */
+  changes_seen: number;
 }

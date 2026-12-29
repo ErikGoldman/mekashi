@@ -1,0 +1,140 @@
+-- The rules can be followed to the end, with two cases that become one. Otherwise the promises would be empty.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.shared_groups.specs use
+    Added, AreOneCase, Connected, Earlier, Finished, Follows, HasCase, Happened, IsAllowed, Joined, Leads, Merged, Opened,
+    Settled, Step, World, counted, here, later, next, onward, remembered, same, start
+from Rattle.shared_groups.specs.Lemmas.Cases use IsAllFinished, shared_signal_gives_one_case
+from Rattle.shared_groups.specs.Lemmas.Past use follows_earlier, still_has_case, was_allowed
+
+-- Signal 7 is in the groups 0 and 1. The case of a group has the number of the group.
+abbrev pub world : World
+world = record {
+  IsIn = λ signal group. (signal ≡ 7) × ((group ≡ 0) ⊎ (group ≡ 1));
+  case_of = λ group. group;
+}
+
+abbrev joined : List Step
+joined = Joined 7 1 ∷ Added 7 1 [] true ∷ Joined 7 0 ∷ Added 7 0 [] true ∷ []
+
+abbrev merged : List Step
+merged = Merged 1 0 ∷ joined
+
+abbrev connected : List Step
+connected = Connected 7 1 ∷ Connected 7 0 ∷ merged
+
+abbrev settled : List Step
+settled = Settled 1 ∷ Settled 0 ∷ connected
+
+abbrev pub everything : List Step
+everything = Finished 7 ∷ settled
+
+has_case : (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1) → HasCase group merged
+has_case group (inl is) = inl (7, [], inr (inr (inr (inr (inl (ap (λ it. Added 7 it [] true) (sym is)))))))
+has_case group (inr is) = inl (7, [], inr (inr (inl (ap (λ it. Added 7 it [] true) (sym is)))))
+
+are_one : (a b : ℕ) → (a ≡ 0) ⊎ (a ≡ 1) → (b ≡ 0) ⊎ (b ≡ 1) → (past : List Step) → Happened (Merged 1 0) past
+    → AreOneCase past a b
+are_one a b is_a is_b past was = (0, to_zero a is_a, to_zero b is_b)
+  where
+    to_zero : (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1) → Leads past group 0
+    to_zero group (inl is) = subst (λ it. Leads past it 0) (sym is) (here 0)
+    to_zero group (inr is) = subst (λ it. Leads past it 0) (sym is) (onward 1 0 0 was (here 0))
+
+abbrev in_first : List Step
+in_first = Joined 7 0 ∷ Added 7 0 [] true ∷ []
+
+joined_follows : Follows world joined
+joined_follows = next _ _ (next _ _ (next _ _ (next _ _ start (add 0 [] (inl refl) refl refl (λ none. none))) refl)
+      (add 1 in_first (inr refl) refl refl not_yet)) refl
+  where
+    add : (group : ℕ) (past : List Step) → (group ≡ 0) ⊎ (group ≡ 1)
+        → counted group past ≡ [] → remembered group past ≡ [] → (Happened (Joined 7 group) past → ⊥)
+        → IsAllowed world past (Added 7 group [] true)
+    add group past is_in _ nothing unlisted =
+        ((refl, is_in), past, past, same past, same past, refl, grind (nothing), unlisted, λ other none. absurd (grind (none)))
+    not_yet : Happened (Joined 7 1) in_first → ⊥
+    not_yet (inl is) = grind (is)
+    not_yet (inr (inl is)) = grind (is)
+    not_yet (inr (inr none)) = absurd none
+
+connect : (past : List Step) (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1) → Earlier merged past
+    → Happened (Merged 1 0) past → IsAllowed world past (Connected 7 group)
+connect past group is_in then was =
+    (merged, then, has_case group is_in, λ other its_group _. are_one group other is_in its_group.1 past was)
+
+settle : (past : List Step) (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1) → Earlier merged past
+    → Happened (Connected 7 group) past → IsAllowed world past (Settled group)
+settle past group is_in then was = (merged, then, has_case group is_in, only_seven)
+  where
+    only_seven : (signal : ℕ) → Happened (Joined signal group) merged → Happened (Connected signal group) past
+    only_seven signal (inl is) = absurd (grind (is))
+    only_seven signal (inr (inl is)) = subst (λ it. Happened (Connected it group) past) (grind (is)) was
+    only_seven signal (inr (inr (inl is))) = absurd (grind (is))
+    only_seven signal (inr (inr (inr (inl is)))) = subst (λ it. Happened (Connected it group) past) (grind (is)) was
+    only_seven signal (inr (inr (inr (inr (inl is))))) = absurd (grind (is))
+    only_seven signal (inr (inr (inr (inr (inr none))))) = absurd none
+
+everything_follows : Follows world everything
+everything_follows =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ joined_follows (grind, one_parent))
+      (connect merged 0 (inl refl) (same merged) (inl refl)))
+      (connect (Connected 7 0 ∷ merged) 1 (inr refl) (later _ _ _ (same merged)) (inr (inl refl))))
+      (settle connected 0 (inl refl) (later _ _ _ (later _ _ _ (same merged))) (inr (inl refl))))
+      (settle (Settled 0 ∷ connected) 1 (inr refl) (later _ _ _ (later _ _ _ (later _ _ _ (same merged)))) (inr (inl refl))))
+      finish
+  where
+    one_parent : (other : ℕ) → Happened (Merged 1 other) joined → ⊥
+    one_parent other (inl is) = grind (is)
+    one_parent other (inr (inl is)) = grind (is)
+    one_parent other (inr (inr (inl is))) = grind (is)
+    one_parent other (inr (inr (inr (inl is)))) = grind (is)
+    one_parent other (inr (inr (inr (inr none)))) = none
+    has_joined : (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1) → Happened (Joined 7 group) settled
+    has_joined group (inl is) =
+        inr (inr (inr (inr (inr (inr (inr (inl (ap (Joined 7) (sym is)))))))))
+    has_joined group (inr is) = inr (inr (inr (inr (inr (inl (ap (Joined 7) (sym is)))))))
+    is_done : (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1)
+        → Happened (Connected 7 group) settled × Happened (Settled group) settled
+    is_done group (inl is) =
+        (inr (inr (inr (inl (ap (Connected 7) (sym is))))), inr (inl (ap Settled (sym is))))
+    is_done group (inr is) = (inr (inr (inl (ap (Connected 7) (sym is)))), inl (ap Settled (sym is)))
+    finish : IsAllowed world settled (Finished 7)
+    finish group (_, is_in) =
+        ( has_joined group is_in
+        , (settled, same settled, (λ other its_group. has_joined other its_group.1), inr (is_done group is_in)) )
+
+nothing_is_left : IsAllFinished everything
+nothing_is_left = (signals, λ group was. absurd (no_review group was))
+  where
+    no_review : (group : ℕ) → Happened (Opened group) everything → ⊥
+    no_review group was = grind (was)
+    settled_follows : Follows world settled
+    settled_follows = follows_earlier world settled everything (later _ _ _ (same settled)) everything_follows
+    signals : (signal group : ℕ) (forgets : List ℕ) (opens : Bool)
+        → Happened (Added signal group forgets opens) everything → Happened (Finished signal) everything
+    signals signal group forgets opens (inl is) = absurd (grind (is))
+    signals signal group forgets opens (inr was) =
+        let added = was_allowed world (Added signal group forgets opens) settled settled_follows was in
+        inl (ap Finished (sym added.2.0.0))
+
+pub two_cases_become_one : AreOneCase everything 0 1
+two_cases_become_one =
+    shared_signal_gives_one_case world everything 7 0 1 everything_follows nothing_is_left (inl refl) (refl, inl refl)
+      (refl, inr refl) (in_the_end 0 (inl refl)) (in_the_end 1 (inr refl))
+  where
+    in_the_end : (group : ℕ) → (group ≡ 0) ⊎ (group ≡ 1) → HasCase group everything
+    in_the_end group is_in =
+        still_has_case group merged everything
+          (later _ _ _ (later _ _ _ (later _ _ _ (later _ _ _ (later _ _ _ (same merged)))))) (has_case group is_in)

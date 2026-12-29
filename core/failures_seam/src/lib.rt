@@ -1,0 +1,5 @@
+//! What the tables of events and of parse failures say about one raw file is from the same parser in the end.
+//! `specs/Lib.antt` says what may happen, and `lemmas/Meaning.antt` proves it. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

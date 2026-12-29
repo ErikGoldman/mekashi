@@ -1,0 +1,36 @@
+-- What follows for something that is looked at again and again.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.findings.specs.Lemmas.Meaning use another_is_found, nothing_there_is_never_found
+from Rattle.slow_attack.specs use Facts, Finding, decide, is_suspicious, judge
+
+-- `findings` has what holds for every such check: a finding waits until people were told, and two about one thing are
+-- apart by the pause.
+
+pub something_common_is_never_found : (facts : Facts) → facts.is_common ≡ true → decide facts ≢ 2
+something_common_is_never_found facts common =
+    let quiet : is_suspicious facts ≡ false = grind (common) in
+    subst (λ it. judge facts.finding facts.now facts.pause it ≢ 2) (sym quiet)
+      (nothing_there_is_never_found facts.finding facts.now facts.pause)
+
+pub a_slow_attack_is_found : (facts : Facts) → facts.finding ≡ None → facts.is_common ≡ false
+    → facts.least_signals ≤ facts.signals → facts.least_rules ≤ facts.rules → decide facts ≡ 2
+a_slow_attack_is_found facts none rare signals rules = grind (none, rare, signals, rules)
+
+-- Also after an earlier finding, once people heard of that and the pause is over.
+pub a_slow_attack_is_found_again : (facts : Facts) (finding : Finding) → facts.finding ≡ Some finding
+    → finding.is_told ≡ true → finding.found_at + facts.pause ≤ facts.now → facts.is_common ≡ false
+    → facts.least_signals ≤ facts.signals → facts.least_rules ≤ facts.rules → decide facts ≡ 2
+a_slow_attack_is_found_again facts finding is told over rare signals rules =
+    grind (is, told, over, rare, signals, rules)

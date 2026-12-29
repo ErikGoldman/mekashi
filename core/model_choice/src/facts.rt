@@ -1,0 +1,99 @@
+use messages::{split_u8, split_u32, split_u64};
+
+/// The question. `ModelChoiceFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts {
+    pub task: u8,
+    pub input_tokens: u32,
+    pub output_tokens: u32,
+    pub max_cost: u64,
+    pub models: Vec<Model>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Model {
+    pub is_enabled: bool,
+    pub may_receive_log_content: bool,
+    pub has_structured_output: bool,
+    pub has_tool_use: bool,
+    pub is_down: bool,
+    pub context_limit_tokens: u32,
+    /// For a million tokens, as is `output_price`.
+    pub input_price: u64,
+    pub output_price: u64,
+}
+
+const TASKS: u8 = 5;
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (task, bytes) = split_u8(bytes)?;
+    if task >= TASKS {
+        return None;
+    }
+    let (input_tokens, bytes) = split_u32(bytes)?;
+    let (output_tokens, bytes) = split_u32(bytes)?;
+    let (max_cost, bytes) = split_u64(bytes)?;
+    let models = read_models(bytes)?;
+    Some(Facts { task, input_tokens, output_tokens, max_cost, models })
+}
+
+/// The list goes to the end.
+fn read_models(bytes: &[u8]) -> Option<Vec<Model>>
+    ensures { specs.ReadsModels bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    let (models, rest) = read_each_model(count, bytes)?;
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(models)
+}
+
+fn read_each_model(count: u32, bytes: &[u8]) -> Option<(Vec<Model>, &[u8])>
+    ensures { specs.ReadsList specs.model_bytes specs.ModelFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (model, after) = read_model(rest)?;
+        all.push(model);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_model(bytes: &[u8]) -> Option<(Model, &[u8])>
+    ensures { specs.ReadsOne specs.model_bytes specs.ModelFits bytes.now result }
+{
+    let (is_enabled, bytes) = read_flag(bytes)?;
+    let (may_receive_log_content, bytes) = read_flag(bytes)?;
+    let (has_structured_output, bytes) = read_flag(bytes)?;
+    let (has_tool_use, bytes) = read_flag(bytes)?;
+    let (is_down, bytes) = read_flag(bytes)?;
+    let (context_limit_tokens, bytes) = split_u32(bytes)?;
+    let (input_price, bytes) = split_u64(bytes)?;
+    let (output_price, bytes) = split_u64(bytes)?;
+    let model = Model {
+        is_enabled,
+        may_receive_log_content,
+        has_structured_output,
+        has_tool_use,
+        is_down,
+        context_limit_tokens,
+        input_price,
+        output_price,
+    };
+    Some((model, bytes))
+}
+
+fn read_flag(bytes: &[u8]) -> Option<(bool, &[u8])>
+    ensures { specs.ReadsOne specs.flag_bytes specs.AnyFlag bytes.now result }
+{
+    let (flag, rest) = bytes.split_first()?;
+    if *flag > 1 {
+        return None;
+    }
+    Some((*flag == 1, rest))
+}

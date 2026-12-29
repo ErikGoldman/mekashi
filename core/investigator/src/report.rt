@@ -1,0 +1,72 @@
+//! V12. A report counts only if each of its claims names a query whose result is saved.
+
+/// A report that a model wrote. If it names a root cause, that is a claim like the others.
+#[derive(Drop)]
+pub struct Draft {
+    pub names_cause: bool,
+    pub claims: Vec<Claim>,
+}
+
+#[derive(Drop)]
+pub struct Claim {
+    /// The numbers of the queries that support it, from 0.
+    pub queries: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub enum Outcome {
+    FoundRootCause,
+    Inconclusive,
+    /// Nobody may take it for a result.
+    Unfinished,
+}
+
+/// `saved` is the number of queries whose results are saved.
+pub fn outcome(draft: &Option<Draft>, saved: u32) -> Outcome
+    ensures { result ≡ specs.outcome draft.now saved }
+{
+    match draft {
+        Some(draft) => if !is_supported(draft, saved) {
+            Outcome::Unfinished
+        } else if draft.names_cause {
+            Outcome::FoundRootCause
+        } else {
+            Outcome::Inconclusive
+        },
+        None => Outcome::Unfinished,
+    }
+}
+
+fn is_supported(draft: &Draft, saved: u32) -> bool
+    ensures { result ≡ specs.is_supported draft.now saved }
+{
+    (!draft.names_cause || draft.claims.len() > 0) && are_backed(&draft.claims, saved)
+}
+
+fn are_backed(claims: &[Claim], saved: u32) -> bool
+    ensures { result ≡ specs.are_backed claims.now saved }
+{
+    for claim in claims {
+        if !is_backed(claim, saved) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_backed(claim: &Claim, saved: u32) -> bool
+    ensures { result ≡ specs.is_backed claim.now saved }
+{
+    claim.queries.len() > 0 && are_saved(&claim.queries, saved)
+}
+
+fn are_saved(queries: &[u32], saved: u32) -> bool
+    ensures { result ≡ specs.are_saved queries.now saved }
+{
+    for &query in queries {
+        if query >= saved {
+            return false;
+        }
+    }
+    true
+}

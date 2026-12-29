@@ -1,0 +1,46 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.investigating.specs use question_cost, with_answer
+from Rattle.spending_seam.specs use
+    Investigation, Open, Purse, Spending, after_reserving, all_paid, it_paid, it_wrote, looked, looks, pays, purse,
+    reserves, start
+from Rattle.spending_seam.specs.Lemmas.Meaning use no_case_costs_more
+
+-- The assumptions can hold: an investigation looks, sets 1 dollar aside, and pays 90 cents for a question.
+mod _ (before : Investigation) (limited : before.request.limit ≡ 5000000) where
+
+  abbrev opened : Investigation
+  opened = looked 0 Open before
+
+  abbrev ready : Investigation
+  ready = after_reserving true 1000000 opened
+
+  abbrev answered : Investigation
+  answered = with_answer 900000 None ready
+
+  abbrev first : Purse
+  first = purse opened (record { found = 0; written = 0; paid = 0; }) 0
+
+  abbrev second : Purse
+  second = purse ready (it_wrote 1000000 first.run) 1
+
+  pub it_can_happen : Spending 5000000 1000000 1 (purse answered (it_paid 900000 second.run) 1 ∷ [])
+  it_can_happen =
+      let one = looks 0 0 [] before opened start (inr refl) limited in
+      let two = reserves 0 0 1000000 [] [] first one (refl, grind, grind (limited)) refl in
+      pays 1000000 1 question_cost 900000 [] [] second answered two (refl, grind, grind (limited)) (grind, grind)
+        (refl, refl) grind
+
+  pub it_paid_that : all_paid (purse answered (it_paid 900000 second.run) 1 ∷ []) ≡ 900000
+  it_paid_that = refl

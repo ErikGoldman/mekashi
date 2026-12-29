@@ -2,7 +2,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.parsing.crate.given use
-    destinations-given, output-is_complete-given, output-read_all_failed-given, output-read_all_parsed-given
+    output-is_complete-given, output-read_all_failed-given, output-read_all_parsed-given
 use Rattle.parsing.specs as specs
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -36,11 +36,4 @@ abbrev pub output-read_all_failed {𝓁} : output-read_all_failed-given {𝓁, _
 output-read_all_failed = record {
   loop-_i = λ now. (length now.all ≡ now._i)
     × (now.bytes.now ≡ all_bytes specs.index_bytes now.all ++ now.rest.now);
-}
-
-abbrev pub destinations {𝓁} : destinations-given {𝓁, _}
-destinations = record {
-  loop-attempt = λ now.
-    now.destinations ++ specs.destinations now.attempt-iterator.left now.attempt-iterator.right
-    ≡ specs.destinations now.batch.now.attempts now.batch.now.ended;
 }

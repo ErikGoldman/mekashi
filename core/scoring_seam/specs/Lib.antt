@@ -1,0 +1,82 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.scoring.specs as scoring
+from Rattle.scoring.specs use Batch, Fact, Group, OtherCases, has_no_case
+from Rattle.scoring.specs.Lemmas.Meaning use Known
+use Rattle.shared_groups.specs as groups
+from Rattle.shared_groups.specs use Earlier, HasCase, Happened, Step, World, is_one_of, remembered
+
+-- `scorer` names the groups of a signal, and the members of a group, by their places in a list. `shared_groups` gives
+-- each its own number. Here the two are put together.
+
+-- One message, and what the places stand for while one scorer works on it. The service lists the members of a group only
+-- once for each message, so a place never changes its meaning.
+pub record Message (world : World) : Type 0 where
+  pub signal : ℕ
+  pub count : ℕ
+  pub group_at : (place : ℕ) → ℕ
+  pub member : (place number : ℕ) → ℕ
+  pub is_own : (place : ℕ) → member place 0 ≡ signal
+  pub is_in : (place : ℕ) → place < count → world.IsIn signal (group_at place)
+
+-- What the service remembers of the last look at a group.
+pub record Glance : Type 0 where
+  pub look : List Step
+  -- The signals that the group will forget if another one is added.
+  pub forgets : List ℕ
+
+abbrev pub glance : List Step → (forgets : List ℕ) → Glance
+glance look forgets = record { look = look; forgets = forgets; }
+
+mod _ (world : World) (about : Message world) where
+
+  abbrev pub HasJoinedAll : (past : List Step) → Type 0
+  HasJoinedAll past =
+      (place : ℕ) → place < about.count → Happened (groups.Joined about.signal (about.group_at place)) past
+
+  -- ---- What a confirmed fact of the program means
+
+  abbrev pub IsTrue : (past : List Step) → Fact → Type 0
+  IsTrue past (scoring.Joined place) = Happened (groups.Joined about.signal (about.group_at place)) past
+  IsTrue past (scoring.HasNoCase place) =
+      (look : List Step) × Earlier look past × HasJoinedAll look × (HasCase (about.group_at place) look → ⊥)
+  IsTrue past (scoring.HasCase place case) =
+      HasCase (about.group_at place) past × (case ≡ world.case_of (about.group_at place))
+  IsTrue past (scoring.Reviewed _) = ⊤
+  IsTrue past (scoring.Listed place count) =
+      (list : List Step) × Earlier list past × HasCase (about.group_at place) list
+      × ((signal : ℕ) → Happened (groups.Joined signal (about.group_at place)) list
+        → (number : ℕ) × (number < count) × (about.member place (number + 1) ≡ signal))
+  IsTrue past (scoring.Connected place number) =
+      Happened (groups.Connected (about.member place number) (about.group_at place)) past
+  IsTrue past (scoring.Settled place) = Happened (groups.Settled (about.group_at place)) past
+  IsTrue past (scoring.Merged case parent) = Happened (groups.Merged case parent) past
+  IsTrue past (scoring.Told _) = ⊤
+
+  abbrev pub AreTrue : (past : List Step) → List Fact → Type 0
+  AreTrue past log = (fact : Fact) → Known fact log → IsTrue past fact
+
+  abbrev pub IsSeen : (past : List Step) → Glance → Option Group → Type 0
+  IsSeen past _ None = ⊤
+  IsSeen past at (Some seen) =
+      Earlier at.look past
+      × (seen.remembers_it ≡ is_one_of about.signal (remembered (about.group_at seen.place) at.look))
+      × (has_no_case seen.case ≡ true → HasCase (about.group_at seen.place) at.look → ⊥)
+      × (seen.is_member ≡ Some false → (question : List Step) × Earlier at.look question × Earlier question past
+          × (Happened (groups.Joined about.signal (about.group_at seen.place)) question → ⊥))
+      × (seen.is_member ≡ Some true → Happened (groups.Joined about.signal (about.group_at seen.place)) past)
+      × (seen.is_ready ≡ true → (other : ℕ) → is_one_of other at.forgets ≡ true
+          → Happened (groups.Joined other (about.group_at seen.place)) past)

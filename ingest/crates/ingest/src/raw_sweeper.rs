@@ -116,7 +116,7 @@ impl RawSweeper {
             written_at: unix_ms(&status.newest_received_at),
             ttl_days,
             record_count: status.raw_object.record_count,
-            records: status.states(),
+            records: status.record_states.states(),
         };
         let decision = self.retention.ask(&facts).await?;
         if decision == RetentionDecision::Delete {

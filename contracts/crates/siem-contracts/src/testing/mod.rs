@@ -13,9 +13,10 @@ mod query;
 mod queue;
 mod raw_files;
 pub mod suite;
+mod webhooks;
 
 pub use budget::FakeBudget;
-pub use chaos::{Chaos, Coverage, Trouble};
+pub use chaos::{Aim, Chaos, Coverage, Trouble};
 pub use decisions::{
     FakeDecisionProgram, UnverifiedCommitTrace, UnverifiedInboxCleanup, UnverifiedIngestTrace,
     UnverifiedRetention,
@@ -27,3 +28,4 @@ pub use model::FakeModelGateway;
 pub use query::FakeQueryEngine;
 pub use queue::MemoryQueue;
 pub use raw_files::{pack, unpack};
+pub use webhooks::{MemoryWebhooks, Posted};

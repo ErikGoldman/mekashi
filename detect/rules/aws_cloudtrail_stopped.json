@@ -1,0 +1,15 @@
+{
+  "rule_id": "aws_cloudtrail_stopped",
+  "rule_version": 1,
+  "title": "Someone stopped CloudTrail",
+  "source_id": "cloudtrail",
+  "severity": "high",
+  "mandatory_alert": true,
+  "window_seconds": 60,
+  "match": {
+    "fields": {
+      "api.service.name": "cloudtrail.amazonaws.com",
+      "api.operation": "StopLogging"
+    }
+  }
+}

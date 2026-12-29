@@ -1,0 +1,122 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.commit_protocol.specs use Step as StorageStep, Version, newest
+
+-- ---- What the catalog and its files have
+--
+-- Everything about a table is in a metadata file. Such a file never changes. To commit, a worker writes a new
+-- metadata file, and then asks the catalog to switch to it. Files are named by numbers here, in the order in which
+-- they were written.
+
+-- Its number, and which version it adds for which raw object. One commit can be several snapshots of Iceberg, but
+-- they appear together. All versions that a commit adds, and the rows that it removes, are in the same metadata file.
+abbrev pub Commit : Type 0
+Commit = ℕ × List (ℕ × Version)
+
+-- Which file it was made from, and all commits until then with the newest first.
+abbrev pub MetadataFile : Type 0
+MetadataFile = ℕ × List Commit
+
+abbrev pub made_from : List MetadataFile → (file : ℕ) → ℕ
+made_from [] _ = 0
+made_from (first ∷ _) zero = first.0
+made_from (_ ∷ rest) (suc file) = made_from rest file
+
+abbrev pub commits_in : List MetadataFile → (file : ℕ) → List Commit
+commits_in [] _ = []
+commits_in (first ∷ _) zero = first.1
+commits_in (_ ∷ rest) (suc file) = commits_in rest file
+
+-- None for a table without commits.
+abbrev pub head : List Commit → Option ℕ
+head [] = None
+head (newest_one ∷ _) = Some newest_one.0
+
+abbrev pub has_number : (number : ℕ) → List Commit → Bool
+has_number _ [] = false
+has_number number (newest_one ∷ _) = eqb newest_one.0 number
+
+abbrev pub is_new_number : (number : ℕ) → List MetadataFile → Bool
+is_new_number _ [] = true
+is_new_number number (first ∷ rest) = not (has_number number first.1) && is_new_number number rest
+
+-- ---- What can happen. Any worker may do any step at any time, and may stop after it.
+
+pub data Step : Type 0 where
+  -- A worker loaded a file, saw that its newest commit is the one that the committer had seen, and wrote a new file
+  -- with one more commit.
+  Wrote : (loaded : ℕ) → (seen : Option ℕ) → Commit → Step
+  -- Somebody wrote a file with other settings.
+  WroteSettings : (loaded : ℕ) → Step
+  -- The catalog was asked to switch to a file.
+  AskedToSwitch : (file : ℕ) → Step
+
+-- The past has the newest step first.
+abbrev pub files : (past : List Step) → List MetadataFile
+files [] = [ (0, []) ]
+files (Wrote loaded _ commit ∷ past) = files past ++ [ (loaded, commit ∷ commits_in (files past) loaded) ]
+files (WroteSettings loaded ∷ past) = files past ++ [ (loaded, commits_in (files past) loaded) ]
+files (AskedToSwitch _ ∷ past) = files past
+
+-- The catalog switches in one step, and only if its current file is the one that the new file was made from.
+abbrev pub current : (past : List Step) → ℕ
+current [] = 0
+current (Wrote _ _ _ ∷ past) = current past
+current (WroteSettings _ ∷ past) = current past
+current (AskedToSwitch file ∷ past) = cond (eqb (current past) (made_from (files past) file)) file (current past)
+
+abbrev pub is_switched : (past : List Step) → (file : ℕ) → Bool
+is_switched past file = eqb (current past) (made_from (files past) file)
+
+-- What everybody sees in the table.
+abbrev pub table : (past : List Step) → List Commit
+table past = commits_in (files past) (current past)
+
+abbrev pub IsAllowed : (past : List Step) → Step → Type 0
+IsAllowed past (Wrote loaded seen commit) =
+    (loaded < length (files past)) × (head (commits_in (files past) loaded) ≡ seen)
+    × (is_new_number commit.0 (files past) ≡ true)
+IsAllowed past (WroteSettings loaded) = loaded < length (files past)
+IsAllowed past (AskedToSwitch file) = file < length (files past)
+
+pub data Follows : (past : List Step) → Type 0 where
+  start : Follows []
+  next : (past : List Step) (step : Step) → Follows past → IsAllowed past step → Follows (step ∷ past)
+
+-- ---- The same table in the protocol of `commit_trace`
+
+abbrev pub added_for : (raw_object : ℕ) → List (ℕ × Version) → Option Version
+added_for _ [] = None
+added_for raw_object (first ∷ rest) = cond (eqb first.0 raw_object) (Some first.1) (added_for raw_object rest)
+
+abbrev pub or_as_before : Option Version → (before : Option Version) → Option Version
+or_as_before None before = before
+or_as_before (Some version) _ = Some version
+
+-- Which version the table had for the raw object after each commit, with the oldest first.
+abbrev pub history : (raw_object : ℕ) → List Commit → List (Option Version)
+history _ [] = [ None ]
+history raw_object (commit ∷ older) =
+    history raw_object older
+    ++ [ or_as_before (added_for raw_object commit.1) (newest (history raw_object older)) ]
+
+-- A try to commit a version, based on a table with these commits.
+abbrev pub commit_step : (seen : List Commit) → Version → StorageStep
+commit_step seen version = record { kind = 1; snapshot = length seen; version = version; }
+
+-- A commit that has nothing for the raw object.
+abbrev pub other_step : Version → StorageStep
+other_step version = record { kind = 2; snapshot = 0; version = version; }

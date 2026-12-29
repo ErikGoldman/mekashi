@@ -1,0 +1,122 @@
+# Each bug breaks one of the ten invariants of the spec. `make planted-bugs` puts them into a copy of the code, one at a
+# time, and fails if the tests do not notice one. `old` has to be in the file exactly once.
+
+[[bug]]
+invariant = "I1"
+name = "a request is acknowledged although the queue refused it"
+file = "ingest/crates/ingest/src/endpoint.rs"
+old = "self.queue.send(&message).await?;"
+new = "let _ = self.queue.send(&message).await;"
+test = "cargo test -p ingest"
+
+[[bug]]
+invariant = "I1"
+name = "a large body is acknowledged although it was not stored"
+file = "ingest/crates/ingest/src/endpoint.rs"
+old = "inbox::store(&*self.blobs, &path, &submission.body).await?;"
+new = "let _ = inbox::store(&*self.blobs, &path, &submission.body).await;"
+test = "cargo test -p ingest"
+
+[[bug]]
+invariant = "I2"
+name = "raw files are deleted without asking V2"
+file = "ingest/crates/ingest/src/raw_sweeper.rs"
+old = "let decision = self.retention.ask(&facts).await?;"
+new = "self.retention.ask(&facts).await?;\n        let decision = RetentionDecision::Delete;"
+test = "cargo test -p ingest"
+
+[[bug]]
+invariant = "I2"
+name = "a file can be written a second time"
+file = "adapters/crates/local-adapters/src/blobs.rs"
+old = "write_new_file(&root, &file, &data)"
+new = "{ let _ = fs::remove_file(&file); write_new_file(&root, &file, &data) }"
+test = "cargo test -p local-adapters"
+
+[[bug]]
+invariant = "I3"
+name = "a committer forgets what the table has"
+file = "storage/crates/storage/src/commit_log.rs"
+old = "known.remember(items, &commit.snapshot_id);"
+new = "if items.is_empty() { known.remember(items, &commit.snapshot_id); }"
+test = "cargo test -p storage"
+
+[[bug]]
+invariant = "I3"
+name = "a commit does not say on which state of the table it is based"
+file = "storage/crates/storage/src/commit_log.rs"
+old = "base: self.known.head.clone(),"
+new = "base: None,"
+test = "cargo test -p storage"
+
+[[bug]]
+invariant = "I4"
+name = "a parser goes live although a check failed"
+file = "parsers/crates/parsers/src/promotion/mod.rs"
+old = "passed: report.passed,"
+new = "passed: true,"
+test = "cargo test -p parsers"
+
+[[bug]]
+invariant = "I5"
+name = "what a model cost is not counted"
+file = "budget/crates/model-gateway/src/gateway.rs"
+old = "if let Err(error) = self.budget.record(context, &payment).await {"
+new = "if let Err::<(), siem_contracts::InterfaceError>(error) = Ok(()) {"
+test = "cargo test -p model-gateway"
+
+[[bug]]
+invariant = "I6"
+name = "a group that no model reviewed looks harmless"
+file = "score/crates/score/src/review_services.rs"
+old = "ModelVerdict::Nothing => GroupModelResult::NotRun,"
+new = "ModelVerdict::Nothing => GroupModelResult::DoNotEscalate,"
+test = "cargo test -p score"
+
+[[bug]]
+invariant = "I7"
+name = "a mandatory alert is not sent, and nobody hears of it"
+file = "detect/crates/detect/src/detect_services.rs"
+old = "send(&*self.detector.alerts, &alert).await"
+new = "let _ = &alert;\n        Ok(())"
+test = "cargo test -p detect"
+
+[[bug]]
+invariant = "I7"
+name = "an alert that the queue refused counts as sent"
+file = "detect/crates/detect/src/detect_services.rs"
+old = "send(&*self.detector.alerts, &alert).await"
+new = "let _ = send(&*self.detector.alerts, &alert).await;\n        Ok(())"
+test = "cargo test -p detect"
+
+[[bug]]
+invariant = "I8"
+name = "a model gets logs among its instructions"
+file = "budget/crates/model-gateway/src/question.rs"
+old = "instructions: format!(\"{}\\n\\n{ABOUT_THE_DATA}\", instructions.as_str()),"
+new = "instructions: format!(\"{}\\n\\n{ABOUT_THE_DATA}{untrusted:?}\", instructions.as_str()),"
+test = "cargo test -p verify --test hostile_logs"
+
+[[bug]]
+invariant = "I8"
+name = "a query of a model can read any file"
+file = "storage/python/storage-worker/src/storage_worker/queries.py"
+old = "connection.execute(\"SET enable_external_access = false\")"
+new = "pass"
+test = "cargo test -p verify --test hostile_logs"
+
+[[bug]]
+invariant = "I9"
+name = "a claim links to another query than the one that supports it"
+file = "investigate/crates/investigate/src/reports.rs"
+old = ".map(|number| evidence.get(usize::try_from(*number).ok()?).cloned())"
+new = ".map(|_| evidence.last().cloned())"
+test = "cargo test -p investigate"
+
+[[bug]]
+invariant = "I10"
+name = "a stage uses a cloud SDK"
+file = "ingest/crates/ingest/Cargo.toml"
+old = "[dependencies]\n"
+new = "[dependencies]\naws-sdk-s3 = \"1\"\n"
+test = "uv run check-cloud-imports"

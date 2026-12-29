@@ -115,7 +115,10 @@ impl Pipeline {
                 .status(&reference)
                 .await
                 .expect("every object has a status");
-            assert_eq!(status.states(), vec![RecordState::Pending; records.len()]);
+            assert_eq!(
+                status.record_states.states(),
+                vec![RecordState::Pending; records.len()]
+            );
             for record in records {
                 let header = record.envelope_header().unwrap();
                 assert_eq!(header.source_id, reference.source_id);

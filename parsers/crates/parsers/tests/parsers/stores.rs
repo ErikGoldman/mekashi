@@ -6,25 +6,26 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use parsers::{CompiledParsers, ParseWorker, read_events, read_failures};
+use parsers::{CompiledParsers, ParseWorker, RecordMarker, read_events, read_failures};
 use serde::de::DeserializeOwned;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
 use siem_contracts::raw_object::{RawRecord, compress};
 use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, pack};
 use siem_contracts::{
-    ActiveParser, EnvelopeHeader, Event, ParseFailure, ParsedBatch, RawObjectRef, StageStat,
-    StagedFile, Timestamp, kv_keys,
+    ActiveParser, EnvelopeHeader, Event, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus,
+    StageStat, Timestamp, kv_keys,
 };
 
-const TIME_LIMIT: Duration = Duration::from_secs(20);
+use crate::sandbox::sandbox;
+
+pub const TIME_LIMIT: Duration = Duration::from_secs(20);
 
 pub struct Stores {
     pub kv: Arc<MemoryKv>,
     pub blobs: Arc<MemoryBlobStore>,
-    pub announced: MemoryQueue,
+    pub announced: Arc<MemoryQueue>,
     pub parsed: Arc<MemoryQueue>,
-    pub staged_files: Arc<MemoryQueue>,
     pub stats: Arc<MemoryQueue>,
     pub worker: ParseWorker,
 }
@@ -71,8 +72,7 @@ impl Stores {
         let clock = Arc::new(ManualClock::starting_at(&start));
         let kv = Arc::new(MemoryKv::new(clock));
         let blobs = Arc::new(MemoryBlobStore::default());
-        let (parsed, staged_files, stats) = (
-            Arc::new(MemoryQueue::default()),
+        let (parsed, stats) = (
             Arc::new(MemoryQueue::default()),
             Arc::new(MemoryQueue::default()),
         );
@@ -81,16 +81,19 @@ impl Stores {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
                 parsed: parsed.clone(),
-                staged_files: staged_files.clone(),
                 stats: stats.clone(),
+                marker: RecordMarker {
+                    kv: kv.clone(),
+                    program: Arc::new(ProgramClient::of_decision(&built_programs(), TIME_LIMIT)),
+                },
                 program: Arc::new(ProgramClient::of_stage(&built_programs(), TIME_LIMIT)),
                 compiled: CompiledParsers::default(),
+                sandbox: sandbox(),
             },
             kv,
             blobs,
-            announced: MemoryQueue::default(),
+            announced: Arc::new(MemoryQueue::default()),
             parsed,
-            staged_files,
             stats,
         };
         let group_fields = String::from_utf8(golden("group_fields.json")).unwrap();
@@ -125,12 +128,17 @@ impl Stores {
             .await;
     }
 
-    pub async fn announce(&self, source_id: &str, records: Vec<RawRecord>) {
+    pub async fn announce(&self, source_id: &str, records: Vec<RawRecord>) -> RawObjectRef {
         let record_count = records.len();
-        self.announce_as(source_id, records, record_count).await;
+        self.announce_as(source_id, records, record_count).await
     }
 
-    pub async fn announce_as(&self, source_id: &str, records: Vec<RawRecord>, record_count: usize) {
+    pub async fn announce_as(
+        &self,
+        source_id: &str,
+        records: Vec<RawRecord>,
+        record_count: usize,
+    ) -> RawObjectRef {
         let framed = pack(&records);
         let stored = compress(&framed).unwrap();
         let raw_object_id = sha256(&framed).to_string();
@@ -145,10 +153,16 @@ impl Stores {
         }))
         .unwrap();
         self.announce_stored(&reference, &stored.bytes).await;
+        reference
     }
 
     pub async fn announce_stored(&self, reference: &RawObjectRef, stored: &[u8]) {
         self.blobs.put_new(&reference.path, stored).await.unwrap();
+        let received_at = Timestamp::try_from("2026-01-15T12:00:00.000Z").unwrap();
+        let status = RawObjectStatus::all_waiting(reference.clone(), received_at);
+        let key = kv_keys::raw_object_status(&reference.source_id, &reference.path);
+        self.write(&key, &serde_json::to_string(&status).unwrap())
+            .await;
         self.announced
             .send(&serde_json::to_string(reference).unwrap())
             .await
@@ -168,17 +182,15 @@ impl Stores {
     pub async fn output(&self) -> Output {
         let batches: Vec<ParsedBatch> = take_all(&self.parsed).await;
         let mut events = Vec::new();
+        let mut failures = Vec::new();
         for batch in &batches {
             let file = self.read(&batch.staged_path).await;
             let in_file = read_events(file).unwrap();
             assert_eq!(in_file.len() as u64, batch.event_count);
             events.extend(in_file);
-        }
-        let mut failures = Vec::new();
-        for staged in take_all::<StagedFile>(&self.staged_files).await {
-            let file = self.read(&staged.staged_path).await;
+            let file = self.read(&batch.failures_path).await;
             let in_file = read_failures(file).unwrap();
-            assert_eq!(in_file.len() as u64, staged.row_count);
+            assert_eq!(in_file.len() as u64, batch.failure_count);
             failures.extend(in_file);
         }
         Output {
@@ -198,7 +210,7 @@ impl Stores {
     }
 }
 
-async fn take_all<T: DeserializeOwned + PartialEq + Send>(queue: &MemoryQueue) -> Vec<T> {
+pub async fn take_all<T: DeserializeOwned + PartialEq + Send>(queue: &MemoryQueue) -> Vec<T> {
     let collector = Collector(Mutex::new(Vec::new()));
     while queue.waiting() > 0 {
         queue.deliver(&collector, 10).await.unwrap();

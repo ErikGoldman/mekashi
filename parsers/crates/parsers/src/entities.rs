@@ -2,34 +2,22 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use serde_json::Value;
+use siem_contracts::event_fields::values_at;
 use siem_contracts::{Entity, EntityType, GroupField, NonEmptyText};
 
 use crate::ParsedEvent;
-
-const UNMAPPED: &str = "unmapped.";
 
 /// Collects the values of the group fields, without duplicates, sorted by type and then value.
 pub fn entities(event: &ParsedEvent, group_fields: &[GroupField]) -> Vec<Entity> {
     let ocsf = serde_json::to_value(&event.ocsf).expect("OCSF fields are valid JSON");
     let mut found: BTreeSet<(&str, String)> = BTreeSet::new();
     for group_field in group_fields {
-        let field = group_field.field.as_str();
-        let mut values = Vec::new();
-        match field.strip_prefix(UNMAPPED) {
-            Some(path) => {
-                if let Some((first, rest)) = split_first(path)
-                    && let Some(value) = event.unmapped.get(first)
-                {
-                    collect_texts(value, rest, &mut values);
-                }
-            }
-            None => collect_texts(&ocsf, Some(field), &mut values),
-        }
+        let values = values_at(&ocsf, &event.unmapped, &group_field.field);
         let entity_type = &group_field.entity_type;
         found.extend(
             values
                 .iter()
-                .filter_map(|value| normalize(entity_type, value))
+                .filter_map(|value| normalize(entity_type, &text_of(value)?))
                 .map(|value| (entity_type.as_str(), value)),
         );
     }
@@ -42,32 +30,11 @@ pub fn entities(event: &ParsedEvent, group_fields: &[GroupField]) -> Vec<Entity>
         .collect()
 }
 
-fn split_first(path: &str) -> Option<(&str, Option<&str>)> {
-    match path.split_once('.') {
-        Some((first, rest)) => Some((first, Some(rest))),
-        None => (!path.is_empty()).then_some((path, None)),
-    }
-}
-
-/// Follows `path` and looks into every item of a list on the way.
-fn collect_texts(value: &Value, path: Option<&str>, texts: &mut Vec<String>) {
-    if let Value::Array(items) = value {
-        for item in items {
-            collect_texts(item, path, texts);
-        }
-        return;
-    }
-    match path.and_then(split_first) {
-        Some((first, rest)) => {
-            if let Some(next) = value.get(first) {
-                collect_texts(next, rest, texts);
-            }
-        }
-        None => match value {
-            Value::String(text) => texts.push(text.clone()),
-            Value::Number(number) => texts.push(number.to_string()),
-            _ => {}
-        },
+fn text_of(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
     }
 }
 

@@ -1,0 +1,76 @@
+-- What one more step at the end changes. Every proof about steps that come one after the other needs this.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, ◌∙◌
+from Rattle.commit_protocol.specs use
+    Step, Version, announced_after, contains, follows, follows_from, is_allowed, is_newest, newest, past_after, seen_at,
+    sent_after
+from Rattle.commit_protocol.specs.Lemmas.Meaning use
+    all_announced, all_past, all_sent, announced_in, seen_before, seen_is_inside, sent_in, still_contains
+
+pub past_more : (past : List (Option Version)) (steps : List Step) (step : Step)
+    → all_past past (steps ++ [ step ]) ≡ past_after step (all_past past steps)
+past_more past [] step = refl
+past_more past (first ∷ rest) step = past_more (past_after first past) rest step
+
+pub sent_more : (sent : List Version) (steps : List Step) (step : Step)
+    → all_sent sent (steps ++ [ step ]) ≡ sent_after step (all_sent sent steps)
+sent_more sent [] step = refl
+sent_more sent (first ∷ rest) step = sent_more (sent_after first sent) rest step
+
+pub announced_more : (announced : List Version) (steps : List Step) (step : Step)
+    → all_announced announced (steps ++ [ step ]) ≡ announced_after step (all_announced announced steps)
+announced_more announced [] step = refl
+announced_more announced (first ∷ rest) step = announced_more (announced_after first announced) rest step
+
+pub still_seen : (past : List (Option Version)) (step : Step) (snapshot : ℕ) (version : Version)
+    → seen_at past snapshot ≡ Some version → seen_at (past_after step past) snapshot ≡ Some version
+still_seen past step snapshot version is = by_kind _ refl _ refl
+  where
+    longer : (last : Option Version) → seen_at (past ++ [ last ]) snapshot ≡ Some version
+    longer last = seen_before past last snapshot (seen_is_inside past snapshot version is) ∙ is
+    by_kind : (is_other : Bool) → eqb step.kind 2 ≡ is_other
+        → (lands : Bool) → (eqb step.kind 1 && is_newest past step.snapshot) ≡ lands
+        → seen_at (past_after step past) snapshot ≡ Some version
+    by_kind true other _ _ =
+        let after : past_after step past ≡ past ++ [ newest past ] = grind (other) in
+        ap (λ all. seen_at all snapshot) after ∙ longer (newest past)
+    by_kind false other true lands =
+        let after : past_after step past ≡ past ++ [ Some step.version ] = grind (other, lands) in
+        ap (λ all. seen_at all snapshot) after ∙ longer (Some step.version)
+    by_kind false other false stays =
+        let after : past_after step past ≡ past = grind (other, stays) in
+        ap (λ all. seen_at all snapshot) after ∙ is
+
+pub still_sent : (sent : List Version) (step : Step) (version : Version) → contains sent version ≡ true
+    → contains (sent_after step sent) version ≡ true
+still_sent sent step version there = by_kind (eqb step.kind 0) refl
+  where
+    by_kind : (is_sent : Bool) → eqb step.kind 0 ≡ is_sent → contains (sent_after step sent) version ≡ true
+    by_kind true is = grind (is, still_contains sent step.version version there)
+    by_kind false is = grind (is, there)
+
+pub still_announced : (announced : List Version) (step : Step) (version : Version) → contains announced version ≡ true
+    → contains (announced_after step announced) version ≡ true
+still_announced announced step version there = by_kind (eqb step.kind 3) refl
+  where
+    by_kind : (is_heard : Bool) → eqb step.kind 3 ≡ is_heard → contains (announced_after step announced) version ≡ true
+    by_kind true is = grind (is, still_contains announced step.version version there)
+    by_kind false is = grind (is, there)
+
+follows_one_more : (known announced : List Version) (past : List (Option Version)) (steps : List Step)
+    (step : Step) → follows_from known announced past steps ≡ true
+    → is_allowed (all_sent known steps) (all_announced announced steps) (all_past past steps) step ≡ true
+    → follows_from known announced past (steps ++ [ step ]) ≡ true
+follows_one_more known announced past [] step _ allowed = grind (allowed)
+follows_one_more known announced past (first ∷ rest) step so allowed =
+    grind (so, follows_one_more (sent_after first known) (announced_after first announced) (past_after first past) rest
+      step (grind (so)) allowed)
+
+pub may_follow : (steps : List Step) (step : Step) → follows steps ≡ true
+    → is_allowed (sent_in steps) (announced_in steps) (all_past [ None ] steps) step ≡ true → follows (steps ++ [ step ]) ≡ true
+may_follow steps step so allowed = follows_one_more [] [] [ None ] steps step so allowed

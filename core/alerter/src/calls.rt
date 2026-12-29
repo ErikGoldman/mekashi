@@ -1,0 +1,11 @@
+//! The numbers of the calls and replies between this program and its service. Rust reads this very file, so
+//! it may hold only what both languages understand.
+
+pub const LOAD: u8 = 0;
+pub const TELL: u8 = 1;
+
+/// The other replies are in `stages/src/replies.rt`.
+pub const CHANNELS: u8 = 3;
+
+/// Of a channel in that reply. Any other number means that it still needs the alert.
+pub const HAS_ALERT: u8 = 1;

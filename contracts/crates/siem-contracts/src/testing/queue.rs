@@ -52,8 +52,25 @@ impl MemoryQueue {
         self.state.lock().unwrap().waiting.len()
     }
 
+    /// The bodies of the waiting messages, which stay where they are.
+    pub fn waiting_bodies(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        state.waiting.iter().map(|it| it.body.clone()).collect()
+    }
+
     pub fn dead_letters(&self) -> Vec<Message> {
         self.state.lock().unwrap().dead_letters.clone()
+    }
+
+    /// What a person does once the trouble is over. The messages are new ones to the queue.
+    pub fn resend_dead_letters(&self) {
+        let mut state = self.state.lock().unwrap();
+        for message in std::mem::take(&mut state.dead_letters) {
+            state.waiting.push_back(Message {
+                attempt: 1,
+                ..message
+            });
+        }
     }
 
     /// Delivers one batch and applies the handler's disposition.

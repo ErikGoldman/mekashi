@@ -1,0 +1,119 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some, swap_permutes,
+    take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.waiting_list.specs use Asked, Changed, Claimed, Closed, Happened, Looked, Requested, Step, Waits
+
+-- One thing that waits, such as a group, and everybody who writes into its note. `waiting_list` has rules for each
+-- step.
+-- Here each step of a worker comes from what a program knows and what the database promises, and the rules follow.
+
+-- ---- The note in the database
+
+-- Each write gives the note a new version. A write that names an older one fails, and that is all that the database
+-- must
+-- promise.
+abbrev pub version : (world : List Step) → ℕ
+version [] = 0
+version (Requested _ ∷ past) = suc (version past)
+version (Claimed _ _ ∷ past) = suc (version past)
+version (Closed _ ∷ past) = suc (version past)
+version (Changed _ ∷ past) = version past
+version (Looked _ ∷ past) = version past
+version (Asked _ ∷ past) = version past
+
+-- When the interval after the last claim is over.
+abbrev pub free_at : (interval : ℕ) → (world : List Step) → ℕ
+free_at _ [] = 0
+free_at interval (Claimed _ time ∷ _) = time + interval
+free_at interval (Requested _ ∷ past) = free_at interval past
+free_at interval (Closed _ ∷ past) = free_at interval past
+free_at interval (Changed _ ∷ past) = free_at interval past
+free_at interval (Looked _ ∷ past) = free_at interval past
+free_at interval (Asked _ ∷ past) = free_at interval past
+
+-- ---- One run of a worker, while others do whatever they want
+
+pub data Knows : Type 0 where
+  -- It has read the note, and has not claimed the thing.
+  Loaded : (now not_before : ℕ) → Knows
+  -- It has claimed the thing.
+  Working : (has_looked is_asked : Bool) → Knows
+
+abbrev pub IsNewRun : (run : ℕ) → (world : List Step) → Type 0
+IsNewRun run world = ((time : ℕ) → Happened (Claimed run time) world → ⊥) × (Happened (Asked run) world → ⊥)
+
+abbrev pub IsOfOther : (run : ℕ) → Step → Type 0
+IsOfOther run (Claimed other _) = other ≢ run
+IsOfOther run (Asked other) = other ≢ run
+IsOfOther _ (Changed _) = ⊤
+IsOfOther _ (Requested _) = ⊤
+IsOfOther _ (Looked _) = ⊤
+IsOfOther _ (Closed _) = ⊤
+
+-- If the note says that the thing is due, then it is. The note has the end of the interval, and may be gone once
+-- that is
+-- over. So this needs the clock of the database to agree with that of the worker.
+abbrev pub IsRightAboutTime : (interval : ℕ) → (world : List Step) → (now not_before : ℕ) → Type 0
+IsRightAboutTime interval world now not_before = not_before ≤ now → free_at interval world ≤ now
+
+-- What a run knows in this world, and which version of the note it has seen last. The run ends when a claim or a
+-- closing
+-- is not confirmed, so those have no place here, and they are in the world like any other step.
+pub data Run (interval run : ℕ) : (world : List Step) → Knows → (seen : ℕ) → Type 0 where
+  loads : (world : List Step) (now not_before : ℕ) → IsNewRun run world → Waits world
+      → IsRightAboutTime interval world now not_before → Run interval run world (Loaded now not_before) (version world)
+  others : (world : List Step) (knows : Knows) (seen : ℕ) (step : Step) → Run interval run world knows seen
+      → IsOfOther run step → Run interval run (step ∷ world) knows seen
+  claims : (world : List Step) (now not_before seen : ℕ) → Run interval run world (Loaded now not_before) seen
+      → not_before ≤ now → seen ≡ version world
+      → Run interval run (Claimed run now ∷ world) (Working false false) (suc seen)
+  looks : (world : List Step) (has_looked is_asked : Bool) (seen : ℕ)
+      → Run interval run world (Working has_looked is_asked) seen
+      → Run interval run (Looked run ∷ world) (Working true is_asked) seen
+  asks : (world : List Step) (seen : ℕ) → Run interval run world (Working true false) seen
+      → Run interval run (Asked run ∷ world) (Working true true) seen
+  -- It wanted to ask, and no model got the question. It does not know that.
+  asks_nobody : (world : List Step) (seen : ℕ) → Run interval run world (Working true false) seen
+      → Run interval run world (Working true true) seen
+
+-- A step that a run may try now, and that the database lets happen.
+pub data Does (interval run : ℕ) (world : List Step) : Step → Type 0 where
+  claim : (now not_before seen : ℕ) → Run interval run world (Loaded now not_before) seen → not_before ≤ now
+      → seen ≡ version world → Does interval run world (Claimed run now)
+  look : (has_looked is_asked : Bool) (seen : ℕ) → Run interval run world (Working has_looked is_asked) seen
+      → Does interval run world (Looked run)
+  ask : (seen : ℕ) → Run interval run world (Working true false) seen → Does interval run world (Asked run)
+  close : (is_asked : Bool) (seen : ℕ) → Run interval run world (Working true is_asked) seen → seen ≡ version world
+      → Does interval run world (Closed run)
+
+-- ---- Everybody together
+
+abbrev pub IfClosed : (IsDone : (run : ℕ) → Type 0) → Step → Type 0
+IfClosed IsDone (Closed run) = IsDone run
+IfClosed _ (Claimed _ _) = ⊤
+IfClosed _ (Asked _) = ⊤
+IfClosed _ (Changed _) = ⊤
+IfClosed _ (Requested _) = ⊤
+IfClosed _ (Looked _) = ⊤
+
+-- `IsDone` says what a program has done when it closes something.
+pub data World (interval : ℕ) (IsDone : (run : ℕ) → Type 0) : List Step → Type 0 where
+  nothing : World interval IsDone []
+  changes : (past : List Step) (change : ℕ) → World interval IsDone past
+      → World interval IsDone (Changed change ∷ past)
+  requests : (past : List Step) (change : ℕ) → World interval IsDone past → Happened (Changed change) past
+      → World interval IsDone (Requested change ∷ past)
+  works : (past : List Step) (run : ℕ) (step : Step) → World interval IsDone past → Does interval run past step
+      → IfClosed IsDone step → World interval IsDone (step ∷ past)

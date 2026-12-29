@@ -29,11 +29,8 @@ on a guess.
 
 | Gap | Affects |
 | --- | --- |
-| How Parsers learn that a raw object's events are committed. `BatchCommitted` has the object's ID, but the key of its `RawObjectStatus` needs the source and path | G, H |
-| The history of parsers: tests, promotion state and who approved it. `ActiveParser` has only the one in use | G, H, L |
+| Who approved a parser. Its versions and tests are in the KV store, but nothing knows who the user is | G, L |
 | Writing a secret. `Secrets` can only read, but the console stores model credentials | B, L |
-| The messages of V8, V10 to V14 and V16. The others are in `DECISION_MESSAGES.md` | D, E, H to K |
-| Which parser version a `StagedFile` belongs to. Without it, a replay cannot take away the parse failures of the older parser | G, H |
 
 ## Assumptions
 

@@ -1,0 +1,128 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Signals and groups are named by numbers. So are cases, and an older case has a smaller number.
+
+-- ---- What can happen
+
+pub data Step : Type 0 where
+  -- A scorer counted the signal in the group. The group now remembers it, and no longer remembers the others. If
+  -- `opens` is true, the group also got a case.
+  Added : (signal group : ℕ) → (forgets : List ℕ) → (opens : Bool) → Step
+  -- The signal is listed as a member of the group.
+  Joined : (signal group : ℕ) → Step
+  -- The first case was merged into the second one.
+  Merged : (case parent : ℕ) → Step
+  -- The history of the case of the group has the signal, and all cases with this signal are one.
+  Connected : (signal group : ℕ) → Step
+  -- The group is marked as one whose members are all connected.
+  Settled : (group : ℕ) → Step
+  -- The message about the signal is gone from the queue.
+  Finished : (signal : ℕ) → Step
+  -- A review asked for a case, and the group got one.
+  Opened : (group : ℕ) → Step
+  -- The message with what the review asked for is gone from the queue.
+  Granted : (group : ℕ) → Step
+
+-- The past has the newest step first.
+abbrev pub Happened : Step → (past : List Step) → Type 0
+Happened _ [] = ⊥
+Happened step (newest ∷ past) = (newest ≡ step) ⊎ Happened step past
+
+pub data Earlier : (before now : List Step) → Type 0 where
+  same : (past : List Step) → Earlier past past
+  later : (before past : List Step) (step : Step) → Earlier before past → Earlier before (step ∷ past)
+
+-- ---- A group
+
+abbrev pub is_one_of : ℕ → List ℕ → Bool
+is_one_of _ [] = false
+is_one_of wanted (one ∷ rest) = eqb one wanted || is_one_of wanted rest
+
+abbrev pub without : (gone : List ℕ) → List ℕ → List ℕ
+without _ [] = []
+without gone (one ∷ rest) = cond (is_one_of one gone) (without gone rest) (one ∷ without gone rest)
+
+-- Every signal once for each time that it was counted. The live record has only the length of this list.
+abbrev pub counted : (group : ℕ) → (past : List Step) → List ℕ
+counted _ [] = []
+counted group (Added signal other _ _ ∷ past) = cond (eqb other group) (signal ∷ counted group past) (counted group past)
+counted group (_ ∷ past) = counted group past
+
+abbrev pub remembered : (group : ℕ) → (past : List Step) → List ℕ
+remembered _ [] = []
+remembered group (Added signal other forgets _ ∷ past) =
+    cond (eqb other group) (signal ∷ without forgets (remembered group past)) (remembered group past)
+remembered group (_ ∷ past) = remembered group past
+
+abbrev pub HasCase : (group : ℕ) → (past : List Step) → Type 0
+HasCase group past =
+    ((signal : ℕ) × (forgets : List ℕ) × Happened (Added signal group forgets true) past) ⊎ Happened (Opened group) past
+
+-- ---- Cases
+
+pub data Leads (past : List Step) : (case root : ℕ) → Type 0 where
+  here : (case : ℕ) → Leads past case case
+  onward : (case parent root : ℕ) → Happened (Merged case parent) past → Leads past parent root → Leads past case root
+
+abbrev pub AreOneCase : (past : List Step) → (a b : ℕ) → Type 0
+AreOneCase past a b = (root : ℕ) × Leads past a root × Leads past b root
+
+-- ---- The rules
+
+-- What does not change: which groups a signal has, and the number of the case of each group.
+pub record World : Type 1 where
+  pub IsIn : (signal group : ℕ) → Type 0
+  pub case_of : (group : ℕ) → ℕ
+
+-- After the signal had joined all its groups, somebody looked at this one.
+abbrev pub IsFollowedUp : World → (signal group : ℕ) → (past : List Step) → Type 0
+IsFollowedUp world signal group past =
+    (look : List Step) × Earlier look past
+    × ((other : ℕ) → world.IsIn signal other → Happened (Joined signal other) look)
+    × ((HasCase group look → ⊥) ⊎ (Happened (Connected signal group) past × Happened (Settled group) past))
+
+abbrev pub IsAllowed : World → (past : List Step) → Step → Type 0
+-- The scorer looked at the group, and the group did not change since then. The group did not remember the signal, and
+-- after the look the signal was not listed as a member. What the group forgets is listed.
+IsAllowed world past (Added signal group forgets _) =
+    world.IsIn signal group
+    × (look : List Step) × (question : List Step) × Earlier look question × Earlier question past
+    × (counted group look ≡ counted group past) × (is_one_of signal (remembered group look) ≡ false)
+    × (Happened (Joined signal group) question → ⊥)
+    × ((other : ℕ) → is_one_of other forgets ≡ true → Happened (Joined other group) past)
+IsAllowed _ past (Joined signal group) = is_one_of signal (counted group past) ≡ true
+-- The database writes a parent only if there is none.
+IsAllowed _ past (Merged case parent) = (parent < case) × ((other : ℕ) → Happened (Merged case other) past → ⊥)
+-- The group had a case before somebody looked for the other cases of the signal.
+IsAllowed world past (Connected signal group) =
+    (search : List Step) × Earlier search past × HasCase group search
+    × ((other : ℕ) → world.IsIn signal other → HasCase other search
+      → AreOneCase past (world.case_of group) (world.case_of other))
+-- The group had a case before somebody listed its members.
+IsAllowed _ past (Settled group) =
+    (list : List Step) × Earlier list past × HasCase group list
+    × ((signal : ℕ) → Happened (Joined signal group) list → Happened (Connected signal group) past)
+IsAllowed world past (Finished signal) =
+    (group : ℕ) → world.IsIn signal group
+    → Happened (Joined signal group) past × IsFollowedUp world signal group past
+-- The scorer looked at the group, and the group did not change since then.
+IsAllowed _ past (Opened group) = HasCase group past → ⊥
+IsAllowed _ past (Granted group) = Happened (Settled group) past
+
+pub data Follows (world : World) : (past : List Step) → Type 0 where
+  start : Follows world []
+  next : (past : List Step) (step : Step) → Follows world past → IsAllowed world past step → Follows world (step ∷ past)

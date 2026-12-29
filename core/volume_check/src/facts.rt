@@ -1,0 +1,57 @@
+use findings::{Finding, read_finding};
+use messages::{split_u32, split_u64};
+
+/// The question. `VolumeFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts {
+    pub now: u64,
+    pub logs: u64,
+    pub least_logs: u64,
+    pub factor: u64,
+    pub least_days: u64,
+    pub pause: u64,
+    pub usual: Vec<u64>,
+    pub finding: Option<Finding>,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (logs, bytes) = split_u64(bytes)?;
+    let (least_logs, bytes) = split_u64(bytes)?;
+    let (factor, bytes) = split_u64(bytes)?;
+    let (least_days, bytes) = split_u64(bytes)?;
+    let (pause, bytes) = split_u64(bytes)?;
+    let (usual, finding) = read_past(bytes)?;
+    Some(Facts { now, logs, least_logs, factor, least_days, pause, usual, finding })
+}
+
+/// The last part of the question.
+fn read_past(bytes: &[u8]) -> Option<(Vec<u64>, Option<Finding>)>
+    ensures { specs.ReadsPast bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    let (usual, bytes) = read_counts(count, bytes)?;
+    let finding = read_finding(bytes)?;
+    Some((usual, finding))
+}
+
+fn read_counts(count: u32, bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
+    ensures { specs.ReadsList specs.number_bytes specs.NumberFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (number, after) = read_number(rest)?;
+        all.push(number);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_number(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures { specs.ReadsOne specs.number_bytes specs.NumberFits bytes.now result }
+{
+    split_u64(bytes)
+}

@@ -33,6 +33,9 @@ impl StarterParser {
             parser_id: Id::try_from(format!("{}-parser", self.source_id)).expect("a valid ID"),
             promotion_seq: 1.try_into().expect("1 is positive"),
             program: NonEmptyText::try_from(self.program).expect("it is not empty"),
+            promoted_at: None,
+            restores: None,
+            written_by_ai: None,
         }
     }
 }

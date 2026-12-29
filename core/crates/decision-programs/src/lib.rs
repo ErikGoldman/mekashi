@@ -59,6 +59,13 @@ impl<S: StageLogic> ProgramClient<S> {
     }
 }
 
+impl<D: Decision> ProgramClient<D> {
+    /// `programs` is as in [`ProgramClient::of_stage`].
+    pub fn of_decision(programs: &Path, time_limit: Duration) -> Self {
+        Self::new(programs.join(D::PROGRAM).join(D::PROGRAM), time_limit)
+    }
+}
+
 #[async_trait]
 impl<D: Decision> DecisionProgram<D> for ProgramClient<D> {
     async fn ask(&self, question: &D::Question) -> Result<D::Answer, ProgramFailure> {

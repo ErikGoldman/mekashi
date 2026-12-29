@@ -29,6 +29,19 @@
         "program": {
           "description": "Source code in VRL.",
           "$ref": "#/$defs/NonEmptyText"
+        },
+        "promoted_at": {
+          "description": "Absent for a parser that came with the installation.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "restores": {
+          "description": "After a rollback, the promotion_seq of the older version that is active again.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "written_by_ai": {
+          "description": "True if a model wrote the program to repair the one before it.",
+          "type": "boolean"
         }
       }
     },
@@ -120,7 +133,8 @@
         "mandatory_alert",
         "budget_threshold",
         "work_skipped",
-        "report_ready"
+        "report_ready",
+        "parser_repair"
       ]
     },
     "AlertPayload": {
@@ -311,6 +325,14 @@
         "merged_into_case_id": {
           "description": "Present only when change is merged.",
           "$ref": "#/$defs/Id"
+        },
+        "verdict_label": {
+          "description": "Present only when a person made the change.",
+          "$ref": "#/$defs/VerdictLabel"
+        },
+        "note": {
+          "description": "What the person wrote. Present only when a person made the change.",
+          "type": "string"
         }
       }
     },
@@ -379,6 +401,7 @@
       "required": [
         "schema_version",
         "trace_id",
+        "cost_id",
         "request_id",
         "stage",
         "spent_at",
@@ -390,6 +413,10 @@
         },
         "trace_id": {
           "$ref": "#/$defs/TraceId"
+        },
+        "cost_id": {
+          "description": "Names this payment. A request that is tried again and paid twice has two.",
+          "$ref": "#/$defs/Id"
         },
         "request_id": {
           "$ref": "#/$defs/Id"
@@ -657,6 +684,60 @@
         }
       }
     },
+    "ExpectedEvent": {
+      "type": "object",
+      "required": [
+        "event_time",
+        "ocsf",
+        "unmapped"
+      ],
+      "properties": {
+        "event_time": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "ocsf": {
+          "$ref": "#/$defs/OcsfFields"
+        },
+        "unmapped": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "ExpectedSender": {
+      "description": "Who should send logs, so that Detection notices when nothing arrives any more. Written by Console, or from an inventory.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "source_id",
+        "silent_after_minutes",
+        "expected_since",
+        "is_retired"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "entity": {
+          "description": "The machine or other entity that the logs are about. Without it, any log of the source counts.",
+          "$ref": "#/$defs/Entity"
+        },
+        "silent_after_minutes": {
+          "$ref": "#/$defs/SilentAfterMinutes"
+        },
+        "expected_since": {
+          "description": "Counts as the last arrival until something arrives.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "is_retired": {
+          "description": "Nobody expects its logs any more.",
+          "type": "boolean"
+        }
+      }
+    },
     "FieldPath": {
       "description": "Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.",
       "type": "string",
@@ -839,7 +920,7 @@
       }
     },
     "ModelOutcome": {
-      "description": "no_usable_model means the work was skipped, and the caller records that.",
+      "description": "failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.",
       "oneOf": [
         {
           "title": "ModelCompleted",
@@ -857,6 +938,28 @@
             "output": {
               "type": "object",
               "additionalProperties": true
+            },
+            "cost_microusd": {
+              "$ref": "#/$defs/Microusd"
+            }
+          }
+        },
+        {
+          "title": "ModelFailed",
+          "description": "The model was asked and paid, but refused, was cut off, or gave something that does not match output_schema.",
+          "type": "object",
+          "required": [
+            "outcome",
+            "reason",
+            "cost_microusd"
+          ],
+          "properties": {
+            "outcome": {
+              "type": "string",
+              "const": "failed"
+            },
+            "reason": {
+              "$ref": "#/$defs/NonEmptyText"
             },
             "cost_microusd": {
               "$ref": "#/$defs/Microusd"
@@ -890,6 +993,7 @@
         "purpose",
         "input",
         "output_schema",
+        "max_output_tokens",
         "max_cost_microusd"
       ],
       "properties": {
@@ -906,6 +1010,10 @@
           "description": "JSON Schema the output must satisfy.",
           "type": "object",
           "additionalProperties": true
+        },
+        "max_output_tokens": {
+          "description": "The model stops here, and its reasoning counts too. An answer that is cut off is a failed one, so leave room.",
+          "$ref": "#/$defs/TokenCount"
         },
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
@@ -1066,17 +1174,21 @@
       ]
     },
     "ParsedBatch": {
-      "description": "Events parsed from one raw object, staged for commit to the events table. Written by Parsers.",
+      "description": "What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.",
       "type": "object",
       "required": [
         "schema_version",
         "trace_id",
+        "source_id",
         "raw_object_id",
+        "raw_object_path",
         "parser_id",
         "promotion_seq",
         "staged_path",
+        "failures_path",
         "event_count",
-        "failure_count"
+        "failure_count",
+        "record_states"
       ],
       "properties": {
         "schema_version": {
@@ -1085,8 +1197,14 @@
         "trace_id": {
           "$ref": "#/$defs/TraceId"
         },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
         "raw_object_id": {
           "$ref": "#/$defs/Id"
+        },
+        "raw_object_path": {
+          "$ref": "#/$defs/BlobPath"
         },
         "parser_id": {
           "$ref": "#/$defs/Id"
@@ -1097,6 +1215,10 @@
           "minimum": 0
         },
         "staged_path": {
+          "description": "The events.",
+          "$ref": "#/$defs/BlobPath"
+        },
+        "failures_path": {
           "$ref": "#/$defs/BlobPath"
         },
         "event_count": {
@@ -1107,9 +1229,50 @@
           "type": "integer",
           "minimum": 0
         },
+        "record_states": {
+          "description": "What this parser made of each record: p if it gave events, or else w.",
+          "$ref": "#/$defs/RecordStates"
+        },
         "is_replay": {
           "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
           "type": "boolean"
+        }
+      }
+    },
+    "ParserTest": {
+      "description": "A record, and what every later parser of the source must make of it. Tests are only added, and never changed or removed.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "source_id",
+        "content_type",
+        "received_at",
+        "base64",
+        "expected_events"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "content_type": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "received_at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "base64": {
+          "description": "The body of the record.",
+          "type": "string"
+        },
+        "expected_events": {
+          "description": "In order. A parser may return more fields than these. An empty list means that it must refuse the record.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExpectedEvent"
+          }
         }
       }
     },
@@ -1195,6 +1358,10 @@
         "sql": {
           "description": "One read-only statement in DuckDB's dialect. Storage translates it for the large engines.",
           "$ref": "#/$defs/NonEmptyText"
+        },
+        "about": {
+          "description": "If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.",
+          "$ref": "#/$defs/Entity"
         },
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
@@ -1301,6 +1468,10 @@
         "sha256": {
           "description": "Digest of the stored object's bytes, after framing and compression.",
           "$ref": "#/$defs/Sha256"
+        },
+        "is_replay": {
+          "description": "True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.",
+          "type": "boolean"
         }
       }
     },
@@ -1312,6 +1483,7 @@
         "raw_object",
         "newest_received_at",
         "record_states",
+        "promotion_seq",
         "deletion_started"
       ],
       "properties": {
@@ -1326,9 +1498,12 @@
           "$ref": "#/$defs/Timestamp"
         },
         "record_states": {
-          "description": "One letter per record, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.",
-          "type": "string",
-          "pattern": "^[wpd]*$"
+          "$ref": "#/$defs/RecordStates"
+        },
+        "promotion_seq": {
+          "description": "The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.",
+          "type": "integer",
+          "minimum": 0
         },
         "deletion_started": {
           "description": "When true, the object may already be gone. Do not parse or replay it.",
@@ -1391,12 +1566,18 @@
         }
       }
     },
+    "RecordStates": {
+      "description": "One letter per record of a raw object, in order. w: waiting, or its failure is open or in repair. p: parsed, and its events are committed. d: discarded.",
+      "type": "string",
+      "pattern": "^[wpd]*$"
+    },
     "RegisteredModel": {
       "type": "object",
       "required": [
         "schema_version",
         "name",
         "provider",
+        "model_id",
         "endpoint",
         "credential_ref",
         "input_microusd_per_million_tokens",
@@ -1416,6 +1597,10 @@
         "provider": {
           "$ref": "#/$defs/NonEmptyText"
         },
+        "model_id": {
+          "description": "What the provider calls it.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
         "endpoint": {
           "$ref": "#/$defs/NonEmptyText"
         },
@@ -1430,8 +1615,7 @@
           "$ref": "#/$defs/Microusd"
         },
         "context_limit_tokens": {
-          "type": "integer",
-          "minimum": 1
+          "$ref": "#/$defs/TokenCount"
         },
         "features": {
           "type": "array",
@@ -1698,6 +1882,12 @@
         }
       }
     },
+    "SilentAfterMinutes": {
+      "description": "Somebody is silent once nothing arrived for this long. A year at most.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 525600
+    },
     "SnapshotId": {
       "description": "Iceberg snapshot ID as decimal text. It is a 64-bit integer, which JavaScript numbers cannot hold exactly.",
       "type": "string",
@@ -1874,40 +2064,6 @@
         }
       }
     },
-    "StagedFile": {
-      "description": "Asks Storage to append a staged Parquet file to a table other than events, which uses ParsedBatch.",
-      "type": "object",
-      "required": [
-        "schema_version",
-        "trace_id",
-        "batch_id",
-        "table",
-        "staged_path",
-        "row_count"
-      ],
-      "properties": {
-        "schema_version": {
-          "$ref": "#/$defs/SchemaVersion"
-        },
-        "trace_id": {
-          "$ref": "#/$defs/TraceId"
-        },
-        "batch_id": {
-          "description": "Same on every retry of the same rows, so Storage can tell whether they already landed.",
-          "$ref": "#/$defs/Id"
-        },
-        "table": {
-          "$ref": "#/$defs/TableName"
-        },
-        "staged_path": {
-          "$ref": "#/$defs/BlobPath"
-        },
-        "row_count": {
-          "type": "integer",
-          "minimum": 0
-        }
-      }
-    },
     "SupportedClaim": {
       "description": "A statement and the queries that support it. A claim without a query is not allowed.",
       "type": "object",
@@ -1965,8 +2121,24 @@
           "$ref": "#/$defs/NonEmptyText"
         },
         "fallback": {
-          "description": "Used when the primary's provider is down.",
+          "description": "Used when the primary's provider is down, and when the primary cannot do the task.",
           "$ref": "#/$defs/NonEmptyText"
+        },
+        "previous": {
+          "title": "PreviousAssignment",
+          "description": "What was assigned before, so that a person can go back in one step.",
+          "type": "object",
+          "required": [
+            "primary"
+          ],
+          "properties": {
+            "primary": {
+              "$ref": "#/$defs/NonEmptyText"
+            },
+            "fallback": {
+              "$ref": "#/$defs/NonEmptyText"
+            }
+          }
         }
       }
     },
@@ -1991,13 +2163,19 @@
       "type": "string",
       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
     },
+    "TokenCount": {
+      "description": "Tokens of a model.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
     "TraceId": {
       "description": "Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.",
       "type": "string",
       "pattern": "^[0-9a-f]{32}$"
     },
     "Verdict": {
-      "description": "A person's judgment of a case. Written by Console.",
+      "description": "A person's judgment of a case. Written by Console, and applied by Scoring.",
       "type": "object",
       "required": [
         "schema_version",
@@ -2006,7 +2184,8 @@
         "user",
         "decided_at",
         "label",
-        "note"
+        "note",
+        "changes_seen"
       ],
       "properties": {
         "schema_version": {
@@ -2029,6 +2208,11 @@
         },
         "note": {
           "type": "string"
+        },
+        "changes_seen": {
+          "description": "How often the case had got new signals when the person saw it. If it has got more since, the verdict does not close it.",
+          "type": "integer",
+          "minimum": 0
         }
       }
     },

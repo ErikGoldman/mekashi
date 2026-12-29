@@ -1,0 +1,69 @@
+//! V34. Decides whether a case is closed. Only a person closes one, and only if that person saw all its signals.
+//! `specs/Lib.antt` has the rule, and `lemmas/Seen.antt` what follows from it over the whole life of a case.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Event, Facts, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+const KEEP: u8 = 0;
+const OPEN: u8 = 1;
+const CLOSE: u8 = 2;
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            reply.extend_from_slice(&decide(facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+fn decide(facts: Facts) -> Vec<u8>
+    requires { specs.IsValid facts }
+    ensures { result ≡ specs.decision_bytes (specs.decide facts) }
+{
+    match facts.event {
+        Event::Named { new_signals } => {
+            if new_signals == 0 {
+                return vec![KEEP];
+            }
+            // Nobody can have seen the case after the last number, so it stays open for good.
+            let changes = facts.changes.saturating_add(1);
+            let mut answer = vec![OPEN];
+            answer.extend_from_slice(&changes.to_le_bytes());
+            answer
+        }
+        Event::Judged { changes_seen } => {
+            if changes_seen == facts.changes && facts.changes < u64::MAX {
+                return vec![CLOSE];
+            }
+            vec![KEEP]
+        }
+    }
+}

@@ -24,7 +24,9 @@ Its last expression is a list with at least one event:
 The runtime adds the IDs, the parser version and the entities. A record is parsed completely or not
 at all: one event with a mistake makes the whole record a `ParseFailure`.
 
-A program has 10 seconds and can return 300,000 events. The same input must always give the same
+A program runs in a process of its own, without environment, network or files. It has 10 seconds for a record, 5 minutes
+for a raw file and 3 GiB of memory, and can return 300,000 events. If it takes more, only the records fail that it was
+working on. The same input must always give the same
 events, so there is no clock and no random number. `runtime.rs` in `parsers/` lists the functions that
 are left out.
 
@@ -50,6 +52,16 @@ text, except these:
 `ocsf` and `unmapped` are JSON text, because their fields differ from event to event. `events` has the
 fields of `Event`, and `parse_failures` those of `ParseFailure`.
 
-`events` files are announced with a `ParsedBatch`, also when they have no rows. `parse_failures` files
-are announced with a `StagedFile`, before the batch they belong to. The digest in the name is the
-batch ID, so a message that arrives twice names the same file.
+One `ParsedBatch` announces both files of a raw file, also when they have no rows. It names the version of the parser.
+Storage commits the events first, and then sends the same message on for the failures. The rows of a newer version take the place of the older ones. The digest in the name
+makes sure that a message that arrives twice names the same file.
+
+## Going live
+
+`ActiveParser` has the parser in use, and `older_parser/<source>` in the KV store has every one before it.
+`parser_test/<source>` has the `ParserTest` records. A test is never changed or removed. The parser may return more
+fields than a test expects. `RawObjectRef.is_replay` asks to parse a raw file again.
+
+`unread_logs` in the KV store has a note for each source with logs that a parser could not read. The parse worker writes
+it before it hands on the raw file. It names up to 5 causes, with up to 2 logs of at most 16 KB for each. The repairer
+removes it once a newer parser gets these raw files. `written_by_ai` in `ActiveParser` says that a model wrote the program.

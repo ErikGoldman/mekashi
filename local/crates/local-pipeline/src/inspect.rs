@@ -3,20 +3,32 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use local_adapters::{QueueCounts, StoredMessage};
+use budget::budgets;
+use console::{channels, who_has};
+use detect::{slow_attacks, volume_changes, watched_senders};
+use local_adapters::{LocalQueue, QueueCounts, StoredMessage};
+use model_gateway::{assignments, models};
 use parsers::{StagedFileError, read_events, read_failures};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 use siem_contracts::decisions::RecordState;
-use siem_contracts::interfaces::{BlobStore, Kv};
+use siem_contracts::interfaces::{BlobStore, Kv, KvKey, KvRecord};
 use siem_contracts::raw_object::{RawRecord, decompress};
+use siem_contracts::settings::find_record;
 use siem_contracts::testing::unpack;
 use siem_contracts::{
-    BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, Id, InterfaceError, ParseFailure,
-    ParsedBatch, RawObjectRef, RawObjectStatus, Result, Stage, StageStat, kv_keys,
+    Alert, AlertChannel, BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, GroupModelResult, Id,
+    InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus, RawTtl,
+    RawTtlSetting, Result, Signal, SourceScope, Stage, StageStat, kv_keys,
 };
 
 use crate::LocalPipeline;
+use crate::cases::{CaseView, cases, groups_without_case};
+use crate::models::use_of_models;
+use crate::search::events_of;
+use investigate::{QueryResult, SavedReport, newest_report, waiting_case_ids};
+use score::{CaseStatus, ScoreReader, case_status};
 
 const ROWS_SHOWN: u32 = 50;
 /// Totals cover about this many raw files, because the queue keeps its messages only for a while.
@@ -58,27 +70,85 @@ impl Inspector {
             .collect();
         let parsed = self.parsed_batches().await?;
         let event_count: u64 = parsed.values().map(|batch| batch.event_count).sum();
+        let statuses = self.statuses(&raw_files).await?;
         let raw_files: Vec<Value> = raw_files
             .iter()
-            .map(|(message, reference)| {
-                raw_file_row(message, reference, parsed.get(&reference.raw_object_id))
+            .zip(&statuses)
+            .map(|((message, reference), status)| {
+                let parsed = parsed.get(&reference.raw_object_id);
+                raw_file_row(message, reference, parsed, status.as_ref())
             })
             .collect();
+        let everywhere = kv_keys::raw_ttl(&SourceScope::Global);
+        let raw_ttl: Option<RawTtlSetting> = find_record(&*pipeline.kv, &everywhere).await?;
+        let signals = self.signals().await?;
+        let alerts = self.alerts().await?;
+        let channels = channels(&*pipeline.kv).await?;
+        let cases = self.cases().await?;
+        let reviews = all_in(&pipeline.queues.group_reviews).await?;
+        let costs = all_in(&pipeline.queues.cost_rows).await?;
+        let groups = groups_without_case(&*pipeline.kv, reviews).await?;
+        let unreviewed = groups
+            .iter()
+            .filter(|review| review.model_result == GroupModelResult::NotRun);
         Ok(json!({
             "is_paused": pipeline.is_paused(),
-            "queues": {
-                "accepted": counts_json(pipeline.queues.accepted.counts().await?),
-                "parse": counts_json(pipeline.queues.announced.counts().await?),
-                "parsed": counts_json(pipeline.queues.parsed.counts().await?),
-                "staged_files": counts_json(pipeline.queues.staged_files.counts().await?),
-                "committed": counts_json(pipeline.queues.committed.counts().await?),
-                "stats": counts_json(pipeline.queues.stats.counts().await?),
-            },
+            "queues": self.queue_counts().await?,
             "requests": requests,
             "raw_files": raw_files,
+            "raw_ttl": raw_ttl.map_or(RawTtl::Forever, |setting| setting.raw_ttl),
             "event_count": event_count,
-            "totals": self.totals().await?,
+            "signal_count": signals.len(),
+            "alert_count": alerts.len(),
+            "alerts": self.alert_rows(&alerts, &channels).await?,
+            "channels": channels,
+            "signals": signals.iter().take(ROWS_SHOWN as usize).collect::<Vec<_>>(),
+            "case_count": cases.len(),
+            "cases": self.case_rows(&cases).await?,
+            "uninvestigated_count": self.cases_to_investigate().await?.len(),
+            "unreviewed_count": unreviewed.count(),
+            "groups": groups.iter().take(ROWS_SHOWN as usize).collect::<Vec<_>>(),
+            "watched": watched_senders(&*pipeline.kv).await?,
+            "slow_attacks": slow_attacks(&*pipeline.kv).await?,
+            "volume_changes": volume_changes(&*pipeline.kv).await?,
+            "budgets": budgets(&*pipeline.kv).await?,
+            "models": models(&*pipeline.kv).await?,
+            "use_of_models": use_of_models(&costs),
+            "assignments": assignments(&*pipeline.kv).await?,
+            "totals": self.totals(&parsed).await?,
         }))
+    }
+
+    async fn queue_counts(&self) -> Result<Map<String, Value>> {
+        let queues = &self.pipeline.queues;
+        let named = queues.map(|name, queue| (name.to_owned(), queue.clone()));
+        let mut counts = Map::new();
+        for (name, queue) in named.all() {
+            counts.insert(name.clone(), counts_json(queue.counts().await?));
+        }
+        Ok(counts)
+    }
+
+    /// Newest first. One that was sent twice is here once.
+    async fn alerts(&self) -> Result<Vec<Alert>> {
+        let mut seen = HashSet::new();
+        let alerts = all_in(&self.pipeline.queues.alerts).await?;
+        Ok(alerts
+            .into_iter()
+            .filter(|alert: &Alert| seen.insert(alert.alert_id.clone()))
+            .collect())
+    }
+
+    /// With the names of the channels that have the alert.
+    async fn alert_rows(&self, alerts: &[Alert], channels: &[AlertChannel]) -> Result<Vec<Value>> {
+        let mut rows = Vec::new();
+        for alert in alerts.iter().take(ROWS_SHOWN as usize) {
+            let has_alert = who_has(&*self.pipeline.kv, &alert.alert_id, channels).await?;
+            let told = channels.iter().zip(has_alert);
+            let told = told.filter_map(|(channel, has_alert)| has_alert.then_some(&channel.name));
+            rows.push(json!({ "alert": alert, "told": told.collect::<Vec<_>>() }));
+        }
+        Ok(rows)
     }
 
     pub async fn request(&self, message_id: &str) -> Result<Value> {
@@ -115,11 +185,118 @@ impl Inspector {
         Ok(details)
     }
 
+    /// With the events that it names, once they can be queried.
+    pub async fn signal(&self, signal_id: &str) -> Result<Value> {
+        let signals = self.signals().await?;
+        let signal = signals
+            .iter()
+            .find(|signal| *signal.signal_id == *signal_id);
+        let signal = signal.ok_or_else(|| InterfaceError::new(ErrorKind::NotFound, signal_id))?;
+        let events = events_of(&*self.pipeline.query_engine, signal).await?;
+        let cases = self.cases().await?;
+        let case = cases
+            .iter()
+            .find(|case| case.signal_ids.contains(&signal.signal_id));
+        let case_id = case.map(|case| &case.case_id);
+        Ok(json!({ "signal": signal, "events": events, "case_id": case_id }))
+    }
+
+    /// Finds a case also by the ID of one that was merged into it.
+    pub async fn case(&self, case_id: &str) -> Result<Value> {
+        let kv = &*self.pipeline.kv;
+        let not_found = || InterfaceError::new(ErrorKind::NotFound, case_id);
+        let root: Id = case_id.parse().map_err(|_| not_found())?;
+        let root = ScoreReader(kv).root(&root).await?;
+        // First of all, so that a person never judges signals that are not shown.
+        let status = case_status(kv, &root).await?;
+        let cases = self.cases().await?;
+        let case = cases.iter().find(|case| case.case_id == root);
+        let case = case.ok_or_else(not_found)?;
+        let signals = self.signals().await?;
+        let signals = signals
+            .iter()
+            .filter(|signal| case.signal_ids.contains(&signal.signal_id));
+        let report = self.report_of(case).await?;
+        Ok(json!({
+            "case": case,
+            "signals": signals.collect::<Vec<_>>(),
+            "report": report,
+            "status": status.as_ref().map(status_json),
+        }))
+    }
+
+    /// With how far the investigation of each case is.
+    async fn case_rows(&self, cases: &[CaseView]) -> Result<Vec<Value>> {
+        let waiting = self.cases_to_investigate().await?;
+        let mut rows = Vec::new();
+        for case in cases.iter().take(ROWS_SHOWN as usize) {
+            let report = self.report_of(case).await?;
+            let status = case_status(&*self.pipeline.kv, &case.case_id).await?;
+            rows.push(json!({
+                "case": case,
+                "status": status.as_ref().map(status_json),
+                "is_waiting": waiting.contains(&case.case_id),
+                "report_status": report.map(|saved| saved.report.status),
+            }));
+        }
+        Ok(rows)
+    }
+
+    /// The list also has cases that were closed while they waited. The investigator skips those.
+    async fn cases_to_investigate(&self) -> Result<Vec<Id>> {
+        let kv = &*self.pipeline.kv;
+        let mut open = Vec::new();
+        for case_id in waiting_case_ids(kv).await? {
+            let status = case_status(kv, &case_id).await?;
+            if !status.is_some_and(|status| status.is_closed) {
+                open.push(case_id);
+            }
+        }
+        Ok(open)
+    }
+
+    async fn report_of(&self, case: &CaseView) -> Result<Option<SavedReport>> {
+        let pipeline = &self.pipeline;
+        newest_report(&*pipeline.kv, &*pipeline.blobs, &case.case_id).await
+    }
+
+    /// The saved result of a query that a report names.
+    pub async fn query_result(&self, path: &str) -> Result<Value> {
+        let not_found = || InterfaceError::new(ErrorKind::NotFound, path);
+        let path: BlobPath = path.parse().map_err(|_| not_found())?;
+        let result = self.pipeline.blobs.get(&path).await?;
+        let result: QueryResult = serde_json::from_slice(&result).map_err(|_| not_found())?;
+        Ok(json!(result))
+    }
+
+    async fn cases(&self) -> Result<Vec<CaseView>> {
+        let queues = &self.pipeline.queues;
+        let requests = all_in(&queues.case_requests).await?;
+        let history = all_in(&queues.case_history).await?;
+        cases(&*self.pipeline.kv, requests, history).await
+    }
+
+    /// Newest first. A signal that was sent twice is here once.
+    async fn signals(&self) -> Result<Vec<Signal>> {
+        let mut seen = HashSet::new();
+        let signals = all_in(&self.pipeline.queues.signals).await?;
+        Ok(signals
+            .into_iter()
+            .filter(|signal: &Signal| seen.insert(signal.signal_id.clone()))
+            .collect())
+    }
+
     pub async fn raw_file(&self, path: &BlobPath) -> Result<Value> {
         let status = self.status_at(path).await?;
         let file = self.read(&status.raw_object).await?;
-        let (events, failures) = self.parse_results(&status.raw_object).await?;
-        let states = status.states();
+        let ParseResults {
+            events,
+            failures,
+            made_by,
+        } = self.parse_results(&status.raw_object).await?;
+        // Otherwise a newer parser has the file, and may understand the log.
+        let is_last_word = made_by == Some(status.promotion_seq) && !status.deletion_started;
+        let states = status.record_states.states();
         let records: Vec<Value> = file
             .records
             .iter()
@@ -137,6 +314,9 @@ impl Inspector {
                     "event_count": events.len(),
                     "events": events.iter().take(EVENTS_SHOWN).collect::<Vec<_>>(),
                     "failure": failure.map(|failure| &failure.error),
+                    "can_be_given_up": is_last_word
+                        && failure.is_some()
+                        && states.get(index) == Some(&RecordState::Pending),
                     "header": serde_json::from_slice::<Value>(&record.header).unwrap_or_default(),
                     "state": states.get(index).map(state_name),
                     "body_bytes": record.body.len(),
@@ -146,6 +326,7 @@ impl Inspector {
             .collect();
         Ok(json!({
             "reference": status.raw_object,
+            "promotion_seq": status.promotion_seq,
             "stored_bytes": file.stored_bytes,
             "framed_bytes": file.framed_bytes,
             "records": records,
@@ -169,41 +350,33 @@ impl Inspector {
         })
     }
 
-    /// What the parse worker staged for one raw file. Both lists are empty until it has done so.
-    pub async fn parse_results(
-        &self,
-        reference: &RawObjectRef,
-    ) -> Result<(Vec<Event>, Vec<ParseFailure>)> {
-        let events = self.staged("events", reference, read_events).await?;
-        let failures = self
-            .staged("parse_failures", reference, read_failures)
-            .await?;
-        Ok((events, failures))
+    async fn parse_results(&self, reference: &RawObjectRef) -> Result<ParseResults> {
+        let batches = self.parsed_batches().await?;
+        let batch = batches.get(&reference.raw_object_id);
+        let events_path = batch.map(|it| &it.staged_path);
+        let failures_path = batch.map(|it| &it.failures_path);
+        Ok(ParseResults {
+            events: self.staged(events_path, read_events).await?,
+            failures: self.staged(failures_path, read_failures).await?,
+            made_by: batch.map(|it| it.promotion_seq),
+        })
     }
 
-    /// There is one file at most, because nothing here parses a raw file with a second parser.
     async fn staged<T>(
         &self,
-        table: &str,
-        reference: &RawObjectRef,
+        path: Option<&BlobPath>,
         read: fn(Vec<u8>) -> std::result::Result<Vec<T>, StagedFileError>,
     ) -> Result<Vec<T>> {
-        let blobs = &self.pipeline.blobs;
-        let folder = format!("staged/{table}/{}/", reference.raw_object_id.as_str());
-        let Some(path) = blobs.list(&folder, None, 1).await?.paths.pop() else {
+        let Some(path) = path else {
             return Ok(Vec::new());
         };
-        read(blobs.get(&path).await?)
+        read(self.pipeline.blobs.get(path).await?)
             .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))
     }
 
     async fn parsed_batches(&self) -> Result<HashMap<Id, ParsedBatch>> {
-        let messages = self.pipeline.queues.parsed.recent(FILES_COUNTED).await?;
-        Ok(messages
-            .iter()
-            .filter_map(|message| serde_json::from_str::<ParsedBatch>(&message.body).ok())
-            .map(|batch| (batch.raw_object_id.clone(), batch))
-            .collect())
+        let batches = all_in(&self.pipeline.queues.parsed).await?;
+        Ok(newest_by_raw_object(batches))
     }
 
     /// Newest first. A file that was announced twice is here once.
@@ -263,6 +436,18 @@ impl Inspector {
         record_ids
     }
 
+    /// None for a file that is deleted.
+    async fn statuses(
+        &self,
+        raw_files: &[(StoredMessage, RawObjectRef)],
+    ) -> Result<Vec<Option<RawObjectStatus>>> {
+        let key = |(_, it): &(_, RawObjectRef)| kv_keys::raw_object_status(&it.source_id, &it.path);
+        let keys: Vec<KvKey> = raw_files.iter().map(key).collect();
+        let found = self.pipeline.kv.batch_get(&keys).await?.into_iter();
+        let read = |record: KvRecord| serde_json::from_str(&record.value).ok();
+        Ok(found.map(|record| record.and_then(read)).collect())
+    }
+
     async fn status_at(&self, path: &BlobPath) -> Result<RawObjectStatus> {
         let not_found = || InterfaceError::new(ErrorKind::NotFound, path.as_str());
         let source_id = path.split('/').nth(1).ok_or_else(not_found)?;
@@ -273,29 +458,54 @@ impl Inspector {
             .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))
     }
 
-    async fn totals(&self) -> Result<Vec<SourceTotals>> {
+    async fn totals(&self, parsed: &HashMap<Id, ParsedBatch>) -> Result<Vec<SourceTotals>> {
         let mut counted = HashSet::new();
         let mut totals: BTreeMap<String, SourceTotals> = BTreeMap::new();
-        for message in self.pipeline.queues.stats.recent(2 * FILES_COUNTED).await? {
+        for message in self.pipeline.queues.stats.recent(3 * FILES_COUNTED).await? {
             let Ok(stat) = serde_json::from_str::<StageStat>(&message.body) else {
                 continue;
             };
-            if !counted.insert((stat.stage, stat.source_id.clone(), stat.stat_id)) {
+            if stat.stage != Stage::Ingest || !counted.insert(stat.stat_id.clone()) {
                 continue;
             }
             let source = totals.entry(stat.source_id.to_string()).or_default();
             source.source_id = stat.source_id.to_string();
-            match stat.stage {
-                Stage::Parse => source.parse_failures += stat.failures,
-                _ => {
-                    source.files += 1;
-                    source.records += stat.records_out;
-                    source.bytes += stat.bytes;
-                }
-            }
+            source.files += 1;
+            source.records += stat.records_out;
+            source.bytes += stat.bytes;
+            // Not from the parser's stats, which count a file again after a replay.
+            let batch = parsed.get(&stat.stat_id);
+            source.parse_failures += batch.map_or(0, |batch| batch.failure_count);
         }
         Ok(totals.into_values().collect())
     }
+}
+
+/// Of the newest parser, as in the tables.
+fn newest_by_raw_object(batches: Vec<ParsedBatch>) -> HashMap<Id, ParsedBatch> {
+    let mut newest: HashMap<Id, ParsedBatch> = HashMap::new();
+    for batch in batches {
+        let known = newest.get(&batch.raw_object_id);
+        if known.is_none_or(|known| known.promotion_seq < batch.promotion_seq) {
+            newest.insert(batch.raw_object_id.clone(), batch);
+        }
+    }
+    newest
+}
+
+/// Newest first. It leaves out what nobody can read.
+async fn all_in<T: DeserializeOwned>(queue: &LocalQueue) -> Result<Vec<T>> {
+    let messages = queue.recent(FILES_COUNTED).await?;
+    let read = |message: &StoredMessage| serde_json::from_str(&message.body).ok();
+    Ok(messages.iter().filter_map(read).collect())
+}
+
+/// What the newest parser made of one raw file. Everything is empty until it has done so.
+struct ParseResults {
+    events: Vec<Event>,
+    failures: Vec<ParseFailure>,
+    /// The promotion of that parser.
+    made_by: Option<u64>,
 }
 
 #[derive(Default, Serialize)]
@@ -311,7 +521,12 @@ fn raw_file_row(
     message: &StoredMessage,
     reference: &RawObjectRef,
     parsed: Option<&ParsedBatch>,
+    status: Option<&RawObjectStatus>,
 ) -> Value {
+    let unfinished = status.map(|status| {
+        let states = status.record_states.states().into_iter();
+        states.filter(|it| *it == RecordState::Pending).count()
+    });
     json!({
         "path": reference.path,
         "source_id": reference.source_id,
@@ -319,6 +534,8 @@ fn raw_file_row(
         "announced_at": message.sent_at,
         "event_count": parsed.map(|batch| batch.event_count),
         "failure_count": parsed.map(|batch| batch.failure_count),
+        "is_deleted": status.is_none_or(|status| status.deletion_started),
+        "unfinished_count": unfinished,
     })
 }
 
@@ -363,4 +580,13 @@ fn shown_text(bytes: &[u8]) -> Value {
     let shown: String = text.chars().take(MAX_SHOWN_CHARACTERS).collect();
     let is_cut = shown.len() < text.len();
     json!({ "text": shown, "is_cut": is_cut })
+}
+
+/// Without the list of signals, because the history has them.
+fn status_json(status: &CaseStatus) -> Value {
+    json!({
+        "is_closed": status.is_closed,
+        "changes": status.changes,
+        "verdict": status.verdict,
+    })
 }

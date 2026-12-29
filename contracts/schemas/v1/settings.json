@@ -181,11 +181,15 @@
     },
     "RegisteredModel": {
       "type": "object",
-      "required": ["schema_version", "name", "provider", "endpoint", "credential_ref", "input_microusd_per_million_tokens", "output_microusd_per_million_tokens", "context_limit_tokens", "features", "enabled", "may_receive_log_content"],
+      "required": ["schema_version", "name", "provider", "model_id", "endpoint", "credential_ref", "input_microusd_per_million_tokens", "output_microusd_per_million_tokens", "context_limit_tokens", "features", "enabled", "may_receive_log_content"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "name": { "$ref": "common.json#/$defs/NonEmptyText" },
         "provider": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "model_id": {
+          "description": "What the provider calls it.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
         "endpoint": { "$ref": "common.json#/$defs/NonEmptyText" },
         "credential_ref": {
           "description": "Name of a secret in the secret store. Never the secret itself.",
@@ -193,7 +197,7 @@
         },
         "input_microusd_per_million_tokens": { "$ref": "gateways.json#/$defs/Microusd" },
         "output_microusd_per_million_tokens": { "$ref": "gateways.json#/$defs/Microusd" },
-        "context_limit_tokens": { "type": "integer", "minimum": 1 },
+        "context_limit_tokens": { "$ref": "gateways.json#/$defs/TokenCount" },
         "features": {
           "type": "array",
           "items": { "$ref": "settings.json#/$defs/ModelFeature" }
@@ -214,8 +218,18 @@
         "task": { "$ref": "settings.json#/$defs/ModelTask" },
         "primary": { "$ref": "common.json#/$defs/NonEmptyText" },
         "fallback": {
-          "description": "Used when the primary's provider is down.",
+          "description": "Used when the primary's provider is down, and when the primary cannot do the task.",
           "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "previous": {
+          "title": "PreviousAssignment",
+          "description": "What was assigned before, so that a person can go back in one step.",
+          "type": "object",
+          "required": ["primary"],
+          "properties": {
+            "primary": { "$ref": "common.json#/$defs/NonEmptyText" },
+            "fallback": { "$ref": "common.json#/$defs/NonEmptyText" }
+          }
         }
       }
     },
@@ -257,6 +271,34 @@
           "description": "SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.",
           "type": "array",
           "items": { "$ref": "common.json#/$defs/Sha256" }
+        }
+      }
+    },
+    "SilentAfterMinutes": {
+      "description": "Somebody is silent once nothing arrived for this long. A year at most.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 525600
+    },
+    "ExpectedSender": {
+      "description": "Who should send logs, so that Detection notices when nothing arrives any more. Written by Console, or from an inventory.",
+      "type": "object",
+      "required": ["schema_version", "source_id", "silent_after_minutes", "expected_since", "is_retired"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "entity": {
+          "description": "The machine or other entity that the logs are about. Without it, any log of the source counts.",
+          "$ref": "common.json#/$defs/Entity"
+        },
+        "silent_after_minutes": { "$ref": "settings.json#/$defs/SilentAfterMinutes" },
+        "expected_since": {
+          "description": "Counts as the last arrival until something arrives.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
+        "is_retired": {
+          "description": "Nobody expects its logs any more.",
+          "type": "boolean"
         }
       }
     },

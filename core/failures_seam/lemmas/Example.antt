@@ -1,0 +1,41 @@
+-- The rules can be met, and a newer parser takes the place of an older one in both tables.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.commit_protocol.specs.Lemmas.Meaning use table_after
+from Rattle.failures_seam.specs use
+    AskedForFailures, AtEvents, AtFailures, Follows, Step, TableStep, Version, at_events, at_failures, next, start
+
+abbrev version : (number : ℕ) → Version
+version number = record { parser_id = record { now = []; }; promotion_seq = number; }
+
+abbrev at : (kind snapshot number : ℕ) → TableStep
+at kind snapshot number = record { kind = kind; snapshot = snapshot; version = version number; }
+
+-- The first committer stops after it asked for the failures of version 1, before anybody hears of its announcement.
+-- Another one stores version 2 and finishes. The message about version 1 comes again, and its failures come last.
+abbrev past : List Step
+past =
+    AtFailures (at 4 1 1) ∷ AtFailures (at 4 1 2) ∷ AtFailures (at 3 1 2) ∷ AtFailures (at 1 0 2)
+    ∷ AtEvents (at 4 2 1) ∷ AtEvents (at 4 2 2) ∷ AtEvents (at 3 2 2) ∷ AskedForFailures 2 (version 2)
+    ∷ AtEvents (at 1 1 2) ∷ AtEvents (at 0 0 2) ∷ AskedForFailures 1 (version 1) ∷ AtEvents (at 1 0 1)
+    ∷ AtEvents (at 0 0 1) ∷ []
+
+pub it_follows : Follows past
+it_follows =
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _
+      (next _ _ (next _ _ start (refl, no refl)) (refl, no refl)) refl) (refl, no refl)) (refl, no refl)) refl)
+      (refl, λ _. refl))
+      (refl, no refl)) (refl, no refl)) (other, refl)) (other, refl)) (other, refl)) (other, refl)
+  where
+    no : {kind : ℕ} {A : Type 0} → eqb kind 3 ≡ false → kind ≡ 3 → A
+    no is_not is = absurd (grind (is, is_not))
+    other : {kind : ℕ} → suc kind ≢ 0
+    other is = absurd (grind (is))
+
+pub both_have_the_second :
+    (table_after (at_events past) ≡ Some (version 2)) × (table_after (at_failures past) ≡ Some (version 2))
+both_have_the_second = (refl, refl)

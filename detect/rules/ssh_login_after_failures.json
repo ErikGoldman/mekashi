@@ -1,0 +1,25 @@
+{
+  "rule_id": "ssh_login_after_failures",
+  "rule_version": 1,
+  "title": "SSH login after many failures",
+  "source_id": "syslog",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 600,
+  "match": {
+    "fields": {
+      "class_uid": 3002,
+      "status_id": 1
+    }
+  },
+  "after": {
+    "at_least": 5,
+    "match": {
+      "fields": {
+        "class_uid": 3002,
+        "status_id": 2
+      }
+    },
+    "same": ["src_endpoint.ip", "device.hostname", "user.name"]
+  }
+}

@@ -1,0 +1,29 @@
+//! V6. Whether a group is investigated, dismissed, or stays visible as unreviewed.
+
+/// What a model said about a group.
+#[derive(Clone, Copy, Drop)]
+pub enum Verdict {
+    Escalate,
+    Dismiss,
+    /// It gave no answer that can be used.
+    Nothing,
+}
+
+#[derive(Clone, Copy, Drop)]
+pub enum NextStep {
+    Investigate,
+    /// It must never look harmless.
+    LeaveUnreviewed,
+    Dismiss,
+}
+
+/// `verdict` is None if no model was asked.
+pub fn next_step(score: u8, investigate_at: u8, verdict: Option<Verdict>) -> NextStep
+    ensures { result ≡ specs.next_step score investigate_at verdict }
+{
+    match verdict {
+        Some(Verdict::Escalate) => NextStep::Investigate,
+        Some(Verdict::Dismiss) => NextStep::Dismiss,
+        _ => if score >= investigate_at { NextStep::Investigate } else { NextStep::LeaveUnreviewed },
+    }
+}

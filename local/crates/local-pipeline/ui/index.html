@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>Local pipeline</title>
 <style>
   :root {
@@ -28,15 +29,16 @@
   p { margin: 0; }
   .quiet { color: var(--quiet); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
+  textarea { width: 100%; box-sizing: border-box; }
+  .code { font: 12px/1.45 ui-monospace, monospace; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   button, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  #flow { display: flex; align-items: stretch; gap: 6px; overflow-x: auto; }
-  .stage { flex: 1 0 128px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; transition: background .8s, border-color .8s; }
+  #flow { display: flex; align-items: stretch; gap: 2px; overflow-x: auto; }
+  .stage { flex: 1 0 78px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 6px; transition: background .8s, border-color .8s; }
   .stage.moved { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--card)); transition: none; }
-  .stage.missing { border-style: dashed; color: var(--quiet); }
   .stage b { display: block; }
   .number { font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.3; }
   .arrow { align-self: center; color: var(--quiet); }
@@ -44,6 +46,8 @@
   .columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
   .lists { display: grid; gap: 16px; min-width: 0; }
   @media (max-width: 900px) { .columns { grid-template-columns: minmax(0, 1fr); } }
+  .wrapped { white-space: normal; min-width: 240px; }
+  input.number-field { min-width: 0; width: 90px; }
   .scroll { overflow: auto; max-height: 340px; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th { text-align: left; font-weight: 500; color: var(--quiet); position: sticky; top: 0; background: var(--card); }
@@ -60,7 +64,7 @@
   pre { background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin: 0 0 12px; max-height: 320px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   details { margin: 0 0 8px; }
   summary { cursor: pointer; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; }
-  #problem { color: var(--bad); }
+  #problem, #connection { color: var(--bad); }
   input { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; min-width: 220px; }
   .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
   #chart { position: relative; margin-top: 10px; }
@@ -76,7 +80,8 @@
 <main>
   <header class="bar">
     <h1>Local pipeline</h1>
-    <span class="quiet">Made-up sample logs. Decisions use test stand-ins, not Rattle.</span>
+    <span class="quiet">Made-up sample logs. Proved Rattle programs run every stage, and decide what is deleted and who is silent.</span>
+    <span id="connection" role="alert"></span>
     <span id="problem" role="alert"></span>
   </header>
 
@@ -84,6 +89,8 @@
     <label>Send from <select id="source"></select></label>
     <button data-send="1">One request</button>
     <button data-send="50">50 requests</button>
+    <button data-send="attack">An attack</button>
+    <button data-send="slow">A slow attack</button>
     <button data-send="large">One large request (300 KB)</button>
     <button data-send="unparsable">One in the wrong format</button>
     <button data-send="damaged">One that is refused</button>
@@ -101,6 +108,7 @@
       <select id="measure" aria-label="Count">
         <option value="received">Requests received</option>
         <option value="not_parsed">Requests that could not be parsed</option>
+        <option value="signals">Signals, by the time of their events</option>
       </select>
       <select id="bucket" aria-label="Period">
         <option value="hour">by hour</option>
@@ -113,11 +121,181 @@
     <details><summary>Show as a table</summary><div class="scroll" id="trend-table"></div></details>
   </section>
 
+  <section class="card" aria-label="Cases">
+    <h2>Cases <span class="quiet">last 50. Signals about the same things. An AI model investigates each, and again after a change, at most once an hour</span></h2>
+    <div class="scroll" id="cases"></div>
+  </section>
+
+  <section class="card" aria-label="Groups without a case">
+    <h2>Weak groups <span class="quiet">last 50. Their score is too low for a case, so an AI model decides, at most once in 5 minutes for each</span></h2>
+    <div class="scroll" id="groups"></div>
+  </section>
+
+  <section class="card" aria-label="Signals">
+    <h2>Signals <span class="quiet">last 50</span></h2>
+    <div class="scroll" id="signals"></div>
+  </section>
+
+  <section class="card" aria-label="Alerts">
+    <h2>Alerts <span class="quiet">last 50. Each goes to every enabled channel</span></h2>
+    <div class="scroll" id="alerts"></div>
+    <h3>Channels</h3>
+    <form class="bar" id="channel" style="margin: 8px 0">
+      <input name="name" placeholder="Name" required aria-label="Name of the channel">
+      <input name="url" type="url" placeholder="Webhook URL" required style="min-width: 260px" aria-label="Webhook URL">
+      <input name="authorization" type="password" autocomplete="off" placeholder="Authorization header, if needed" style="min-width: 220px" aria-label="Authorization header, if needed">
+      <label style="flex: 1 1 320px">Body <textarea name="payload" rows="3" required spellcheck="false"></textarea></label>
+      <button>Add channel</button>
+    </form>
+    <div class="scroll" id="channels"></div>
+    <h3>What the channel “This page” received <span class="quiet">last 50 since the start</span></h3>
+    <div class="scroll" id="received"></div>
+  </section>
+
+  <section class="card" aria-label="Parsers">
+    <div class="bar">
+      <h2 style="margin: 0">Parsers</h2>
+      <select id="parser-source" aria-label="Source of the parser"></select>
+      <span class="quiet" id="parser-tests"></span>
+    </div>
+    <div id="parser-unread"></div>
+    <div class="scroll" id="parser-versions" style="margin: 8px 0"></div>
+    <form id="parser" style="display: grid; gap: 8px">
+      <label>Program in VRL. “Edit” above copies a version to here
+        <textarea name="program" rows="10" required spellcheck="false" class="code"></textarea></label>
+      <label>A log of this source, if you want to keep it as a test. Every later parser must give the same events for it
+        <textarea name="sample" rows="2" spellcheck="false" class="code"></textarea></label>
+      <div class="bar">
+        <button name="check">Check</button>
+        <button name="promote" type="button" disabled title="Check the program first">Promote</button>
+        <span class="quiet">After a promotion, logs that no parser could read are read again. For all others:</span>
+        <label>replay the last <input name="days" type="number" min="0" max="365" value="1" class="number-field"> days and today</label>
+        <button name="replay" type="button">Replay</button>
+        <span id="parser-said" role="status"></span>
+      </div>
+    </form>
+    <div class="scroll" id="parser-checks"></div>
+    <div id="parser-events"></div>
+  </section>
+
+  <section class="card" aria-label="Rules">
+    <h2>Detection rules <span class="quiet">A change is used from the next raw file on. Older events are not looked at again</span></h2>
+    <div class="scroll" id="rules" style="margin-bottom: 8px"></div>
+    <form id="rule" style="display: grid; gap: 8px">
+      <label>A rule in the Sigma format, for AWS CloudTrail. One with the same ID is replaced
+        <textarea name="sigma" rows="10" required spellcheck="false" class="code"></textarea></label>
+      <div class="bar">
+        <button name="try">Try on the last 24 hours</button>
+        <button name="save" type="button">Save</button>
+        <button name="example" type="button">Show an example</button>
+        <span id="rule-said" role="status"></span>
+      </div>
+    </form>
+    <div class="scroll" id="rule-examples"></div>
+  </section>
+
+  <section class="card" aria-label="AI models">
+    <h2>AI models <span class="quiet">A model that may not receive log content gets no task here, because every task shows it some</span></h2>
+    <div class="scroll" id="models"></div>
+    <form class="bar" id="assign" style="margin: 12px 0 8px">
+      <label>To <select name="task"></select></label>
+      <label>use <select name="primary"></select></label>
+      <label>and if that fails <select name="fallback"></select></label>
+      <button>Try and assign</button>
+      <span class="quiet">The try costs a little with a real model</span>
+      <span id="assign-said" role="status"></span>
+    </form>
+    <div class="scroll" id="assignments"></div>
+    <details style="margin-top: 8px"><summary>Add a Claude model, which costs money when it is used</summary>
+      <form class="bar" id="new-model" style="margin: 8px 0">
+        <select name="model_id" aria-label="Claude model"></select>
+        <input name="name" placeholder="Name here" required aria-label="Name here">
+        <input name="api_key" type="password" autocomplete="off" placeholder="API key" required aria-label="API key">
+        <label>input $<input name="input" type="number" min="0" step="0.01" required class="number-field"></label>
+        <label>output $<input name="output" type="number" min="0" step="0.01" required class="number-field"> for a million tokens</label>
+        <label>at most <input name="context" type="number" min="1000" step="1000" required class="number-field" style="width: 120px"> tokens in one question</label>
+        <button>Add model</button>
+        <span class="quiet">The key is kept as plain text in the local database, so use one with a low limit. Check the prices, because costs are counted with them.</span>
+      </form>
+    </details>
+  </section>
+
+  <section class="card" aria-label="Spending">
+    <form class="bar" id="budget">
+      <h2 style="margin: 0">Spending</h2>
+      <select name="scope" aria-label="Budget"></select>
+      <label>alert people at $<input name="daily" type="number" min="0.01" step="0.01" value="5" class="number-field"> a day</label>
+      <label>and $<input name="monthly" type="number" min="0.01" step="0.01" value="100" class="number-field"> a month</label>
+      <button>Save</button>
+    </form>
+    <form class="bar" id="cost" style="margin: 8px 0">
+      <span class="quiet">To see what a budget does, pretend that</span>
+      <select name="stage" aria-label="Stage"></select>
+      <span class="quiet">paid $</span><input name="dollars" type="number" min="0.01" step="0.01" value="2.60" required class="number-field" aria-label="Dollars">
+      <span class="quiet">for</span>
+      <select name="source_id" aria-label="Source"></select>
+      <button>Pretend</button>
+    </form>
+    <div class="scroll" id="budgets"></div>
+  </section>
+
+  <section class="card" aria-label="Watched for silence">
+    <form class="bar" id="watch">
+      <h2 style="margin: 0">Watched for silence</h2>
+      <select name="source_id" aria-label="Source that should send logs"></select>
+      <input name="hostname" placeholder="Host name, or empty for any log" style="min-width: 260px" aria-label="Host name, or empty for any log">
+      <label>silent after <input name="minutes" type="number" min="1" max="525600" value="1" required class="number-field"> minutes</label>
+      <button>Watch</button>
+    </form>
+    <div class="scroll" id="watched"></div>
+  </section>
+
+  <section class="card" aria-label="Sudden changes in volume">
+    <div class="bar">
+      <h2 style="margin: 0">Sudden changes in volume</h2>
+      <span class="quiet">The last hour against the same hour of each of the last 7 days: under a third of the quietest, or over three times the busiest. Logs of the last 10 minutes are not counted yet. The pipeline checks every 10 minutes, and tells people of a source once a day at most.</span>
+      <button id="check-volumes">Check now</button>
+      <span id="checked-volumes" class="quiet" role="status"></span>
+    </div>
+    <form class="bar" id="usual-volume" style="margin: 8px 0">
+      <span class="quiet">To see one now, pretend that</span>
+      <select name="source_id" aria-label="Source with a made-up past"></select>
+      <span class="quiet">always sent</span>
+      <input name="logs" type="number" min="1" max="1000000" value="500" required class="number-field" aria-label="Logs each hour">
+      <span class="quiet">logs an hour until yesterday. The trends will count them too.</span>
+      <button>Pretend</button>
+    </form>
+    <div class="scroll" id="volume-changes"></div>
+  </section>
+
+  <section class="card" aria-label="Slow attacks">
+    <div class="bar">
+      <h2 style="margin: 0">Slow attacks</h2>
+      <span class="quiet">At least 5 weak signals of 3 rules about one thing in 30 days. The pipeline looks once a day, and tells people of the same thing once a week at most.</span>
+      <button id="look-for-slow">Look now</button>
+      <span id="looked" class="quiet" role="status"></span>
+    </div>
+    <div class="scroll" id="slow-attacks"></div>
+  </section>
+
+  <section class="card" aria-label="Tables">
+    <div class="bar">
+      <h2 style="margin: 0">Tables</h2>
+      <span class="quiet">Every commit adds small files. The pipeline makes one file of 10 or more of the same day.</span>
+      <button id="merge">Merge now</button>
+      <span id="merged" class="quiet" role="status"></span>
+      <span id="tables-problem" role="alert"></span>
+    </div>
+    <div class="scroll" id="tables"></div>
+  </section>
+
   <section class="card" aria-label="Search events">
     <form class="bar" id="search">
       <h2 style="margin: 0">Stored events</h2>
       <input name="text" type="search" placeholder="Text in any field" aria-label="Text in any field">
       <select name="source_id" aria-label="Source"><option value="">all sources</option></select>
+      <select name="entity_type" aria-label="What the events are about"><option>ip</option><option>hostname</option><option>user</option></select>
+      <input name="entity_value" placeholder="Exact value, or empty for anything" aria-label="Exact value, or empty for anything">
       <button>Search</button>
       <span id="found" class="quiet" role="status"></span>
     </form>
@@ -127,10 +305,18 @@
   <div class="columns">
     <div class="lists">
       <section class="card"><h2>Requests <span class="quiet">last 50</span></h2><div class="scroll" id="requests"></div></section>
-      <section class="card"><h2>Raw files <span class="quiet">last 50</span></h2><div class="scroll" id="raw-files"></div></section>
+      <section class="card">
+        <form class="bar" id="raw-ttl">
+          <h2 style="margin: 0">Raw files <span class="quiet">last 50</span></h2>
+          <label>delete them after <input name="days" type="number" min="1" step="1" placeholder="never" class="number-field"> days</label>
+          <button>Save</button>
+          <span id="swept" class="quiet" role="status"></span>
+        </form>
+        <div class="scroll" id="raw-files"></div>
+      </section>
       <section class="card"><h2>Totals by source</h2><div class="scroll" id="totals"></div></section>
     </div>
-    <section class="card" id="details" aria-label="Details"><p class="quiet">Select a request or a raw file to see what is inside.</p></section>
+    <section class="card" id="details" aria-label="Details"><p class="quiet">Select a request, a raw file, a signal or a case to see what is inside.</p></section>
   </div>
 </main>
 
@@ -162,9 +348,10 @@ const count = (number) => number.toLocaleString();
 const size = (bytes) => bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${(bytes / 1000).toFixed(1)} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
 const plural = (number, word) => `${count(number)} ${word}${number === 1 ? "" : "s"}`;
 const fileName = (path) => path.split("/").pop().slice(0, 10);
+const shortTime = (timestamp) => timestamp.replace("T", " ").replace("Z", "");
 const stateName = (state) => state.replace("_", " ");
 
-function showStages({ queues, is_paused, totals, event_count }) {
+function showStages({ queues, is_paused, totals, event_count, signal_count, alert_count, case_count, unreviewed_count, uninvestigated_count }) {
   const sum = (field) => totals.reduce((total, source) => total + source[field], 0);
   const unfinished = (...names) => names.reduce((total, name) => total + queues[name].waiting + queues[name].in_progress, 0);
   const stuck = Object.values(queues).reduce((total, queue) => total + queue.dead_letter, 0);
@@ -175,21 +362,26 @@ function showStages({ queues, is_paused, totals, event_count }) {
     { name: "Raw files", number: sum("files"), note: `${plural(sum("records"), "request")}, ${size(sum("bytes"))}` },
     { name: "To parse", number: unfinished("parse"), note: `raw files${paused}` },
     { name: "Events", number: event_count, note: `${plural(unparsed, "request")} could not be parsed` },
-    { name: "To store", number: unfinished("parsed", "staged_files", "stats"), note: `files and counts${paused}` },
-    { name: "For detection", number: unfinished("committed"), note: "stored batches. Not built yet", missing: true },
+    { name: "To store", number: unfinished("parsed", "stored", "failures", "stats", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows"), note: `files, signals, cases and counts${paused}` },
+    { name: "To check", number: unfinished("committed"), note: `stored batches, by the rules${paused}` },
+    { name: "Signals", number: signal_count, note: "something looks wrong" },
+    { name: "Alerts", number: alert_count, note: `${unfinished("alerts")} still to send${paused}` },
+    { name: "To score", number: unfinished("signals", "escalations", "case_requests", "verdicts"), note: `signals${paused}` },
+    { name: "To review", number: unreviewed_count, note: `weak groups without a verdict${paused}` },
+    { name: "Cases", number: case_count, note: `${count(uninvestigated_count)} to investigate${paused}` },
     { name: "Stuck", number: stuck, note: "messages that need a person", bad: stuck > 0 },
   ];
-  const boxes = stages.map(({ name, number, note, missing, bad }) => {
+  const boxes = stages.map(({ name, number, note, bad }) => {
     const moved = name in lastNumbers && lastNumbers[name] !== number;
     lastNumbers[name] = number;
-    return element("div", { className: `stage ${missing ? "missing" : ""} ${moved ? "moved" : ""}` },
+    return element("div", { className: `stage ${moved ? "moved" : ""}` },
       element("b", {}, name),
       element("div", { className: `number ${bad ? "dead_letter" : ""}` }, count(number)),
       element("span", { className: "quiet" }, note));
   });
-  const arrows = ["→", "→", "→", "→", "→", ""];
+  // Nothing moves on to the last box.
   byId("flow").replaceChildren(...boxes.flatMap((box, index) =>
-    arrows[index] ? [box, element("span", { className: "arrow", ariaHidden: "true" }, arrows[index])] : [box]));
+    index < boxes.length - 2 ? [box, element("span", { className: "arrow", ariaHidden: "true" }, "→")] : [box]));
   requestAnimationFrame(() => requestAnimationFrame(() =>
     boxes.forEach((box) => box.classList.remove("moved"))));
 }
@@ -214,6 +406,10 @@ function link(text, key) {
 
 const requestKey = (messageId) => `requests/${messageId}`;
 const fileKey = (path) => `raw-files/${path}`;
+const signalKey = (signalId) => `signals/${signalId}`;
+const caseKey = (caseId) => `cases/${caseId}`;
+const shortCase = (caseId) => caseId.slice(-8);
+const entityList = (entities) => entities.map(({ type, value }) => `${type} ${value}`).join(", ");
 
 function parseResult({ event_count, failure_count }) {
   if (event_count === null) return element("span", { className: "waiting" }, "to parse");
@@ -222,7 +418,90 @@ function parseResult({ event_count, failure_count }) {
   return element("span", {}, events, ", ", element("span", { className: "dead_letter" }, `${count(failure_count)} failed`));
 }
 
-function showLists({ requests, raw_files, totals }) {
+function whyKept({ is_deleted, unfinished_count }) {
+  if (is_deleted) return element("span", { className: "quiet" }, "deleted");
+  if (unfinished_count === 0) return "no longer needed";
+  return element("span", { className: "waiting" }, `needed for ${plural(unfinished_count, "request")}`);
+}
+
+function showLists({ requests, raw_files, signals, cases, groups, watched, volume_changes, slow_attacks, alerts, channels, received_alerts, budgets, totals, raw_ttl, models, use_of_models, assignments }) {
+  byId("raw-ttl").days.placeholder = raw_ttl.days ?? "never";
+  showTable("alerts", ["Raised", "Severity", "Alert", "Details", "Received by"], alerts.map(({ alert, told }) => ({
+    cells: [
+      time(alert.created_at), alert.severity, alert.title, element("div", { className: "wrapped" }, alert.body),
+      told.length > 0 ? told.join(", ") : element("span", { className: "waiting" }, "nobody yet"),
+    ],
+  })), "Nobody has to act. A rule can alert people at once, and so can a budget.");
+  showTable("channels", ["Channel", "State", "Body", ""], channels.map(({ channel_id, name, enabled, payload }) => ({
+    cells: [
+      name,
+      element("span", { className: enabled ? "succeeded" : "quiet" }, enabled ? "enabled" : "disabled"),
+      element("code", { className: "wrapped" }, JSON.stringify(payload)),
+      element("span", { className: "bar" },
+        channelButton("Try", channel_id, "try", null),
+        channelButton(enabled ? "Disable" : "Enable", channel_id, "enabled", !enabled)),
+    ],
+  })), "No channel exists, so alerts reach nobody.");
+  showTable("received", ["Body"], received_alerts.map((body) => ({
+    cells: [element("code", { className: "wrapped" }, JSON.stringify(body))],
+  })), "Nothing came in. Try the channel, or let a budget or a rule alert.");
+  showTable("budgets", ["Budget", "Last day with a cost (UTC)", "That day", "That month", "People were told at"], budgets.map(({ scope, setting, spent }) => ({
+    cells: [
+      budgetName(scope),
+      spent ? String(spent.day).replace(/(....)(..)(..)/, "$1-$2-$3") : "",
+      spentOf(spent?.today_microusd, setting?.daily_limit_microusd),
+      spentOf(spent?.this_month_microusd, setting?.monthly_limit_microusd),
+      toldAt(spent),
+    ],
+  })), "Nothing was spent, and no budget is set. A budget only alerts people. It never stops work.");
+  showTable("watched", ["Source", "Logs about", "Silent after", "State", ""], watched.map(({ sender, silence }) => ({
+    cells: [
+      sender.source_id,
+      sender.entity ? `${sender.entity.type} ${sender.entity.value}` : "anything",
+      plural(sender.silent_after_minutes, "minute"),
+      watchState(sender, silence),
+      sender.is_retired ? "" : element("button", { className: "link", onclick: () => retire(sender) }, "Retire"),
+    ],
+  })), "Nobody is watched. Add a source or a host that should send logs, and a signal comes when it stops.");
+  showTable("volume-changes", ["Hour (UTC)", "Source", "Change", "Logs", "Same hour of earlier days"], volume_changes.map(({ kind, volume, window }) => ({
+    cells: [
+      `${shortTime(window.start)} to ${shortTime(window.end)}`, volume.source_id, kind === "drop" ? "far fewer logs" : "far more logs",
+      count(volume.logs), `${count(Math.min(...volume.usual))} to ${count(Math.max(...volume.usual))}`,
+    ],
+  })), "Every source sends about as much as usual, or is not known for a week yet.");
+  showTable("slow-attacks", ["Found (UTC)", "About", "Weak signals", "Rules"], slow_attacks.map(({ entity, window, signals, rules }) => ({
+    cells: [shortTime(window.end), `${entity.type} ${entity.value}`, signals, rules],
+  })), "None was found yet. \"A slow attack\" sends logs of 20 days. Once their signals are stored, look for it.");
+  showTable("cases", ["Changed", "Case", "Score", "Signals", "About", "Investigation", "State"], cases.map(({ case: found, status, is_waiting, report_status }) => ({
+    key: caseKey(found.case_id),
+    cells: [
+      found.changed_at ? time(found.changed_at) : "",
+      link(shortCase(found.case_id), caseKey(found.case_id)),
+      count(found.score),
+      count(found.signal_ids.length),
+      entityList(found.groups.map(({ entity }) => entity)),
+      investigationState(is_waiting, report_status),
+      caseState(status),
+    ],
+  })), "No case yet. \"An attack\" sends logs that open one.");
+  showModels(models, use_of_models, assignments);
+  showTable("groups", ["Day of the events (UTC)", "About", "Score", "Verdict", "Why"], groups.map((group) => ({
+    cells: [
+      group.window_start.slice(0, 10), `${group.entity_type} ${group.entity_value}`, count(group.math_score),
+      verdict(group), element("div", { className: "wrapped" }, group.reason),
+    ],
+  })), "Every group has a case, or there are no signals yet.");
+  showTable("signals", ["Time of the event (UTC)", "Rule", "Severity", "Source", "About", "Alert"], signals.map((signal) => ({
+    key: signalKey(signal.signal_id),
+    cells: [
+      shortTime(signal.event_time),
+      link(signal.rule_id, signalKey(signal.signal_id)),
+      signal.severity,
+      signal.source_id,
+      entityList(signal.entities),
+      signal.mandatory_alert ? element("span", { className: "dead_letter" }, "yes, at once") : "no",
+    ],
+  })), "No rule matched yet. \"An attack\" sends logs that match one.");
   showTable("requests", ["Arrived", "Source", "Request", "State", "Raw file"], requests.map((request) => ({
     key: requestKey(request.message_id),
     cells: [
@@ -233,20 +512,153 @@ function showLists({ requests, raw_files, totals }) {
       request.raw_file ? link(fileName(request.raw_file), fileKey(request.raw_file)) : "",
     ],
   })), "Nothing arrived yet. Send one with the buttons above.");
-  showTable("raw-files", ["Written", "Source", "File", "Requests", "Result"], raw_files.map((file) => ({
+  showTable("raw-files", ["Written", "Source", "File", "Requests", "Result", "Raw data"], raw_files.map((file) => ({
     key: fileKey(file.path),
     cells: [
       time(file.announced_at),
       file.source_id,
-      link(fileName(file.path), fileKey(file.path)),
+      file.is_deleted ? fileName(file.path) : link(fileName(file.path), fileKey(file.path)),
       count(file.record_count),
       parseResult(file),
+      whyKept(file),
     ],
   })), "No raw files yet. The batcher writes one for each source in a batch.");
   showTable("totals", ["Source", "Raw files", "Requests", "Not parsed", "Size before compression"], totals.map((source) => ({
     cells: [source.source_id, count(source.files), count(source.records), count(source.parse_failures), size(source.bytes)],
   })), "Nothing counted yet.");
 }
+
+function verdict({ model_result }) {
+  return {
+    not_run: () => element("span", { className: "waiting" }, "none yet"),
+    escalate: () => element("span", { className: "waiting" }, "needs a case"),
+    do_not_escalate: () => element("span", { className: "succeeded" }, "harmless"),
+  }[model_result]();
+}
+
+const MODEL_TASKS = {
+  group_review: "review weak groups",
+  investigate_simple: "investigate cases",
+  investigate_complex: "investigate hard cases",
+  parser_repair: "repair parsers",
+};
+// Of December 2026. A longer question to Haiku has a higher price, so it may not get one.
+const CLAUDE_MODELS = [
+  { id: "claude-opus-5-6", input: 4, output: 20, context: 1_000_000 },
+  { id: "claude-sonnet-5-6", input: 2, output: 10, context: 1_000_000 },
+  { id: "claude-haiku-5-5", input: 0.1, output: 0.5, context: 100_000 },
+];
+
+function showModels(models, uses, assignments) {
+  showTable("models", ["Name", "Runs at", "Model", "Input", "Output", "Calls", "Paid", "Enabled", "May receive log content"], models.map((model) => ({
+    cells: [
+      model.name, model.provider, model.model_id,
+      dollars(model.input_microusd_per_million_tokens), dollars(model.output_microusd_per_million_tokens),
+      count(uses[model.name]?.calls ?? 0), exactDollars(uses[model.name]?.cost_microusd ?? 0),
+      permission(model, "enabled"), permission(model, "may_receive_log_content"),
+    ],
+  })), "No model is registered.");
+  showTable("assignments", ["Task", "Model", "If that fails", "Before", ""], assignments.map(({ task, primary, fallback, previous }) => ({
+    cells: [
+      MODEL_TASKS[task] ?? task, primary, fallback ?? "nobody",
+      previous ? [previous.primary, previous.fallback].filter(Boolean).join(", then ") : "",
+      previous ? goBackButton(task) : "",
+    ],
+  })), "No task has a model, so nobody reviews weak groups. The pretend model answers from a fixed rule and costs nothing.");
+  const names = models.map(({ name }) => name);
+  setOptions(byId("assign").primary, names.map((name) => [name, name]));
+  setOptions(byId("assign").fallback, [["", "nobody"], ...names.map((name) => [name, name])]);
+}
+
+// Only if they changed, because it would close a list that is open.
+function setOptions(list, options) {
+  const wanted = JSON.stringify(options);
+  if (list.dataset.options === wanted) return;
+  const before = list.value;
+  list.replaceChildren(...options.map(([value, text]) => element("option", { value }, text)));
+  if (options.some(([value]) => value === before)) list.value = before;
+  list.dataset.options = wanted;
+}
+
+function permission(model, field) {
+  const box = element("input", {
+    type: "checkbox", checked: model[field], style: "min-width: 0",
+    ariaLabel: `${model.name}: ${field.replaceAll("_", " ")}`,
+    onchange: async () => {
+      const { name, enabled, may_receive_log_content } = { ...model, [field]: box.checked };
+      await guarded(() => sendJson(`/api/models/${encodeURIComponent(name)}/permissions`, { enabled, may_receive_log_content }));
+      await refresh();
+    },
+  });
+  box.dataset.key = `${model.name}/${field}`;
+  return box;
+}
+
+function goBackButton(task) {
+  const button = element("button", {
+    onclick: () => changeAssignment(() => api(`/api/assignments/${task}/restore`, { method: "POST" })),
+  }, "Go back to it");
+  button.dataset.key = `restore/${task}`;
+  return button;
+}
+
+async function changeAssignment(work) {
+  byId("assign-said").textContent = "Asking the model a test question…";
+  await guarded(work);
+  byId("assign-said").textContent = "";
+  await refresh();
+}
+
+function watchState({ is_retired }, silence) {
+  if (is_retired) return element("span", { className: "quiet" }, "retired");
+  if (!silence) return element("span", { className: "succeeded" }, "not silent");
+  return element("span", { className: "dead_letter" }, `silent since ${time(silence.window.start)}`);
+}
+
+async function watch(request) {
+  await guarded(() => sendJson("/api/watch", request));
+  await refresh();
+}
+
+const retire = ({ source_id, entity, silent_after_minutes }) =>
+  watch({ source_id, hostname: entity?.value ?? null, silent_after_minutes, is_retired: true });
+
+function channelButton(text, channelId, action, body) {
+  const button = element("button", {
+    onclick: async () => {
+      await guarded(() => sendJson(`/api/channels/${channelId}/${action}`, body));
+      await refresh();
+    },
+  }, text);
+  button.dataset.key = `${channelId}/${action}`;
+  return button;
+}
+
+// Plain text, so that Slack makes no link or mention of what an attacker wrote.
+const SLACK_PAYLOAD = {
+  text: "A new alert",
+  blocks: [{ type: "section", text: { type: "plain_text", text: "[{{severity}}] {{title}}\n{{body}}" } }],
+};
+
+const PAYING_STAGES = ["investigate", "score", "parser_repair", "detect", "console"];
+const dollars = (microusd) => `$${(microusd / 1e6).toLocaleString([], { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const exactDollars = (microusd) => `$${(microusd / 1e6).toFixed(microusd < 10_000 && microusd > 0 ? 6 : 2)}`;
+const budgetName = ({ kind, stage, source_id }) => kind === "total" ? "everything" : `${kind} ${stage ?? source_id}`;
+
+function spentOf(spent = 0, limit) {
+  if (!limit) return dollars(spent);
+  const text = `${dollars(spent)} of ${dollars(limit)}, ${Math.floor(100 * spent / limit)}%`;
+  return element("span", { className: spent >= limit ? "dead_letter" : "" }, text);
+}
+
+function toldAt(spent) {
+  const parts = [["day", spent?.alerted_today], ["month", spent?.alerted_this_month]].filter(([, percent]) => percent);
+  return parts.map(([period, percent]) => `${percent}% of the ${period}`).join(", ") || "nothing yet";
+}
+
+const sendJson = (path, body) => api(path, {
+  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+});
 
 function facts(pairs) {
   return element("dl", {}, ...Object.entries(pairs)
@@ -286,7 +698,25 @@ function recordResult({ events, event_count, failure }) {
   ];
 }
 
-function rawFileDetails({ reference, stored_bytes, framed_bytes, records }) {
+const RAW_DATA = {
+  waiting: "needed until the request is parsed and stored",
+  parsed: "no longer needed, because its events are stored",
+  discarded: "no longer needed, because a person gave it up",
+};
+
+// It names the parser whose failure the person saw. If a newer one has the file by now, nothing changes.
+function giveUpButton(reference, promotion_seq, record_index) {
+  const giveUp = () => guarded(async () => {
+    const { source_id, path } = reference;
+    await sendJson("/api/given-up-logs", { source_id, path, record_index, promotion_seq });
+    await select(`raw-files/${path}`);
+  });
+  return element("div", { className: "bar" },
+    element("button", { onclick: giveUp }, "Give up this log"),
+    element("span", { className: "quiet" }, "Then its raw file can be deleted, and a later parser may never see it. This cannot be undone."));
+}
+
+function rawFileDetails({ reference, promotion_seq, stored_bytes, framed_bytes, records }) {
   return [
     element("h2", {}, "Raw file"),
     facts({
@@ -294,20 +724,164 @@ function rawFileDetails({ reference, stored_bytes, framed_bytes, records }) {
       Size: `${size(stored_bytes)} stored, ${size(framed_bytes)} before compression`,
     }),
     element("h2", {}, plural(records.length, "request")),
-    ...records.flatMap((record) => [
-      facts({ "Record ID": record.header.record_id, Arrived: record.header.received_at, Size: size(record.body_bytes) }),
+    ...records.flatMap((record, index) => [
+      facts({
+        "Record ID": record.header.record_id, Arrived: record.header.received_at, Size: size(record.body_bytes),
+        "Raw data": RAW_DATA[record.state],
+      }),
       content(record.body),
       ...recordResult(record),
+      record.can_be_given_up ? giveUpButton(reference, promotion_seq, index) : "",
     ]),
   ];
 }
+
+const REPORT_STATES = {
+  root_cause_found: ["root cause found", "succeeded"],
+  inconclusive: ["no root cause found", ""],
+  unfinished: ["not finished", "dead_letter"],
+};
+
+function investigationState(isWaiting, status) {
+  const [text, className] = REPORT_STATES[status] ?? ["", ""];
+  return element("span", {},
+    element("span", { className }, text),
+    isWaiting ? element("span", { className: "waiting" }, `${text ? ", " : ""}waits`) : "");
+}
+
+const LABELS = {
+  true_positive: "a real attack", false_positive: "a false alarm", benign_expected: "expected and harmless",
+  undetermined: "unclear",
+};
+
+function caseState(status) {
+  if (!status?.verdict) return "open";
+  const { is_closed, verdict } = status;
+  const label = LABELS[verdict.label];
+  return is_closed ? `closed, ${label}` : element("span", { className: "waiting" }, `open again, was ${label}`);
+}
+
+// It names what the person saw. If the case has changed since, it is not closed.
+function verdictForm(caseId, status) {
+  const label = element("select", { ariaLabel: "Verdict" },
+    ...Object.entries(LABELS).map(([value, text]) => element("option", { value }, text)));
+  const note = element("input", { placeholder: "Note", ariaLabel: "Note" });
+  const decide = async (event) => {
+    event.preventDefault();
+    await guarded(async () => {
+      await sendJson(`/api/cases/${caseId}/verdict`, { label: label.value, note: note.value, changes_seen: status.changes });
+      event.target.replaceWith(element("p", { role: "status" }, "The verdict is on its way."));
+    });
+  };
+  return element("form", { className: "bar", style: "margin-bottom: 12px", onsubmit: decide },
+    element("span", {}, "It is"), label, note, element("button", {}, status.is_closed ? "Change the verdict" : "Close the case"));
+}
+
+function verdictDetails(caseId, status) {
+  if (!status) return [];
+  const { verdict } = status;
+  return [
+    element("h2", {}, "Verdict"),
+    verdict
+      ? facts({ State: status.is_closed ? "closed" : "open again, because the case has new signals", Verdict: LABELS[verdict.label], By: verdict.user, At: time(verdict.decided_at), Note: verdict.note || null })
+      : "",
+    verdictForm(caseId, status),
+  ];
+}
+
+function reportDetails(saved) {
+  if (!saved) return [element("p", { className: "quiet" }, "No report yet. An AI model has to be assigned to the task \"investigate cases\".")];
+  const { report, saved_at } = saved;
+  return [
+    facts({
+      Result: REPORT_STATES[report.status][0], Confidence: report.confidence, Written: time(saved_at),
+      Cost: dollars(report.cost_microusd),
+    }),
+    ...(report.root_cause ? claimDetails("Root cause", report.root_cause) : []),
+    ...report.evidence.flatMap((claim) => claimDetails("Evidence", claim)),
+    element("p", { style: "margin-bottom: 12px" }, element("b", {}, "Next step: "), report.next_step),
+  ];
+}
+
+// Every claim comes with the queries that support it, and with what they found.
+function claimDetails(name, { claim, queries }) {
+  return [
+    element("p", {}, element("b", {}, `${name}: `), claim),
+    ...queries.map(({ query, result_path }) => {
+      const made = element("details", {}, element("summary", {}, query.length > 90 ? `${query.slice(0, 90)}…` : query));
+      made.addEventListener("toggle", () => guarded(async () => {
+        if (made.open && made.children.length === 1) made.append(...queryResult(await api(`/api/results/${result_path}`)));
+      }));
+      return made;
+    }),
+  ];
+}
+
+const RESULT_ROWS_SHOWN = 20;
+
+function queryResult({ purpose, sql, columns, rows, is_complete }) {
+  const shown = rows.slice(0, RESULT_ROWS_SHOWN).map((row) =>
+    JSON.stringify(Object.fromEntries(columns.map((column, place) => [column, row[place]])), null, 2));
+  const all = is_complete ? plural(rows.length, "row") : `more than ${plural(rows.length, "row")}`;
+  return [
+    element("p", {}, purpose),
+    element("pre", { tabIndex: 0 }, sql),
+    element("p", { className: "quiet" }, rows.length > RESULT_ROWS_SHOWN ? `The first ${RESULT_ROWS_SHOWN} of ${all}` : all),
+    element("pre", { tabIndex: 0 }, shown.join("\n")),
+  ];
+}
+
+const CHANGES = {
+  opened: () => "opened",
+  signals_added: ({ signal_ids }) => `${plural(signal_ids.length, "signal")} added`,
+  reopened: ({ signal_ids }) => `opened again by ${plural(signal_ids.length, "new signal")}`,
+  verdict_recorded: ({ actor, verdict_label }) => `${actor} says it is ${LABELS[verdict_label]}`,
+  closed: () => "closed",
+  report_received: () => "has a new report",
+  merged: ({ merged_into_case_id }) => `merged into ${shortCase(merged_into_case_id)}`,
+};
+
+function caseDetails({ case: found, signals, report, status }) {
+  return [
+    element("h2", {}, "Case"),
+    facts({
+      "Case ID": found.case_id, Score: found.score,
+      "Merged into it": found.merged_case_ids.map(shortCase).join(", ") || "none",
+    }),
+    ...verdictDetails(found.case_id, status),
+    element("h2", {}, "Report"),
+    ...reportDetails(report),
+    element("h2", {}, "Why it is a case"),
+    ...found.groups.map(({ score, reason }) => element("p", {}, `${reason}. Score ${score}.`)),
+    element("h2", { style: "margin-top: 12px" }, plural(found.signal_ids.length, "signal")),
+    ...signals.map((signal) => element("p", {}, shortTime(signal.event_time), " ", link(signal.rule_id, signalKey(signal.signal_id)), ` ${signal.severity}`)),
+    element("h2", { style: "margin-top: 12px" }, "History"),
+    ...found.history.map((change) => element("p", {}, `${time(change.changed_at)} Case ${shortCase(change.case_id)}: ${CHANGES[change.change]?.(change) ?? change.change}`)),
+  ];
+}
+
+function signalDetails({ signal, events, case_id }) {
+  return [
+    element("h2", {}, "Signal"),
+    facts({
+      Rule: `${signal.rule_id}, version ${signal.rule_version}`, Severity: signal.severity, Source: signal.source_id,
+      About: entityList(signal.entities), Window: `${shortTime(signal.window.start)} to ${shortTime(signal.window.end)}`,
+      "Mandatory alert": signal.mandatory_alert ? "yes" : "no", "Signal ID": signal.signal_id, "Trace ID": signal.trace_id,
+    }),
+    element("p", { style: "margin-bottom: 12px" }, case_id ? link(`Case ${shortCase(case_id)}`, caseKey(case_id)) : "It is in no case."),
+    element("h2", {}, plural(signal.event_ids.length, "event")),
+    ...events.rows.map(storedEvent),
+  ];
+}
+
+const DETAILS = { requests: requestDetails, "raw-files": rawFileDetails, signals: signalDetails, cases: caseDetails };
 
 async function select(key) {
   selected = key;
   await guarded(async () => {
     const details = await api(`/api/${key}`);
     if (selected !== key) return;
-    byId("details").replaceChildren(...(key.startsWith("requests/") ? requestDetails(details) : rawFileDetails(details)));
+    byId("details").replaceChildren(...DETAILS[key.split("/")[0]](details));
     byId("details").scrollTop = 0;
   });
   await refresh();
@@ -318,18 +892,20 @@ async function refresh() {
     const overview = await api("/api/overview");
     showStages(overview);
     showLists(overview);
-    await showNewTrends(overview.queues.stats.succeeded);
+    if (!isChangingParser) await showParsers();
+    await showNewTrends(overview.queues.stats.succeeded + overview.queues.signal_rows.succeeded);
     byId("pause").textContent = overview.is_paused ? "Resume" : "Pause";
     byId("pause").dataset.action = overview.is_paused ? "resume" : "pause";
-  });
+  }, "connection");
 }
 
-async function guarded(work) {
+// A refresh has a place of its own, because it would soon hide why something else failed.
+async function guarded(work, place = "problem") {
   try {
     await work();
-    byId("problem").textContent = "";
+    byId(place).textContent = "";
   } catch (error) {
-    byId("problem").textContent = error instanceof TypeError ? "The local pipeline is not running." : error.message;
+    byId(place).textContent = error instanceof TypeError ? "The local pipeline is not running." : error.message;
   }
 }
 
@@ -341,10 +917,32 @@ function post(source, body, headers = {}) {
   });
 }
 
+// One stranger, who does something small every few days. No two of these logs are in the same group.
+function slowAttack() {
+  const steps = [
+    [20, "signin.amazonaws.com", "ConsoleLogin", { responseElements: { ConsoleLogin: "Failure" } }],
+    [16, "signin.amazonaws.com", "ConsoleLogin", { responseElements: { ConsoleLogin: "Failure" } }],
+    [11, "iam.amazonaws.com", "GetAccountAuthorizationDetails", { readOnly: true }],
+    [6, "iam.amazonaws.com", "CreateAccessKey", {}],
+    [2, "iam.amazonaws.com", "CreateAccessKey", {}],
+  ];
+  return steps.map(([daysAgo, eventSource, eventName, more]) => JSON.stringify({ Records: [{
+    eventVersion: "1.09",
+    eventTime: new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString(),
+    eventSource, eventName, ...more,
+    eventID: crypto.randomUUID(),
+    sourceIPAddress: "198.51.100.77",
+    userIdentity: { type: "IAMUser", userName: "Mallory" },
+    awsRegion: "us-east-1",
+  }] }));
+}
+
 async function send(what) {
   const source = byId("source").value;
-  const sample = samples[source];
+  const [sample] = samples[source];
   const requests = {
+    attack: () => samples[source].map((file) => post(source, file)),
+    slow: () => slowAttack().map((file) => post("cloudtrail", file)),
     large: () => [post(source, sample.padEnd(LARGE_BODY_BYTES, "\n"))],
     unparsable: () => [post(source, "This text is in no format that the parser knows.")],
     damaged: () => [post(source, "this is not gzip", { "content-encoding": "gzip" })],
@@ -366,6 +964,31 @@ byId("pause").onclick = async (event) => {
   await guarded(() => api(`/api/${event.target.dataset.action}`, { method: "POST" }));
   await refresh();
 };
+async function showTables() {
+  const tables = await api("/api/tables");
+  showTable("tables", ["Table", "Files", "Size"], tables.map(({ table, files, bytes }) => ({
+    cells: [table, count(files), size(bytes)],
+  })), "Nothing is stored yet.");
+}
+byId("merge").onclick = () => guarded(async () => {
+  const { merged } = await api("/api/tables/merge", { method: "POST" });
+  byId("merged").textContent = merged === 0 ? "There was nothing to merge" : `${plural(merged, "file")} merged`;
+  await showTables();
+});
+byId("check-volumes").onclick = async () => {
+  await guarded(async () => {
+    const { told, failed } = await api("/api/volumes/check", { method: "POST" });
+    byId("checked-volumes").textContent = `${plural(told, "new signal")}${failed ? `, ${failed} failed` : ""}`;
+  });
+  await refresh();
+};
+byId("look-for-slow").onclick = async () => {
+  await guarded(async () => {
+    const { told, failed } = await api("/api/slow-attacks/look", { method: "POST" });
+    byId("looked").textContent = `${plural(told, "new signal")}${failed ? `, ${failed} failed` : ""}`;
+  });
+  await refresh();
+};
 byId("step").onclick = async () => {
   await guarded(() => api("/api/step", { method: "POST" }));
   await refresh();
@@ -384,8 +1007,8 @@ function shape(tag, attributes, ...children) {
 }
 
 // Reading the tables takes a moment, so it happens only when something was added.
-async function showNewTrends(storedStats) {
-  const version = `${byId("bucket").value} ${storedStats}`;
+async function showNewTrends(added) {
+  const version = `${byId("bucket").value} ${added}`;
   if (version === trendsShownAt) return;
   const { columns, rows } = await api(`/api/trends?bucket=${byId("bucket").value}`);
   trends = { columns, rows: rows.toReversed() };
@@ -511,30 +1134,373 @@ function eventSummary({ message }, entities) {
   return text.length > 110 ? `${text.slice(0, 110)}…` : text;
 }
 
+function storedEvent([, , , entities, ocsf, unmapped]) {
+  const event = { ocsf: JSON.parse(ocsf), unmapped: JSON.parse(unmapped) };
+  return element("details", { style: "margin: 0" },
+    element("summary", {}, eventSummary(event.ocsf, entities)),
+    element("pre", { tabIndex: 0 }, JSON.stringify(event, null, 2)));
+}
+
 byId("measure").onchange = drawTrends;
 window.onresize = drawTrends;
 byId("bucket").onchange = refresh;
+
+byId("watch").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { source_id, hostname, minutes } = Object.fromEntries(new FormData(submitted.target));
+  await watch({ source_id, hostname: hostname || null, silent_after_minutes: Number(minutes), is_retired: false });
+};
+
+byId("channel").payload.value = JSON.stringify(SLACK_PAYLOAD);
+byId("channel").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const form = submitted.target;
+  const { name, url, authorization, payload } = Object.fromEntries(new FormData(form));
+  let isAdded = false;
+  await guarded(async () => {
+    await sendJson("/api/channels", { name, url, authorization: authorization || null, payload: JSON.parse(payload) });
+    isAdded = true;
+  });
+  if (!isAdded) return;
+  form.url.value = form.authorization.value = "";
+  await refresh();
+};
+
+let isChangingParser = false;
+const parserForm = byId("parser");
+const parserPath = (action = "") => `/api/parsers/${byId("parser-source").value}${action}`;
+
+function newParser() {
+  const { program, sample } = Object.fromEntries(new FormData(parserForm));
+  return { program, sample: sample || null };
+}
+
+function versionButton(text, version, onclick) {
+  const button = element("button", { onclick, ariaLabel: `${text} version ${version}` }, text);
+  button.dataset.key = `${text}/${version}`;
+  return button;
+}
+
+// The checks were about another program or another state of the source.
+function forgetChecks() {
+  parserForm.promote.disabled = true;
+  byId("parser-checks").replaceChildren();
+  byId("parser-events").replaceChildren();
+}
+
+async function showParsers() {
+  const { versions, test_count, unread } = await api(parserPath());
+  showUnread(unread);
+  byId("parser-tests").textContent = `${plural(test_count, "test")} that every later parser must pass`;
+  showTable("parser-versions", ["Version", "Live since (UTC)", "Origin", "Name", ""], versions.map((version, place) => ({
+    cells: [
+      place === 0 ? element("span", { className: "succeeded" }, `${version.promotion_seq}, live`) : String(version.promotion_seq),
+      version.promoted_at ? shortTime(version.promoted_at) : "the start",
+      version.restores ? `version ${version.restores} again` : version.written_by_ai ? "written by AI" : version.promoted_at ? "promoted" : "installed",
+      version.parser_id,
+      element("span", { className: "bar" },
+        versionButton("Edit", version.promotion_seq, () => {
+          parserForm.program.value = version.program;
+          forgetChecks();
+          parserForm.program.focus();
+        }),
+        place > 0 ? versionButton("Go back to it", version.promotion_seq, () => rollBack(version.promotion_seq)) : null),
+    ],
+  })), "This source has no parser, so all its logs fail.");
+}
+
+const NEXT_FOR_UNREAD = {
+  replay: "A newer parser is live and gets these logs again soon.",
+  model: "An AI model may repair the parser. Assign one to “repair parsers” below if there is none.",
+  person: "They are kept until a person changes the parser.",
+};
+
+function showUnread(unread) {
+  const { waits_for, causes } = unread ?? { causes: [] };
+  byId("parser-unread").replaceChildren(...unread ? [
+    element("p", {}, element("strong", {}, "Some logs cannot be read. "), NEXT_FOR_UNREAD[waits_for]),
+    element("ul", {}, ...causes.map(({ error, given_up }) => element("li", {},
+      element("span", { style: "white-space: pre-wrap; overflow-wrap: anywhere" }, error),
+      given_up === null ? null : element("div", { className: "quiet" }, `AI gave up: ${given_up}`)))),
+  ] : []);
+}
+
+function showChecks(checks) {
+  showTable("parser-checks", ["Check", "Result", "Details"], checks.map(({ check, passed, details }) => ({
+    cells: [
+      check,
+      element("span", { className: passed ? "succeeded" : "dead_letter" }, passed ? "passed" : "failed"),
+      element("span", { style: "white-space: pre-wrap" }, details),
+    ],
+  })), "");
+}
+
+// Checks can take seconds, so a second click must not start them again.
+async function changeParser(doing, work) {
+  isChangingParser = true;
+  const buttons = [...parserForm.querySelectorAll("button"), ...byId("parser-versions").querySelectorAll("button")];
+  const enabled = buttons.filter((button) => !button.disabled);
+  enabled.forEach((button) => { button.disabled = true; });
+  byId("parser-said").textContent = doing;
+  let said = "";
+  await guarded(async () => { said = await work(); });
+  isChangingParser = false;
+  enabled.forEach((button) => { button.disabled = false; });
+  byId("parser-said").textContent = said;
+  return said !== "";
+}
+
+parserForm.onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  forgetChecks();
+  let canPromote = false;
+  await changeParser("Checking…", async () => {
+    const { checks, events } = await sendJson(parserPath("/check"), newParser());
+    showChecks(checks);
+    if (events.length > 0) {
+      byId("parser-events").replaceChildren(
+        element("h3", {}, "The test will expect these events ", element("span", { className: "quiet" }, "so look at them before you promote")),
+        element("pre", { tabIndex: 0 }, JSON.stringify(events, null, 2)));
+    }
+    canPromote = checks.every(({ passed }) => passed);
+    return canPromote ? "All checks passed" : "It cannot go live";
+  });
+  parserForm.promote.disabled = !canPromote;
+};
+
+parserForm.promote.onclick = async () => {
+  await changeParser("Checking once more…", async () => {
+    const { checks, promotion_seq } = await sendJson(parserPath("/promote"), newParser());
+    await showParsers();
+    forgetChecks();
+    if (promotion_seq === null) {
+      showChecks(checks);
+      return "It did not go live";
+    }
+    parserForm.sample.value = "";
+    return `Version ${promotion_seq} is live`;
+  });
+  parserForm.promote.disabled = true;
+};
+
+async function rollBack(version) {
+  await changeParser("Going back…", async () => {
+    const { promotion_seq } = await sendJson(parserPath("/roll-back"), { to: version });
+    await showParsers();
+    forgetChecks();
+    return `Version ${promotion_seq} is live, with the program of version ${version}`;
+  });
+}
+
+parserForm.replay.onclick = async () => {
+  await changeParser("Replaying…", async () => {
+    const { raw_files } = await sendJson(parserPath("/replay"), { days: Number(parserForm.days.value) });
+    return `${plural(raw_files, "raw file")} will be parsed again`;
+  });
+  await refresh();
+};
+
+parserForm.program.oninput = parserForm.sample.oninput = forgetChecks;
+byId("parser-source").onchange = async () => {
+  forgetChecks();
+  parserForm.program.value = parserForm.sample.value = byId("parser-said").textContent = "";
+  await guarded(showParsers);
+};
+
+const ruleForm = byId("rule");
+const EXAMPLE_RULE = `title: Somebody made a storage bucket public
+id: 3f1f6f0e-6f3a-4d52-9d0a-7a1b6f1c2e01
+level: high
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  change:
+    eventSource: s3.amazonaws.com
+    eventName:
+      - PutBucketAcl
+      - PutBucketPolicy
+  refused:
+    errorCode|exists: true
+  condition: change and not refused
+`;
+
+async function showRules() {
+  const rules = await api("/api/rules");
+  showTable("rules", ["Rule", "Source", "Severity", "Version", "Origin", ""], rules.map(({ rule, sigma, is_on }) => {
+    const button = (text, onclick) => {
+      const made = element("button", { onclick, ariaLabel: `${text}: ${rule.title}` }, text);
+      made.dataset.key = `${text}/${rule.rule_id}`;
+      return made;
+    };
+    return {
+      cells: [
+        element("details", { style: "margin: 0" },
+          element("summary", {}, rule.title, " ", element("span", { className: "quiet" }, rule.rule_id)),
+          element("pre", { tabIndex: 0 }, sigma ?? JSON.stringify(rule, null, 2))),
+        rule.source_id,
+        rule.mandatory_alert ? `${rule.severity}, always alerts` : rule.severity,
+        String(rule.rule_version),
+        sigma === null ? "installed" : "Sigma",
+        element("span", { className: "bar" },
+          element("span", { className: is_on ? "succeeded" : "quiet" }, is_on ? "on" : "off"),
+          button(is_on ? "Switch off" : "Switch on", () => switchRule(rule.rule_id, !is_on)),
+          sigma === null ? null : button("Edit", () => editRule(sigma))),
+      ],
+    };
+  }), "There are no rules.");
+}
+
+function editRule(sigma) {
+  ruleForm.sigma.value = sigma;
+  forgetTrial();
+  ruleForm.sigma.focus();
+}
+
+function forgetTrial() {
+  byId("rule-said").textContent = "";
+  byId("rule-examples").replaceChildren();
+}
+
+async function switchRule(ruleId, isOn) {
+  await guarded(async () => {
+    await sendJson(`/api/rules/${ruleId}/on`, isOn);
+    await showRules();
+  });
+}
+
+ruleForm.sigma.oninput = forgetTrial;
+ruleForm.example.onclick = () => editRule(EXAMPLE_RULE);
+
+ruleForm.onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  forgetTrial();
+  await guarded(async () => {
+    const { events, matches, examples } = await sendJson("/api/rules/try", { sigma: ruleForm.sigma.value });
+    byId("rule-said").textContent = `It matches ${matches} of ${plural(events, "event")} of the last 24 hours`;
+    if (examples.length > 0) showTable("rule-examples", ["Time (UTC)", "The newest matches"], examples.map((event) => ({
+      cells: [
+        shortTime(event.event_time),
+        storedEvent([event.event_time, event.source_id, event.parser_id, event.entities, JSON.stringify(event.ocsf), JSON.stringify(event.unmapped)]),
+      ],
+    })), "");
+  });
+};
+
+ruleForm.save.onclick = async () => {
+  if (!ruleForm.reportValidity()) return;
+  await guarded(async () => {
+    const { title, rule_version } = await sendJson("/api/rules", { sigma: ruleForm.sigma.value });
+    forgetTrial();
+    byId("rule-said").textContent = `Version ${rule_version} of “${title}” is saved`;
+    await showRules();
+  });
+};
+
+byId("raw-ttl").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const days = Number(submitted.target.days.value);
+  await guarded(async () => {
+    const { deleted } = await sendJson("/api/raw-ttl", days ? { kind: "days", days } : { kind: "forever" });
+    byId("swept").textContent = deleted ? `${plural(deleted, "file")} deleted` : "saved, nothing is old enough yet";
+  });
+  await refresh();
+};
+
+byId("budget").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { scope, daily, monthly } = Object.fromEntries(new FormData(submitted.target));
+  await guarded(() => sendJson("/api/budgets", {
+    schema_version: 1,
+    scope: JSON.parse(scope),
+    ...(daily && { daily_limit_microusd: Math.round(daily * 1e6) }),
+    ...(monthly && { monthly_limit_microusd: Math.round(monthly * 1e6) }),
+    alert_percents: [50, 80, 100],
+    alert_every_percent_after: 50,
+  }));
+  await refresh();
+};
+
+byId("cost").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { stage, source_id, dollars } = Object.fromEntries(new FormData(submitted.target));
+  await guarded(() => sendJson("/api/costs", {
+    stage, source_id: source_id || null, cost_microusd: Math.round(dollars * 1e6),
+  }));
+  await refresh();
+};
+
+byId("usual-volume").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { source_id, logs } = Object.fromEntries(new FormData(submitted.target));
+  await guarded(() => sendJson("/api/usual-volumes", { source_id, logs_each_hour: Number(logs) }));
+  await refresh();
+};
+
+byId("assign").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { task, primary, fallback } = Object.fromEntries(new FormData(submitted.target));
+  await changeAssignment(() => sendJson("/api/assignments", { task, primary, fallback: fallback || null }));
+};
+
+const newModel = byId("new-model");
+
+function suggestPrices() {
+  const model = CLAUDE_MODELS.find(({ id }) => id === newModel.model_id.value);
+  newModel.elements.name.value = model.id;
+  for (const field of ["input", "output", "context"]) newModel[field].value = model[field];
+}
+
+newModel.model_id.onchange = suggestPrices;
+newModel.onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { model_id, name, api_key, input, output, context } = Object.fromEntries(new FormData(newModel));
+  await guarded(() => sendJson("/api/models", {
+    model_id, name, api_key,
+    input_microusd_per_million_tokens: Math.round(input * 1e6),
+    output_microusd_per_million_tokens: Math.round(output * 1e6),
+    context_limit_tokens: Number(context),
+  }));
+  newModel.api_key.value = "";
+  await refresh();
+};
 
 byId("search").onsubmit = async (submitted) => {
   submitted.preventDefault();
   byId("found").textContent = "Searching…";
   await guarded(async () => {
-    const { rows } = await api(`/api/events?${new URLSearchParams(new FormData(submitted.target))}`);
-    byId("found").textContent = rows.length === 100 ? "The newest 100 are shown" : `${plural(rows.length, "event")} found`;
+    const { rows, read_bytes, all_bytes } = await api(`/api/events?${new URLSearchParams(new FormData(submitted.target))}`);
+    const found = rows.length === 100 ? "The newest 100 are shown" : `${plural(rows.length, "event")} found`;
+    const skipped = all_bytes - read_bytes;
+    byId("found").textContent = `${found}. It read up to ${size(read_bytes)}${skipped > 0 ? `, and the value index saved ${size(skipped)}` : ""}`;
     showTable("events", ["Time (UTC)", "Source", "Parser", "Event"], rows.map(([event_time, source_id, parser_id, entities, ocsf, unmapped]) => ({
       cells: [
-        event_time.replace("T", " ").replace("Z", ""), source_id, parser_id,
-        element("details", { style: "margin: 0" },
-          element("summary", {}, eventSummary(JSON.parse(ocsf), entities)),
-          element("pre", { tabIndex: 0 }, JSON.stringify({ ocsf: JSON.parse(ocsf), unmapped: JSON.parse(unmapped) }, null, 2))),
+        shortTime(event_time), source_id, parser_id,
+        storedEvent([event_time, source_id, parser_id, entities, ocsf, unmapped]),
       ],
     })), "No stored event matches.");
   });
 };
 
+byId("assign").task.append(...Object.entries(MODEL_TASKS).map(([task, text]) => element("option", { value: task }, text)));
+newModel.model_id.append(...CLAUDE_MODELS.map(({ id }) => element("option", {}, id)));
+suggestPrices();
 await guarded(async () => {
   samples = await api("/api/samples");
   byId("source").replaceChildren(...Object.keys(samples).map((source) => element("option", {}, source)));
+  byId("parser-source").append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  await showParsers();
+  await showRules();
+  byId("watch").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  byId("cost").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)), element("option", { value: "" }, "no source"));
+  byId("usual-volume").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  byId("cost").stage.append(...PAYING_STAGES.map((stage) => element("option", {}, stage)));
+  const scopes = [
+    { kind: "total" },
+    ...PAYING_STAGES.map((stage) => ({ kind: "stage", stage })),
+    ...Object.keys(samples).map((source_id) => ({ kind: "source", source_id })),
+  ];
+  byId("budget").scope.append(...scopes.map((scope) => element("option", { value: JSON.stringify(scope) }, budgetName(scope))));
   byId("search").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
 });
 async function keepRefreshing() {
@@ -542,6 +1508,13 @@ async function keepRefreshing() {
   setTimeout(keepRefreshing, REFRESH_MS);
 }
 keepRefreshing();
+
+const TABLES_REFRESH_MS = 10_000;
+async function keepShowingTables() {
+  await guarded(showTables, "tables-problem");
+  setTimeout(keepShowingTables, TABLES_REFRESH_MS);
+}
+keepShowingTables();
 </script>
 </body>
 </html>

@@ -9,11 +9,17 @@
 - `local/` runs it as a real program. A test there kills that program again and again while it
   receives logs, and nothing it accepted is lost.
 
+## Known limits
+
+- **A raw file can stay behind forever, in a very rare case.** If a batcher stops after it announced a file, and its
+  message comes back only after the file passed its time to live and is being deleted, the batcher writes the file
+  again. If the sweeper removes the status in that moment, no status is left that would lead to it. Nothing is lost,
+  but the file is kept longer than it should be. A time to live is at least a day, and the message normally comes back
+  after a minute.
+
 ## What does not exist yet
 
 | Missing | Waits for |
 | --- | --- |
 | A program to deploy, and tests on a real cloud, including a burst from idle | The cloud adapters (B) |
-| The real V2 and V17. Tests use the unverified stand-ins from `siem-contracts` | The core (D) |
-| Raw data that is really deleted | A record counts as parsed only when its events are committed, and nothing marks it yet. See the gaps in `contracts/HANDOFF.md`. Until then every raw object stays |
 | Charts for users | Console (L). The local page shows them for developers |

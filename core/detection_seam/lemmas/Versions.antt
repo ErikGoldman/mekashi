@@ -1,0 +1,82 @@
+-- A version of a rule never means two things. The ID of a signal has the version, so otherwise two different matches
+-- could look like one, and the second one would be dropped as a repetition.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ---- What the Rust code does (`RuleBook::save`)
+--
+-- What a rule looks for is only a number here. A save reads the stored rule and replaces it only if nobody else did
+-- in between, so all saves of one rule happen one after the other. A rule can be switched off, but never deleted.
+
+pub record Rule : Type 0 where
+  pub version : ℕ
+  pub meaning : ℕ
+
+abbrev pub saved : (meaning : ℕ) → Option Rule → Rule
+saved meaning None = record { version = 1; meaning = meaning; }
+saved meaning (Some old) =
+    cond (eqb meaning old.meaning) old (record { version = old.version + 1; meaning = meaning; })
+
+-- What people saved, with the newest first.
+abbrev pub Saves : Type 0
+Saves = List ℕ
+
+abbrev pub stored : Saves → Option Rule
+stored [] = None
+stored (meaning ∷ past) = Some (saved meaning (stored past))
+
+pub data Before : (then past : Saves) → Type 0 where
+  now : (past : Saves) → Before past past
+  before : (then past : Saves) (meaning : ℕ) → Before then past → Before then (meaning ∷ past)
+
+-- ---- The promise
+
+abbrev IsUpgrade : (old new : Option Rule) → Type 0
+IsUpgrade None _ = ⊤
+IsUpgrade (Some _) None = ⊥
+IsUpgrade (Some old) (Some new) =
+    (old.version ≤ new.version) × (old.version ≡ new.version → old.meaning ≡ new.meaning)
+
+is_itself : (rule : Option Rule) → IsUpgrade rule rule
+is_itself None = tt
+is_itself (Some _) = (omega, λ _. refl)
+
+one_more : (old current : Option Rule) (meaning : ℕ) → IsUpgrade old current
+    → IsUpgrade old (Some (saved meaning current))
+one_more None _ _ _ = tt
+one_more (Some _) None _ none = absurd none
+one_more (Some old) (Some current) meaning (above, same) = by_meaning (eqb meaning current.meaning) refl
+  where
+    by_meaning : (is_same : Bool) → eqb meaning current.meaning ≡ is_same
+        → IsUpgrade (Some old) (Some (saved meaning (Some current)))
+    by_meaning true is = (grind (is, above), λ equal. grind (is, same (grind (is, equal))))
+    by_meaning false is = (grind (is, above), λ equal. absurd (grind (is, above, equal)))
+
+only_up : (then past : Saves) → Before then past → IsUpgrade (stored then) (stored past)
+only_up _ _ (now past) = is_itself (stored past)
+only_up then _ (before _ past meaning earlier) =
+    one_more (stored then) (stored past) meaning (only_up then past earlier)
+
+pub a_version_means_one_thing : (then past : Saves) (old new : Rule) → Before then past
+    → stored then ≡ Some old → stored past ≡ Some new → old.version ≡ new.version → old.meaning ≡ new.meaning
+a_version_means_one_thing then past old new earlier was is =
+    (subst (λ it. IsUpgrade it (Some new)) was
+      (subst (λ it. IsUpgrade (stored then) it) is (only_up then past earlier))).1
+
+-- Something changes at all: going back to the first meaning gives a third version.
+pub back_to_the_first : stored (7 ∷ 8 ∷ 7 ∷ []) ≡ Some (record { version = 3; meaning = 7; })
+back_to_the_first = refl
+
+pub the_same_again : stored (7 ∷ 7 ∷ []) ≡ stored (7 ∷ [])
+the_same_again = refl

@@ -1,0 +1,176 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+pub from Rattle.spend_counter.types use facts-Answer as Answer, facts-Facts as Facts, facts-Totals as Totals
+from RattleOwnership.References use RefValue
+
+-- ---- When people get an alert
+
+-- Numbers that do not fit stay at the largest value. A field has 4 or 8 bytes.
+abbrev pub most_u32 : ℕ
+most_u32 = 4294967295
+
+abbrev pub most_u64 : ℕ
+most_u64 = 18446744073709551615
+
+abbrev pub percent_of : (spent limit : ℕ) → ℕ
+percent_of spent limit = min (spent * 100 / limit) most_u32
+
+abbrev pub largest : (percents : List ℕ) → ℕ
+largest [] = 0
+largest (listed ∷ rest) = max listed (largest rest)
+
+abbrev pub highest_listed : (percent : ℕ) → (percents : List ℕ) → ℕ
+highest_listed _ [] = 0
+highest_listed percent (listed ∷ rest) = max (cond (leb listed percent) listed 0) (highest_listed percent rest)
+
+-- The highest percent that is reached and that people want to hear of. Those are the listed ones, and further steps of
+-- the size `every` after the largest of them. 0 if there is none.
+abbrev pub highest_reached : (percent : ℕ) → (percents : List ℕ) → (every : ℕ) → ℕ
+highest_reached percent percents every =
+    cond (eqb every 0 || ltb percent (largest percents)) (highest_listed percent percents)
+      (largest percents + (percent - largest percents) / every * every)
+
+-- A budget without a limit gives no alerts, and neither does one of 0.
+abbrev pub reached : (spent : ℕ) → (limit : Option ℕ) → (percents : List ℕ) → (every : ℕ) → ℕ
+reached _ None _ _ = 0
+reached spent (Some limit) percents every =
+    cond (eqb limit 0) 0 (highest_reached (percent_of spent limit) percents every)
+
+-- ---- What a cost changes
+
+abbrev pub on_day : Totals → (day : ℕ) → Totals
+on_day totals day = cond (leb day totals.day) totals (record {
+  day = day;
+  spent_today = 0;
+  spent_this_month = cond (eqb (day / 100) (totals.day / 100)) totals.spent_this_month 0;
+  alerted_today = 0;
+  alerted_this_month = cond (eqb (day / 100) (totals.day / 100)) totals.alerted_this_month 0;
+})
+
+abbrev pub add : (spent cost : ℕ) → ℕ
+add spent cost = min (spent + cost) most_u64
+
+-- Only a percent that is higher than all earlier ones gives an alert.
+abbrev pub alert : (reached alerted : ℕ) → Option ℕ
+alert reached alerted = cond (ltb alerted reached) (Some reached) None
+
+abbrev pub reached_today : Facts → ℕ
+reached_today facts =
+    reached (add (on_day facts.totals facts.day).spent_today facts.cost) facts.daily_limit facts.percents facts.every
+
+abbrev pub reached_this_month : Facts → ℕ
+reached_this_month facts =
+    reached (add (on_day facts.totals facts.day).spent_this_month facts.cost) facts.monthly_limit facts.percents
+      facts.every
+
+abbrev pub count : Facts → Answer
+count facts = record {
+  totals = record {
+    day = before.day;
+    spent_today = add before.spent_today facts.cost;
+    spent_this_month = add before.spent_this_month facts.cost;
+    alerted_today = max before.alerted_today (reached_today facts);
+    alerted_this_month = max before.alerted_this_month (reached_this_month facts);
+  };
+  daily_alert = alert (reached_today facts) before.alerted_today;
+  monthly_alert = alert (reached_this_month facts) before.alerted_this_month;
+}
+  where
+    before : Totals
+    before = on_day facts.totals facts.day
+
+-- ---- The bytes of a request
+
+abbrev pub u32_bytes : ℕ → List ℕ
+u32_bytes = little_endian 4
+
+abbrev pub FitsU32 : ℕ → Type 0
+FitsU32 number = number < 2 ^ 32
+
+abbrev pub totals_bytes : Totals → List ℕ
+totals_bytes totals =
+    little_endian 4 totals.day ++ (little_endian 8 totals.spent_today ++ (little_endian 8 totals.spent_this_month
+    ++ (little_endian 4 totals.alerted_today ++ little_endian 4 totals.alerted_this_month)))
+
+abbrev pub TotalsFit : Totals → Type 0
+TotalsFit totals =
+    (totals.day < 2 ^ 32) × (totals.spent_today < 2 ^ 64) × (totals.spent_this_month < 2 ^ 64)
+    × (totals.alerted_today < 2 ^ 32) × (totals.alerted_this_month < 2 ^ 32)
+
+abbrev pub limit_bytes : Option ℕ → List ℕ
+limit_bytes None = [ 0 ]
+limit_bytes (Some limit) = 1 ∷ little_endian 8 limit
+
+abbrev pub LimitFits : Option ℕ → Type 0
+LimitFits None = ⊤
+LimitFits (Some limit) = limit < 2 ^ 64
+
+abbrev pub percents_bytes : List ℕ → List ℕ
+percents_bytes percents = little_endian 4 (length percents) ++ all_bytes u32_bytes percents
+
+abbrev pub PercentsFit : List ℕ → Type 0
+PercentsFit percents = (length percents < 2 ^ 32) × All FitsU32 percents
+
+abbrev pub end_bytes : (every day cost : ℕ) → List ℕ
+end_bytes every day cost = little_endian 4 every ++ (little_endian 4 day ++ little_endian 8 cost)
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    totals_bytes facts.totals ++ (limit_bytes facts.daily_limit ++ (limit_bytes facts.monthly_limit
+    ++ (percents_bytes facts.percents ++ end_bytes facts.every facts.day facts.cost)))
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    TotalsFit facts.totals × LimitFits facts.daily_limit × LimitFits facts.monthly_limit × PercentsFit facts.percents
+    × (facts.every < 2 ^ 32) × (facts.day < 2 ^ 32) × (facts.cost < 2 ^ 64)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- The bytes of the reply
+
+abbrev pub alert_bytes : Option ℕ → List ℕ
+alert_bytes None = [ 0 ]
+alert_bytes (Some percent) = 1 ∷ little_endian 4 percent
+
+abbrev pub result_bytes : Answer → List ℕ
+result_bytes answer = totals_bytes answer.totals ++ (alert_bytes answer.daily_alert ++ alert_bytes answer.monthly_alert)
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ result_bytes (count facts)
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsEnd : List ℕ → Option (ℕ × ℕ × ℕ) → Type 0
+ReadsEnd bytes (Some it) =
+    (it.0 < 2 ^ 32) × (it.1 < 2 ^ 32) × (it.2 < 2 ^ 64) × (bytes ≡ end_bytes it.0 it.1 it.2)
+ReadsEnd bytes None =
+    (every day cost : ℕ) → every < 2 ^ 32 → day < 2 ^ 32 → cost < 2 ^ 64 → bytes ≢ end_bytes every day cost
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

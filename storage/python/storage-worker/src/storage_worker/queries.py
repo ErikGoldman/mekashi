@@ -1,8 +1,9 @@
 """Read-only DuckDB queries over the current snapshots."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ import pyarrow as pa
 from pyiceberg.catalog import Catalog
 
 from storage_worker import tables
+from storage_worker.sql import is_about, parquet
 
 # A record can be in two raw objects, and its events have the same IDs in both. Every query reads
 # events through this view, so nobody can forget to leave the second copies out.
@@ -26,13 +28,26 @@ SELECT * EXCLUDE (copy_number) FROM (
 
 MEMORY_LIMIT = "2GB"
 
+# The value index is for this program alone.
+_READABLE = [name for name in tables.DEFINITIONS if name != tables.VALUE_INDEX]
+
 
 class InvalidQuery(Exception):
     """The statement is not one that a caller may run."""
 
 
-def run(catalog: Catalog, sql: str, max_rows: int) -> dict[str, Any]:
-    with _connection(catalog) as connection:
+@dataclass(frozen=True)
+class Scope:
+    """Which events a query sees."""
+
+    about: dict[str, str] | None = None
+    """None for all events."""
+    skipped_files: Collection[str] = ()
+    """They have no such event. A list of those to read would miss what is committed meanwhile."""
+
+
+def run(catalog: Catalog, sql: str, max_rows: int, scope: Scope) -> dict[str, Any]:
+    with _connection(catalog, scope) as connection:
         try:
             statements = connection.extract_statements(sql)
         except duckdb.Error as error:
@@ -50,21 +65,30 @@ def run(catalog: Catalog, sql: str, max_rows: int) -> dict[str, Any]:
         return {"columns": columns, "rows": json.loads(json.dumps(rows, default=_to_json))}
 
 
-def scanned_bytes(catalog: Catalog) -> int:
-    """The most that a query can read: every file of every table."""
-    return sum(size for name in tables.DEFINITIONS for _, size in _files(catalog, name))
+def scanned_bytes(catalog: Catalog, scope: Scope) -> int:
+    """The most that a query can read: every file of every table, except those that it skips."""
+    return sum(size for name in _READABLE for _, size in _files(catalog, name, scope))
+
+
+def _files(catalog: Catalog, name: str, scope: Scope) -> list[tuple[str, int]]:
+    files = tables.data_files(catalog, name)
+    return [file for file in files if file[0] not in scope.skipped_files]
 
 
 @contextmanager
-def _connection(catalog: Catalog) -> Iterator[duckdb.DuckDBPyConnection]:
+def _connection(catalog: Catalog, scope: Scope) -> Iterator[duckdb.DuckDBPyConnection]:
     with duckdb.connect() as connection:
         connection.execute("SET TimeZone = 'UTC'")
         connection.execute(f"SET memory_limit = '{MEMORY_LIMIT}'")
         paths: list[str] = []
-        for name in tables.DEFINITIONS:
-            files = [path for path, _ in _files(catalog, name)]
-            view = "stored_events" if name == "events" else name
-            _create_view(connection, view, files, tables.arrow_schema(name))
+        for name in _READABLE:
+            files = [path for path, _ in _files(catalog, name, scope)]
+            schema = tables.arrow_schema(name)
+            if name == "events":
+                condition = "true" if scope.about is None else is_about(scope.about)
+                _create_view(connection, "stored_events", files, schema, condition)
+            else:
+                _create_view(connection, name, files, schema)
             paths += files
         connection.execute(_EVENTS_CURRENT)
         # The statement can come from a model that read hostile logs, so it may reach only these.
@@ -75,30 +99,19 @@ def _connection(catalog: Catalog) -> Iterator[duckdb.DuckDBPyConnection]:
 
 
 def _create_view(
-    connection: duckdb.DuckDBPyConnection, view: str, files: list[str], schema: pa.Schema
+    connection: duckdb.DuckDBPyConnection,
+    view: str,
+    files: list[str],
+    schema: pa.Schema,
+    condition: str = "true",
 ) -> None:
     if files:
         columns = ", ".join(f'"{name}"' for name in schema.names)
-        listed = ", ".join("'" + path.replace("'", "''") + "'" for path in files)
         connection.execute(
-            f"CREATE VIEW {view} AS SELECT {columns} "
-            f"FROM read_parquet([{listed}], union_by_name=true)"
+            f"CREATE VIEW {view} AS SELECT {columns} FROM {parquet(files)} WHERE {condition}"
         )
     else:
         connection.from_arrow(schema.empty_table()).create(view)
-
-
-def _files(catalog: Catalog, name: str) -> list[tuple[str, int]]:
-    """Commits replace whole files, so there are no separate deletions to apply."""
-    table = tables.find(catalog, name)
-    if table is None:
-        return []
-    files = []
-    for task in table.scan().plan_files():
-        assert not task.delete_files, "a file with separate deletions needs another reader"
-        path = task.file.file_path.removeprefix("file://")
-        files.append((path, task.file.file_size_in_bytes))
-    return files
 
 
 def _unique_names(result: pa.Table) -> pa.Table:

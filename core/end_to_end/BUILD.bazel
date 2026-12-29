@@ -8,10 +8,12 @@ rattle_library(
         "//commit_trace:commit_protocol",
         "//commits",
         "//committer:committing",
+        "//committer_seam",
         "//ingest_trace:ingest_protocol",
         "//messages",
         "//parse_worker:parsing",
         "//raw_files",
+        "//stages",
         "@rattle//library/std",
     ],
 )

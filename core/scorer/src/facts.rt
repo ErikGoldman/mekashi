@@ -1,0 +1,130 @@
+//! What is confirmed about the current message, and what follows from it.
+
+/// A group is named by its place in the signal, and a signal of a group as in `calls.rt`.
+#[derive(Clone, Copy)]
+pub enum Fact {
+    /// The signal of the message is counted in the group, and is listed as a member.
+    Joined(u32),
+    /// The group had no case after the signal had joined all its groups.
+    HasNoCase(u32),
+    /// The group had this case after the signal had joined all its groups.
+    HasCase(u32, u128),
+    /// People can see that nobody looked into the group.
+    Reviewed(u32),
+    /// The group has so many members.
+    Listed(u32, u32),
+    /// The signal is in the case of the group, together with all other cases that have the signal.
+    Connected(u32, u32),
+    /// All members are connected.
+    Settled(u32),
+    /// The first case was merged into the second one.
+    Merged(u128, u128),
+    /// Investigation knows of the case, and of the signal in it.
+    Told(u32),
+}
+
+pub fn contains(log: &[Fact], fact: Fact) -> bool
+    ensures { result ≡ specs.contains log.now fact }
+{
+    for &known in log {
+        if are_same(known, fact) {
+            return true;
+        }
+    }
+    false
+}
+
+fn are_same(a: Fact, b: Fact) -> bool
+    ensures { result ≡ specs.are_same a b }
+{
+    match (a, b) {
+        (Fact::Joined(a), Fact::Joined(b)) => a == b,
+        (Fact::HasNoCase(a), Fact::HasNoCase(b)) => a == b,
+        (Fact::HasCase(a, x), Fact::HasCase(b, y)) => a == b && x == y,
+        (Fact::Reviewed(a), Fact::Reviewed(b)) => a == b,
+        (Fact::Listed(a, x), Fact::Listed(b, y)) => a == b && x == y,
+        (Fact::Connected(a, x), Fact::Connected(b, y)) => a == b && x == y,
+        (Fact::Settled(a), Fact::Settled(b)) => a == b,
+        (Fact::Merged(a, x), Fact::Merged(b, y)) => a == b && x == y,
+        (Fact::Told(a), Fact::Told(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn has_joined_all(log: &[Fact], groups: u32) -> bool
+    ensures { specs.Tells (specs.has_joined_all log.now groups) result }
+{
+    for group in 0..groups {
+        if !contains(log, Fact::Joined(group)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the signals from 1 to `count` are connected.
+pub fn are_connected(log: &[Fact], group: u32, count: u32) -> bool
+    ensures { specs.Tells (specs.are_connected log.now group count) result }
+{
+    for member in 0..count {
+        if !contains(log, Fact::Connected(group, member + 1)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether nothing is left to do for the signal.
+pub fn is_finished(log: &[Fact], needs_case: bool, groups: u32) -> bool
+    ensures { specs.Tells (specs.are_finished log.now needs_case groups) result }
+{
+    for group in 0..groups {
+        if !is_group_finished(log, needs_case, group) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_group_finished(log: &[Fact], needs_case: bool, group: u32) -> bool
+    ensures { result ≡ specs.is_finished log.now needs_case group }
+{
+    contains(log, Fact::Joined(group))
+        && (!needs_case && contains(log, Fact::HasNoCase(group)) && contains(log, Fact::Reviewed(group))
+            || contains(log, Fact::Connected(group, 0))
+                && contains(log, Fact::Settled(group))
+                && contains(log, Fact::Told(group)))
+}
+
+/// Whether two cases are known to be one, because both were merged into the same one.
+pub fn are_one_case(log: &[Fact], a: u128, b: u128) -> bool
+    ensures { result ≡ specs.are_one_case log.now a b }
+{
+    root(log, a) == root(log, b)
+}
+
+/// The case that a case was merged into in the end, as far as is known.
+pub fn root(log: &[Fact], case: u128) -> u128
+    ensures { result ≡ specs.root_in log.now (length log.now) case }
+{
+    let mut root = case;
+    for _merge in 0..log.len() {
+        if let Some(parent) = parent(log, root) {
+            root = parent;
+        }
+    }
+    root
+}
+
+fn parent(log: &[Fact], case: u128) -> Option<u128>
+    ensures { result ≡ specs.parent_in log.now case }
+{
+    for &fact in log {
+        if let Fact::Merged(child, parent) = fact {
+            if child == case {
+                return Some(parent);
+            }
+        }
+    }
+    None
+}

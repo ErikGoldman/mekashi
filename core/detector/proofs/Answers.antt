@@ -1,0 +1,62 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use Splits
+from Rattle.detecting.crate.needs use
+    first_match-loop-place-preserved-goal, first_match-returns-then-others-at_least-goal, find_match-returns-goal, find_match-returns-then-candidate-len-goal, is_mandatory-returns-goal,
+    is_mandatory-returns-then-candidate-len-goal, outside-finish_batch-answer_destinations-requires-goal,
+    tell_other_stages-score-requires-goal
+from Rattle.detecting.crate.proofs.Lists use candidate_found, last_is_inside, next_event, nothing_after_the_last
+from Rattle.stages.specs.Lemmas.Ends use no_more_destinations
+
+pub is_mandatory-returns-then-candidate-len {𝓁} : is_mandatory-returns-then-candidate-len-goal {𝓁}
+is_mandatory-returns-then-candidate-len known =
+    grind (known, nothing_after_the_last known.args.batch.now.candidates known.args.candidate)
+
+pub is_mandatory-returns {𝓁} : is_mandatory-returns-goal {𝓁}
+is_mandatory-returns known =
+    grind (known, candidate_found known.candidates-2.result.now known.args.candidate known.element-value.value
+      known.element-value.is)
+
+pub find_match-returns-then-candidate-len {𝓁} : find_match-returns-then-candidate-len-goal {𝓁}
+find_match-returns-then-candidate-len known =
+    grind (known, nothing_after_the_last known.args.batch.now.candidates known.args.candidate)
+
+pub find_match-returns {𝓁} : find_match-returns-goal {𝓁}
+find_match-returns known =
+    grind (known, candidate_found known.candidates-candidate.result.now known.args.candidate known.element-value.value
+      known.element-value.is)
+
+pub outside-finish_batch-answer_destinations-requires {𝓁} : outside-finish_batch-answer_destinations-requires-goal {𝓁}
+outside-finish_batch-answer_destinations-requires known =
+    grind (known, no_more_destinations known.args.batch.attempts known.args.batch.ended)
+
+pub first_match-returns-then-others-at_least {𝓁} : first_match-returns-then-others-at_least-goal {𝓁}
+first_match-returns-then-others-at_least known =
+    grind (known, next_event known.args.events.now known.loop-place.place known.element-events.value
+      known.element-events.is)
+
+pub first_match-loop-place-preserved {𝓁} : first_match-loop-place-preserved-goal {𝓁}
+first_match-loop-place-preserved known =
+    let next = next_event known.args.events.now known.loop-place.place known.element-events.value
+          known.element-events.is in
+    elim known.if-events-ne1.branch [ inl way ↦ grind (known, way, next) | inr way ↦ grind (known, way, next) ]
+
+pub tell_other_stages-score-requires {𝓁} : tell_other_stages-score-requires-goal {𝓁}
+tell_other_stages-score-requires known =
+    grind (known, last_is_inside known.loop-candidate.batch.stored known.loop-candidate.candidate)

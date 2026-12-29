@@ -27,23 +27,27 @@ The rule: if it decides and does not do, write it in Rattle. The Rust service co
 the Rattle program, and carries out the answer. Rattle's library has no JSON or SHA-256, so Rust also
 parses records and creates IDs.
 
-The spec's V1, V2, V5 and V6 stay as they are. V3, V4 and V7 became part of the programs that run a whole
-stage (V22, V23 and V25), which decide the same things without a second program. These join them, in order of what a mistake would cost. The
+The spec's V1, V2 and V5 stay as they are, and V1 only counts and alerts. V3, V4, V6 and V7 became part of the programs that run a whole
+stage (V22, V23, V6 and V25), which decide the same things without a second program. These join them, in order of what a mistake would cost. The
 properties are proposals for Workstream D to refine. V9 (nested budget holds) and V15 (investigation
 depth) were dropped.
 
 | ID | Module | Used by | Property to prove |
 | --- | --- | --- | --- |
 | V8 | Model choice | E | A model that is disabled or may not receive log content is never chosen |
-| V10 | Live group update | J | The total count is exact, and a less severe signal never pushes out a more severe one from the severe list |
-| V11 | Case merging | J | No signal is lost, and groups that share a signal end in one case |
-| V12 | Report check | K | A report with a claim that lacks a saved query result is refused |
+| V10 (now in V29 and V30) | Live group update | J | The total count is exact, and a less severe signal never pushes out a more severe one from the severe list |
+| V11 (now V30) | Case merging | J | No signal is lost, and groups that share a signal end in one case |
+| V12 | Report check | K | A report with a claim that lacks a saved query result is refused. It became part of the program that runs the stage |
 | V13 | Silence check | I | A silent machine raises one signal per silence, and a retired machine raises none |
 | V14 | Query routing | H | A file that is not in the value index is always scanned |
-| V16 | Math score | J | The score stays between 0 and 100, and never overflows |
+| V34 (new) | Closing cases | J | A closed case has a verdict of somebody who saw all its signals |
+| V36 (new) | Slow attacks | I | Many weak signals about one entity give one signal a week at most, and none is forgotten |
+| V37 (new) | Volume check | I | A source that suddenly sends far fewer or far more logs gives one signal a day at most, and a quiet weekend gives none |
+| V35 (new) | Parser repair | G | No log is forgotten that a parser could not read, and no parser goes live unchecked |
+| V16 (now in V29) | Math score | J | The score stays between 0 and 100, and never overflows |
 
-`core/PROPERTIES.md` has the exact promises for the code that exists, including V17 to V25, which were
-found while writing it.
+`core/PROPERTIES.md` has the exact promises for the code that exists, including V1, V2, V5, V6, V8, V12, V13, V14 and
+V17 to V37. Most were found while writing it.
 
 These cannot be in Rattle:
 
@@ -55,7 +59,7 @@ These cannot be in Rattle:
 | Browser code | Rattle builds only x86-64 Linux programs |
 
 This raises the stakes of the spec's warning. Rattle is an unmaintained research preview that says not
-to use it for deployment, and it now makes 14 decisions instead of 7. The project owner accepted that
+to use it for deployment, and it now makes 17 decisions instead of 7. The project owner accepted that
 risk for all decision logic on 2026-12-28. The spec's safeguards apply to all of them: safe failure,
 tests of the finished program, a pinned toolchain, and an entry in `core/UNPROVED.md` until the proof
 passes. The spec's own come first, because gates 2 to 4 depend on them.
@@ -75,18 +79,22 @@ passes. The spec's own come first, because gates 2 to 4 depend on them.
 
 | Record | Reason |
 | --- | --- |
-| `StagedFile` | "Other stages append to a table by sending a staged file to Storage" needs a message |
-| `CostLogEntry` | `cost_log` is written by E, stored by H and read by L |
+| `failures_path` in `ParsedBatch` | One message names both files of a raw file. The spec writes failures apart from the batch, and then the two tables can end with the results of different parsers |
+| `ParserTest`, and versions of `ActiveParser` | A parser must pass every older test, and people must be able to go back. Neither had a record |
+| `CostLogEntry` | `cost_log` is written by E, stored by H and read by L. Its `cost_id` names one payment, so that a repeated message adds no second row |
 | `SettingChange` and the setting records | L writes them, and F, G, J and E read them |
 | `Source` | F checks the credential of every request, and L creates it. It holds digests, so no stage can read a credential back |
-| `RawObjectStatus` | V2 needs the state of every record before it allows a delete, and no record held it. It lives in the KV store, because Parsers update it |
+| `RawObjectStatus` | V2 needs the state of every record before it allows a delete, and no record held it. It lives in the KV store, because Parsers update it. `promotion_seq` says which parser the states are about, so that a late result of an older one changes nothing |
+| `source_id`, `raw_object_path` and `record_states` in `ParsedBatch` | Storage sends the message back to Parsers once the events are stored. These fields say what to mark, without another look at the files |
 | `ActiveParser` | The parser runtime needs the program and `promotion_seq` of each source, and no record held them. It lives in the KV store, because every worker reads it for every raw object |
+| `TaskAssignment.previous` | People must be able to go back to the models that a task had before |
 | `EnvelopeHeader` | A raw object stores the body as original bytes, beside the rest of the envelope |
 | `Alert` and `AlertChannel` | The spec raises alerts but does not say who receives them |
 
 `StageStat.skipped` was added for invariant I6, and `StageStat.stat_id` so that a retry is not counted
 twice. `value_index` has no row schema because only Storage
-reads and writes it.
+reads and writes it. `QueryRequest.about` names the entity that a query is about, because Storage cannot find that out
+from the statement.
 
 ## Counts and trends
 
@@ -119,8 +127,8 @@ Decided by the project owner on 2026-12-28. This replaces the spec's holds and i
 
 Any stage puts an `Alert` on a queue. Console reads it and posts it to every enabled `AlertChannel`.
 
-- **A channel is a webhook with a JSON payload.** Slack needs no code of its own, only a payload such
-  as `{"text": "{{title}}"}`.
+- **A channel is a webhook with a JSON payload.** Slack needs no code of its own, only a payload.
+  `console/DECISIONS.md` says how to keep Slack from reading links and mentions in the text of an attacker.
 - **AI can write the payload, and only the payload.** It uses the `draft_alert_payload` task. The
   result is data with placeholders, so no generated code ever runs. A person tests and saves it.
 - **The webhook URL is a secret,** because it is often the only credential.
