@@ -1,0 +1,217 @@
+-- What a change does to the files, and to the rows in them. A file never changes, so only the lists of files matter.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.file_merging.specs use Row, SameRows, count, without
+from Rattle.table_change.specs use Facts, Manifest, answer, are_sound, fate, fates, forgotten, is_free, is_other, largest
+
+-- ---- Files
+
+-- Its rows, and whether it leaves the table.
+abbrev pub File : Type 0
+File = List Row × Bool
+
+abbrev pub how_many_leave : List File → ℕ
+how_many_leave [] = 0
+how_many_leave (file ∷ rest) = cond file.1 1 0 + how_many_leave rest
+
+abbrev pub that_stay : List File → List File
+that_stay [] = []
+that_stay (file ∷ rest) = cond file.1 (that_stay rest) (file ∷ that_stay rest)
+
+abbrev pub all_that_stay : (manifests : List (List File)) → List File
+all_that_stay [] = []
+all_that_stay (files ∷ rest) = that_stay files ++ all_that_stay rest
+
+-- What the question says about each manifest is true.
+abbrev pub Describes : List Manifest → (manifests : List (List File)) → Type 0
+Describes [] [] = ⊤
+Describes (it ∷ facts) (files ∷ rest) =
+    (it.live ≡ length files) × (it.leaving ≡ how_many_leave files) × Describes facts rest
+Describes _ _ = ⊥
+
+-- What the caller does with one manifest. The new list of files does not have it, has it, or has a new one with the
+-- files that stay.
+abbrev pub carried_out : (fate : ℕ) → List File → List File
+carried_out zero _ = []
+carried_out (suc zero) files = files
+carried_out (suc (suc _)) files = that_stay files
+
+abbrev pub all_carried_out : (fates : List ℕ) → (manifests : List (List File)) → List File
+all_carried_out (first ∷ fates) (files ∷ rest) = carried_out first files ++ all_carried_out fates rest
+all_carried_out _ _ = []
+
+nobody_leaves : (files : List File) → how_many_leave files ≡ 0 → that_stay files ≡ files
+nobody_leaves [] _ = refl
+nobody_leaves ((rows, true) ∷ rest) none = absurd (omega none)
+nobody_leaves ((rows, false) ∷ rest) none = ap (λ it. (rows, false) ∷ it) (nobody_leaves rest (omega none))
+
+one_is_right : (it : Manifest) (files : List File) → it.live ≡ length files → it.leaving ≡ how_many_leave files
+    → carried_out (fate it) files ≡ that_stay files
+one_is_right it [] live leaving = grind (live)
+one_is_right it (file ∷ rest) live leaving = by_leaving (eqb it.leaving 0) refl
+  where
+    files : List File
+    files = file ∷ rest
+    by_leaving : (is_none : Bool) → eqb it.leaving 0 ≡ is_none → carried_out (fate it) files ≡ that_stay files
+    by_leaving true is =
+        let kept : fate it ≡ 1 = grind (is, live, lengths) in
+        ap (λ which. carried_out which files) kept ∙ sym (nobody_leaves files (grind (is, leaving)))
+    by_leaving false is =
+        let written_again : fate it ≡ 2 = grind (is, live, lengths) in
+        ap (λ which. carried_out which files) written_again
+
+-- The table keeps exactly the files that nobody took out.
+pub only_the_right_files_leave : (facts : List Manifest) (manifests : List (List File)) → Describes facts manifests
+    → all_carried_out (fates facts) manifests ≡ all_that_stay manifests
+only_the_right_files_leave [] [] _ = refl
+only_the_right_files_leave [] (_ ∷ _) wrong = absurd wrong
+only_the_right_files_leave (_ ∷ _) [] wrong = absurd wrong
+only_the_right_files_leave (it ∷ facts) (files ∷ rest) (live, leaving, others) =
+    grind (one_is_right it files live leaving, only_the_right_files_leave facts rest others)
+
+-- ---- Rows
+
+abbrev pub rows_in : List File → List Row
+rows_in [] = []
+rows_in (file ∷ rest) = file.0 ++ rows_in rest
+
+abbrev pub rows_that_leave : List File → List Row
+rows_that_leave [] = []
+rows_that_leave (file ∷ rest) = cond file.1 (file.0 ++ rows_that_leave rest) (rows_that_leave rest)
+
+abbrev pub all_files : (manifests : List (List File)) → List File
+all_files [] = []
+all_files (files ∷ rest) = files ++ all_files rest
+
+abbrev pub left_of : (goes : Row → Bool) → List Row → List Row
+left_of _ [] = []
+left_of goes (row ∷ rest) = cond (goes row) (left_of goes rest) (row ∷ left_of goes rest)
+
+-- A row can go only with its whole file. What is left of the file comes back in a new one.
+abbrev pub TakesOutAll : (goes : Row → Bool) → List File → Type 0
+TakesOutAll _ [] = ⊤
+TakesOutAll goes (file ∷ rest) = (file.1 ≡ false → left_of goes file.0 ≡ file.0) × TakesOutAll goes rest
+
+count_both : (is_meant : Row → Bool) (one other : List Row)
+    → count is_meant (one ++ other) ≡ count is_meant one + count is_meant other
+count_both is_meant [] other = omega
+count_both is_meant (row ∷ rest) other = grind (count_both is_meant rest other)
+
+left_of_both : (goes : Row → Bool) (one other : List Row)
+    → left_of goes (one ++ other) ≡ left_of goes one ++ left_of goes other
+left_of_both goes [] other = refl
+left_of_both goes (row ∷ rest) other = grind (left_of_both goes rest other)
+
+stay_of_both : (one other : List File) → that_stay (one ++ other) ≡ that_stay one ++ that_stay other
+stay_of_both [] other = refl
+stay_of_both (file ∷ rest) other = grind (stay_of_both rest other)
+
+all_stay_together : (manifests : List (List File)) → all_that_stay manifests ≡ that_stay (all_files manifests)
+all_stay_together [] = refl
+all_stay_together (files ∷ rest) = grind (all_stay_together rest, stay_of_both files (all_files rest))
+
+each_row_stays_or_leaves : (goes : Row → Bool) (is_meant : Row → Bool) (files : List File) → TakesOutAll goes files
+    → count is_meant (rows_in (that_stay files)) + count is_meant (left_of goes (rows_that_leave files))
+      ≡ count is_meant (left_of goes (rows_in files))
+each_row_stays_or_leaves goes is_meant [] _ = refl
+each_row_stays_or_leaves goes is_meant ((rows, true) ∷ rest) (_, others) =
+    grind (each_row_stays_or_leaves goes is_meant rest others, left_of_both goes rows (rows_that_leave rest),
+      left_of_both goes rows (rows_in rest), count_both is_meant (left_of goes rows) (left_of goes (rows_that_leave rest)),
+      count_both is_meant (left_of goes rows) (left_of goes (rows_in rest)))
+each_row_stays_or_leaves goes is_meant ((rows, false) ∷ rest) (untouched, others) =
+    grind (each_row_stays_or_leaves goes is_meant rest others, untouched refl, left_of_both goes rows (rows_in rest),
+      count_both is_meant rows (rows_in (that_stay rest)), count_both is_meant rows (left_of goes (rows_in rest)))
+
+-- The table has afterwards what it had before without the rows that go, and the new rows. Each is there as often as it
+-- should be. The files that come in have the new rows, and what is left of the files that leave.
+pub a_change_gives_the_right_rows : (goes : Row → Bool) (facts : List Manifest) (manifests : List (List File))
+    (new : List Row) (added : List Row) → Describes facts manifests → TakesOutAll goes (all_files manifests)
+    → SameRows added (left_of goes (rows_that_leave (all_files manifests)) ++ new)
+    → SameRows (rows_in (all_carried_out (fates facts) manifests) ++ added)
+        (left_of goes (rows_in (all_files manifests)) ++ new)
+a_change_gives_the_right_rows goes facts manifests new added describes takes same is_meant =
+    let files = all_files manifests in
+    let stay = that_stay files in
+    let gone = left_of goes (rows_that_leave files) in
+    ap (λ it. count is_meant (rows_in it ++ added)) (only_the_right_files_leave facts manifests describes ∙ all_stay_together manifests)
+    ∙ count_both is_meant (rows_in stay) added
+    ∙ omega (same is_meant, count_both is_meant gone new, each_row_stays_or_leaves goes is_meant files takes,
+        count_both is_meant (left_of goes (rows_in files)) new)
+
+left_without : (raw_file : ℕ) (rows : List Row) → left_of (λ row. eqb row.raw_file raw_file) rows ≡ without raw_file rows
+left_without raw_file [] = refl
+left_without raw_file (row ∷ rest) = grind (left_without raw_file rest)
+
+-- So a commit for a raw file does what the step `Committed` of `file_merging` says.
+pub a_commit_replaces_a_raw_file : (raw_file : ℕ) (facts : List Manifest) (manifests : List (List File))
+    (new added : List Row) → Describes facts manifests
+    → TakesOutAll (λ row. eqb row.raw_file raw_file) (all_files manifests)
+    → SameRows added (without raw_file (rows_that_leave (all_files manifests)) ++ new)
+    → SameRows (rows_in (all_carried_out (fates facts) manifests) ++ added)
+        (without raw_file (rows_in (all_files manifests)) ++ new)
+a_commit_replaces_a_raw_file raw_file facts manifests new added describes takes same is_meant =
+    let goes : Row → Bool = λ row. eqb row.raw_file raw_file in
+    a_change_gives_the_right_rows goes facts manifests new added describes takes
+      (λ meant. same meant
+        ∙ ap (λ it. count meant (it ++ new)) (sym (left_without raw_file (rows_that_leave (all_files manifests)))))
+      is_meant
+    ∙ ap (λ it. count is_meant (it ++ new)) (left_without raw_file (rows_in (all_files manifests)))
+
+nothing_goes : (rows : List Row) → left_of (λ _. false) rows ≡ rows
+nothing_goes [] = refl
+nothing_goes (row ∷ rest) = ap (λ it. row ∷ it) (nothing_goes rest)
+
+takes_nothing_out : (files : List File) → TakesOutAll (λ _. false) files
+takes_nothing_out [] = tt
+takes_nothing_out (file ∷ rest) = ((λ _. nothing_goes file.0), takes_nothing_out rest)
+
+-- And a merge does what `Merged` says, if the new file has the rows of those that it stands for.
+pub a_merge_changes_no_row : (facts : List Manifest) (manifests : List (List File)) (added : List Row)
+    → Describes facts manifests → SameRows added (rows_that_leave (all_files manifests))
+    → SameRows (rows_in (all_carried_out (fates facts) manifests) ++ added) (rows_in (all_files manifests))
+a_merge_changes_no_row facts manifests added describes same is_meant =
+    let files = all_files manifests in
+    a_change_gives_the_right_rows (λ _. false) facts manifests [] added describes (takes_nothing_out files)
+      (λ meant. same meant ∙ ap (count meant) (sym (nothing_goes (rows_that_leave files)) ∙ sym (append-nil _)))
+      is_meant
+    ∙ ap (count is_meant) (append-nil _ ∙ nothing_goes (rows_in files))
+
+-- ---- The new snapshot
+
+abbrev pub IsWritten : Facts → Type 0
+IsWritten facts = (change : List ℕ) × (answer facts ≡ 3 ∷ change)
+
+-- What `table_commits` asks of whoever writes a metadata file: the table is where the committer saw it, and no snapshot
+-- of the table has the number of the new one.
+pub it_is_written_only_on_what_was_seen : (facts : Facts) → IsWritten facts
+    → (facts.head ≡ facts.base) × (is_other facts.new_snapshot facts.snapshots ≡ true) × (0 < facts.new_snapshot)
+      × (are_sound facts.manifests ≡ true)
+it_is_written_only_on_what_was_seen facts (change, is) = by_base (eqb facts.base facts.head) refl
+  where
+    Promise : Type 0
+    Promise = (facts.head ≡ facts.base) × (is_other facts.new_snapshot facts.snapshots ≡ true)
+      × (0 < facts.new_snapshot) × (are_sound facts.manifests ≡ true)
+    by_rest : facts.base ≡ facts.head → (free : Bool) → is_free facts.new_snapshot facts.snapshots ≡ free
+        → (good : Bool) → (ltb facts.last_sequence largest && are_sound facts.manifests) ≡ good → Promise
+    by_rest same true is_it true is_good = (sym same, grind (is_it), grind (is_it), grind (is_good))
+    by_rest same true is_it false is_good = absurd (grind (is, same, is_it, is_good))
+    by_rest same false is_it _ _ = absurd (grind (is, same, is_it))
+    by_base : (same : Bool) → eqb facts.base facts.head ≡ same → Promise
+    by_base true same = by_rest (grind (same)) _ refl _ refl
+    by_base false differs = absurd (grind (is, differs))
+
+-- The metadata file that the table has just left is the newest of the known ones, and it is never among the oldest that
+-- are deleted. A reader may have learned its name a moment ago.
+pub the_newest_files_stay : (known_files : ℕ) → 0 < known_files → forgotten known_files < known_files
+the_newest_files_stay known_files some = grind (some)

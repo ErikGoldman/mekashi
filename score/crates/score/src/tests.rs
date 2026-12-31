@@ -15,7 +15,7 @@ use siem_contracts::decisions::{ScoringCall, ScoringReply, Services};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::testing::{
-    Chaos, Coverage, FaultTiming, Faults, Faulty, ManualClock, MemoryKv, MemoryQueue,
+    Chaos, Coverage, FaultTiming, Faults, Faulty, ManualClock, MemoryKv, MemoryQueue, test_editor,
 };
 use siem_contracts::{
     CaseChange, CaseHistory, CaseRequest, EntityTypeScope, ErrorKind, GroupReview, Severity,
@@ -24,7 +24,8 @@ use siem_contracts::{
 
 use crate::case::CaseNumber;
 use crate::group::{GroupId, LiveGroup, SevereSignal};
-use crate::group_store::{DEFAULT_LIMITS, GroupStore};
+use crate::group_store::GroupStore;
+use crate::grouping::{reset_grouping, save_grouping};
 use crate::score_services::{Incoming, ScoreServices};
 use crate::{INVESTIGATE_AT, Scorer};
 
@@ -339,6 +340,34 @@ async fn a_common_entity_needs_more_signals_and_links_nothing_until_then() {
 }
 
 #[tokio::test]
+async fn a_type_can_have_a_window_of_its_own() {
+    let world = World::new();
+    let setting = json!({
+        "schema_version": 1, "scope": { "kind": "entity_type", "entity_type": "ip" },
+        "window_hours": 1, "keep_severe": 5, "keep_newest": 5,
+    });
+    let setting = serde_json::from_value(setting).unwrap();
+    let editor = || test_editor(&*world.kv, &*world.clock);
+    save_grouping(&editor(), &setting).await.unwrap();
+    let store = GroupStore(&*world.kv);
+    let starts = async |number| {
+        let signal = signal(number, "low", &["ip 203.0.113.1", "user alice"]);
+        let groups = store.groups_of_new(&signal).await.unwrap();
+        groups
+            .into_iter()
+            .map(|it| it.window_start.to_string())
+            .collect::<Vec<_>>()
+    };
+    let day = "2026-01-15T00:00:00.000Z";
+    let own = starts(1).await;
+    assert_ne!(own[0], day);
+    assert_eq!(own[1], day);
+    reset_grouping(&editor(), &setting.scope).await.unwrap();
+    assert_eq!(starts(2).await, [day, day]);
+    assert_eq!(starts(1).await, own, "a signal stays in its groups");
+}
+
+#[tokio::test]
 async fn a_signal_without_entities_is_finished() {
     let world = World::new();
     world.score(&[signal(1, "high", &[])]).await;
@@ -422,6 +451,7 @@ async fn new_limits_do_not_reach_a_signal_that_is_being_added() {
     let store = GroupStore(&*world.kv);
     // Their scorers have counted them, but not listed them yet.
     let known = [1, 2, 3].map(|number| signal(number, "low", &[]).signal_id);
+    let limits = store.limits(&group).await.unwrap();
     let mut live = LiveGroup::default();
     for signal_id in known.clone() {
         let severity = Severity::Low;
@@ -431,7 +461,7 @@ async fn new_limits_do_not_reach_a_signal_that_is_being_added() {
                 severity,
             },
             0,
-            DEFAULT_LIMITS,
+            limits,
         );
     }
     let nothing = store.look(&group).await.unwrap();

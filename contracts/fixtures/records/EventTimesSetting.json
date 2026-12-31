@@ -1,0 +1,53 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "global"
+      },
+      "max_hours_late": 168,
+      "max_minutes_ahead": 10,
+      "otherwise": "fail",
+      "current_within_minutes": 60
+    },
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "source",
+        "source_id": "syslog"
+      },
+      "max_hours_late": 168,
+      "max_minutes_ahead": 0,
+      "otherwise": "use_arrival",
+      "current_within_minutes": 60
+    }
+  ],
+  "invalid": [
+    {
+      "why": "no time at all",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "max_hours_late": 0,
+        "max_minutes_ahead": 10,
+        "otherwise": "fail",
+        "current_within_minutes": 60
+      }
+    },
+    {
+      "why": "dropping a log",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "max_hours_late": 168,
+        "max_minutes_ahead": 10,
+        "otherwise": "drop",
+        "current_within_minutes": 60
+      }
+    }
+  ]
+}

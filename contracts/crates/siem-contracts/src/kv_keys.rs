@@ -2,11 +2,24 @@
 
 use std::num::NonZeroU64;
 
+use crate::identity::sha256;
 use crate::interfaces::KvKey;
 use crate::{
     BlobPath, BudgetScope, Entity, EntityType, EntityTypeScope, Id, ModelTask, NonEmptyText,
-    Sha256, SourceId, SourceScope,
+    Sha256, SourceId, SourceScope, Timestamp, TraceId,
 };
+
+const LONGEST_READABLE_TEXT: usize = 500;
+const DIGEST: &str = "sha256:";
+
+/// Text that somebody else chose, such as a name in a log, for use in a key. Without this a very long name would
+/// be refused by the KV store, and whoever writes the log could stop the work on it.
+pub fn text_in_key(text: &str) -> String {
+    if text.len() <= LONGEST_READABLE_TEXT && !text.starts_with(DIGEST) {
+        return text.to_owned();
+    }
+    format!("{DIGEST}{}", sha256(text.as_bytes()).as_str())
+}
 
 /// Holds every [`Source`](crate::Source), each as JSON under its ID.
 pub const SOURCES: &str = "source";
@@ -31,15 +44,17 @@ pub fn expected_sender(source_id: &SourceId, entity: Option<&Entity>) -> KvKey {
             Some(entity) => format!(
                 "{source_id}/{}/{}",
                 entity.type_.as_str(),
-                entity.value.as_str()
+                text_in_key(&entity.value)
             ),
         },
     }
 }
 
-/// Holds a [`RawTtlSetting`](crate::RawTtlSetting) as JSON.
+/// Holds every [`RawTtlSetting`](crate::RawTtlSetting), each as JSON.
+pub const RAW_TTLS: &str = "raw_ttl";
+
 pub fn raw_ttl(scope: &SourceScope) -> KvKey {
-    scoped("raw_ttl", scope)
+    scoped(RAW_TTLS, scope)
 }
 
 /// Holds every [`BudgetSetting`](crate::BudgetSetting), each as JSON.
@@ -86,15 +101,41 @@ pub fn task_assignment(task: ModelTask) -> KvKey {
     }
 }
 
-/// Holds a [`GroupFieldsSetting`](crate::GroupFieldsSetting) as JSON.
+/// Holds every [`GroupFieldsSetting`](crate::GroupFieldsSetting), each as JSON.
+pub const GROUP_FIELDS: &str = "group_fields";
+
 pub fn group_fields(scope: &SourceScope) -> KvKey {
-    scoped("group_fields", scope)
+    scoped(GROUP_FIELDS, scope)
 }
 
-/// Holds a [`GroupingSetting`](crate::GroupingSetting) as JSON.
+/// The only [`IndexTypesSetting`](crate::IndexTypesSetting), as JSON.
+pub fn index_types() -> KvKey {
+    KvKey {
+        partition: "index_types".into(),
+        sort: "all".into(),
+    }
+}
+
+/// Holds every [`IndexFieldsSetting`](crate::IndexFieldsSetting), each as JSON.
+pub const INDEX_FIELDS: &str = "index_fields";
+
+pub fn index_fields(scope: &SourceScope) -> KvKey {
+    scoped(INDEX_FIELDS, scope)
+}
+
+/// Holds every [`EventTimesSetting`](crate::EventTimesSetting), each as JSON.
+pub const EVENT_TIMES: &str = "event_times";
+
+pub fn event_times(scope: &SourceScope) -> KvKey {
+    scoped(EVENT_TIMES, scope)
+}
+
+/// Holds every [`GroupingSetting`](crate::GroupingSetting), each as JSON.
+pub const GROUPINGS: &str = "grouping";
+
 pub fn grouping(scope: &EntityTypeScope) -> KvKey {
     KvKey {
-        partition: "grouping".into(),
+        partition: GROUPINGS.into(),
         sort: match scope {
             EntityTypeScope::Global => "global".into(),
             EntityTypeScope::EntityType(entity_type) => {
@@ -104,12 +145,26 @@ pub fn grouping(scope: &EntityTypeScope) -> KvKey {
     }
 }
 
-/// Holds anything if the entity is common, such as the shared address of a gateway. A group of signals
-/// about it says less about an attack.
+/// Holds every [`CommonEntity`](crate::CommonEntity), each as JSON.
+pub const COMMON_ENTITIES: &str = "common_entity";
+
 pub fn common_entity(entity_type: &EntityType, value: &str) -> KvKey {
     KvKey {
-        partition: format!("common_entity/{}", entity_type.as_str()),
-        sort: value.into(),
+        partition: COMMON_ENTITIES.into(),
+        sort: format!("{}/{}", entity_type.as_str(), text_in_key(value)),
+    }
+}
+
+/// Holds every [`SettingChange`](crate::SettingChange), each as JSON, from the oldest to the newest.
+pub const SETTING_CHANGES: &str = "setting_change";
+
+/// `changed` is the key of the setting.
+pub fn setting_change(changed_at: &Timestamp, trace_id: &TraceId, changed: &KvKey) -> KvKey {
+    let (changed_at, trace_id) = (changed_at.as_str(), trace_id.as_str());
+    let KvKey { partition, sort } = changed;
+    KvKey {
+        partition: SETTING_CHANGES.into(),
+        sort: format!("{changed_at}/{trace_id}/{partition}/{sort}"),
     }
 }
 
@@ -123,10 +178,32 @@ fn scoped(setting: &str, scope: &SourceScope) -> KvKey {
     }
 }
 
-/// Holds the [`ActiveParser`](crate::ActiveParser) of a source as JSON.
+/// Holds every [`ParserAcceptanceSetting`](crate::ParserAcceptanceSetting), each as JSON.
+pub const PARSER_ACCEPTANCES: &str = "parser_acceptance";
+
+pub fn parser_acceptance(scope: &SourceScope) -> KvKey {
+    scoped(PARSER_ACCEPTANCES, scope)
+}
+
+/// The partition with every [`ParserProposal`](crate::ParserProposal) for a source.
+pub fn parser_proposals(source_id: &SourceId) -> String {
+    format!("parser_proposal/{}", source_id.as_str())
+}
+
+/// `fingerprint` is that of the failure which the proposal repairs.
+pub fn parser_proposal(source_id: &SourceId, fingerprint: &Sha256) -> KvKey {
+    KvKey {
+        partition: parser_proposals(source_id),
+        sort: fingerprint.to_string(),
+    }
+}
+
+/// Holds the [`ActiveParser`](crate::ActiveParser) of each source, as JSON.
+pub const ACTIVE_PARSERS: &str = "active_parser";
+
 pub fn active_parser(source_id: &SourceId) -> KvKey {
     KvKey {
-        partition: "active_parser".into(),
+        partition: ACTIVE_PARSERS.into(),
         sort: source_id.to_string(),
     }
 }
@@ -168,4 +245,26 @@ pub fn raw_object_status(source_id: &SourceId, path: &BlobPath) -> KvKey {
 /// The partition with the status of every raw object of a source, from the oldest day to the newest.
 pub fn raw_object_statuses(source_id: &SourceId) -> String {
     format!("raw_object_status/{}", source_id.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_text_fits_into_a_key() {
+        let long = "x".repeat(1_000_000);
+        for text in ["root", "", &long] {
+            let entity_type = EntityType::try_from("user").unwrap();
+            common_entity(&entity_type, text).require_valid().unwrap();
+        }
+        assert_eq!(text_in_key("root"), "root");
+        assert_ne!(text_in_key(&long), text_in_key(&long[1..]));
+    }
+
+    #[test]
+    fn nobody_can_choose_the_key_of_a_longer_text() {
+        let long = "x".repeat(LONGEST_READABLE_TEXT + 1);
+        assert_ne!(text_in_key(&text_in_key(&long)), text_in_key(&long));
+    }
 }

@@ -5,6 +5,7 @@
 - The scorer, run by the proved program `core/scorer`. It handles one message for each signal.
 - The group reviewer, run by the proved program `core/group_reviewer`, and the case opener for what it escalates.
 - The verdict recorder closes cases with the proved program `core/case_status`, and new signals open them again.
+- A person changes the window and the limits for everything or for one type of entity, and marks common entities, on the local page.
 - `group_reviews` and `case_history` are stored in Iceberg tables. The local page shows cases, their signals and
   history, and the groups without a case, with the verdict of the model.
 - The tests run several scorers at once, make their calls fail or crash at random, and work out by themselves
@@ -14,6 +15,8 @@
 
 - **A popular entity is slow.** Every signal rewrites the record of its group, one after the other. The spec wants
   updates in batches, which this does not do yet.
+- **After a change of the window, old and new groups can overlap.** Signals from before the change stay where they are, so an
+  attack in progress can be split. If a window of the old and of the new length start at the same time, they are one group.
 - **Records of old groups are never deleted.** They need a time to live that is longer than any repeated message
   and any late event.
 - **Everybody who shares a group shares a case.** A host with many users pulls unrelated signals together. Marking it as
@@ -32,4 +35,4 @@
 
 | Missing | Waits for |
 | --- | --- |
-| A page to change the windows, limits and common entities | The console (L) |
+| A page for customers. The local page has all settings, and is a tool for developers | The console (L) |

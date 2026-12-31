@@ -7,6 +7,7 @@ mod case_status;
 mod group;
 mod group_reviewer;
 mod group_store;
+mod grouping;
 mod reader;
 mod records;
 mod review_question;
@@ -21,6 +22,9 @@ mod verdict_recorder;
 pub use case_opener::CaseOpener;
 pub use case_status::{CaseStatus, CaseStatusError, CaseStatuses, case_status};
 pub use group_reviewer::{GroupReviewer, ReviewReport};
+pub use grouping::{
+    GroupingError, common_entities, groupings, mark_as_common, reset_grouping, save_grouping,
+};
 pub use reader::{GroupStatus, ScoreReader};
 pub use scorer::{INVESTIGATE_AT, Scorer};
 pub use verdict_recorder::VerdictRecorder;

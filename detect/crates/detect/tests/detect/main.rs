@@ -1,5 +1,7 @@
 //! What the crate does, with everything outside in memory.
 
+mod inventory;
+mod lateness;
 mod queries;
 mod rules;
 mod sigma;

@@ -1,0 +1,126 @@
+//! V40. Decides whether a table may change, and what the new list of its files is. `specs/Lib.antt` has the rules, and
+//! `lemmas/Meaning.antt` proves what follows for the files and the rows of the table.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, Manifest, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+const CONFLICT: u8 = 0;
+const IS_TAKEN: u8 = 1;
+const IS_DAMAGED: u8 = 2;
+const WRITE: u8 = 3;
+
+const DROP: u8 = 0;
+const KEEP: u8 = 1;
+const REWRITE: u8 = 2;
+
+/// So many older metadata files stay, for readers that have just learned their names.
+const KEPT_FILES: u32 = 20;
+/// Iceberg gives a snapshot a positive number of 63 bits.
+const LARGEST: u64 = 0x7fff_ffff_ffff_ffff;
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            reply.extend_from_slice(&decide(&facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+fn decide(facts: &Facts) -> Vec<u8>
+    requires { specs.IsValid facts.now }
+    ensures { result ≡ specs.answer facts.now }
+{
+    if facts.base != facts.head {
+        return vec![CONFLICT];
+    }
+    if !is_free(facts.new_snapshot, &facts.snapshots) {
+        return vec![IS_TAKEN];
+    }
+    if facts.last_sequence >= LARGEST || !are_sound(&facts.manifests) {
+        return vec![IS_DAMAGED];
+    }
+    let time = if facts.now < facts.last_updated { facts.last_updated } else { facts.now };
+    let forgotten = if facts.known_files > KEPT_FILES { facts.known_files - KEPT_FILES } else { 0 };
+    let mut answer = vec![WRITE];
+    answer.extend_from_slice(&(facts.last_sequence + 1).to_le_bytes());
+    answer.extend_from_slice(&time.to_le_bytes());
+    answer.extend_from_slice(&forgotten.to_le_bytes());
+    answer.extend_from_slice(&(facts.manifests.len() as u32).to_le_bytes());
+    answer.extend_from_slice(&fates(&facts.manifests));
+    answer
+}
+
+fn is_free(snapshot: u64, known: &[u64]) -> bool
+    ensures { result ≡ specs.is_free snapshot known.now }
+{
+    if snapshot == 0 || snapshot > LARGEST {
+        return false;
+    }
+    for &other in known {
+        if other == snapshot {
+            return false;
+        }
+    }
+    true
+}
+
+fn are_sound(manifests: &[Manifest]) -> bool
+    ensures { result ≡ specs.are_sound manifests.now }
+{
+    for &manifest in manifests {
+        if manifest.live < manifest.leaving {
+            return false;
+        }
+    }
+    true
+}
+
+fn fates(manifests: &[Manifest]) -> Vec<u8>
+    ensures { result ≡ specs.fates manifests.now }
+{
+    let mut fates = Vec::new();
+    for &manifest in manifests {
+        fates.push(fate(manifest));
+    }
+    fates
+}
+
+fn fate(manifest: Manifest) -> u8
+    ensures { result ≡ specs.fate manifest }
+{
+    if manifest.live == 0 {
+        DROP
+    } else if manifest.leaving == 0 {
+        KEEP
+    } else {
+        REWRITE
+    }
+}

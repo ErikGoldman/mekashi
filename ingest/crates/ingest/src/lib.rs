@@ -26,4 +26,11 @@ pub struct SweepReport {
     pub failed: u64,
 }
 
+/// What a change of the time to live would delete.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SweepPreview {
+    pub files: u64,
+    pub records: u64,
+}
+
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

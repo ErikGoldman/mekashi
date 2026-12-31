@@ -7,6 +7,7 @@ use parsers::{UnreadableRecord, give_up};
 use siem_contracts::decisions::RecordState;
 use siem_contracts::interfaces::{BlobStore, Clock, Kv};
 use siem_contracts::settings::find_record;
+use siem_contracts::testing::test_editor;
 use siem_contracts::{Event, Id, RawObjectRef, RawObjectStatus, TableName, kv_keys};
 use storage::Tables;
 
@@ -82,7 +83,7 @@ pub async fn give_up_a_log(kv: &dyn Kv, world: &World) {
         record_index,
         promotion_seq: status.promotion_seq,
     };
-    let _ = give_up(kv, &record).await;
+    let _ = give_up(&test_editor(kv, &*world.clock), &record).await;
 }
 
 /// Which parser the failures of each raw object are from.

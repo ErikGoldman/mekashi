@@ -1,0 +1,2 @@
+#!/bin/sh
+PYTHONPATH=/app/python exec python3 -c 'from storage_worker.main import main; main()' "$@"

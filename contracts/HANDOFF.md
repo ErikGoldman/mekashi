@@ -19,8 +19,8 @@ Run `make setup`, then `make -j check`.
 ## What does not work yet
 
 - `FakeModelGateway` does not check a planned output against `output_schema`.
-- `GroupingSetting` cannot express that `keep_severe` plus `keep_newest` is at most 2,000. The writer
-  must check it.
+- `GroupingSetting` cannot express that `keep_severe` plus `keep_newest` is at most 2,000. `score::save_grouping`
+  checks it.
 
 ## Not covered by a contract
 
@@ -29,8 +29,7 @@ on a guess.
 
 | Gap | Affects |
 | --- | --- |
-| Who approved a parser. Its versions and tests are in the KV store, but nothing knows who the user is | G, L |
-| Writing a secret. `Secrets` can only read, but the console stores model credentials | B, L |
+| Writing a secret. `Secrets` can only read, but the console stores credentials of models, channels and identity providers | B, L |
 
 ## Assumptions
 

@@ -74,6 +74,7 @@ impl Committer for EventCommitter {
             table: TableName::Events,
             raw_object_id: batch.raw_object_id.clone(),
             snapshot_id: snapshot_id.clone(),
+            event_times: batch.event_times.clone(),
             is_replay: batch.is_replay.unwrap_or(false),
         };
         let message = serde_json::to_string(&announcement).expect("it is valid JSON");

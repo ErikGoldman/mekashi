@@ -1,0 +1,65 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.lateness_check.specs use
+    Facts, are_all_late, are_all_near, decide, first_of, is_near, is_step_up, kind, last_of
+
+pub data IsIn (gap : ℕ) : List ℕ → Type 0 where
+  here : (gaps : List ℕ) → IsIn gap (gap ∷ gaps)
+  later : (other : ℕ) (gaps : List ℕ) → IsIn gap gaps → IsIn gap (other ∷ gaps)
+
+each_is_late : (limit gap : ℕ) (gaps : List ℕ) → IsIn gap gaps → are_all_late limit gaps ≡ true → limit ≤ gap
+each_is_late limit gap _ (here gaps) all = grind (all)
+each_is_late limit gap _ (later other gaps there) all = each_is_late limit gap gaps there (grind (all))
+
+-- ---- Who is flagged
+
+-- One hour in which it was up to date is enough. So a machine that was offline is not flagged once it has caught up.
+pub nobody_who_was_up_to_date_is_flagged : (facts : Facts) (gap : ℕ) → IsIn gap facts.gaps → gap < facts.limit
+    → decide facts ≡ 0
+nobody_who_was_up_to_date_is_flagged facts gap there current = by_all (are_all_late facts.limit facts.gaps) refl
+  where
+    by_all : (it : Bool) → are_all_late facts.limit facts.gaps ≡ it → decide facts ≡ 0
+    by_all false not_all = grind (not_all)
+    by_all true all = absurd (omega (each_is_late facts.limit gap facts.gaps there all, current))
+
+pub a_machine_is_known_before_it_is_flagged : (facts : Facts) → length facts.gaps < facts.least_hours
+    → decide facts ≤ 1
+a_machine_is_known_before_it_is_flagged facts young = grind (young)
+
+-- It gets better, so nobody has to do anything.
+pub a_machine_that_catches_up_is_not_flagged : (facts : Facts) → 0 < facts.step
+    → last_of facts.gaps + facts.step ≤ first_of facts.gaps
+    → (decide facts ≢ 3) × (decide facts ≢ 5)
+a_machine_that_catches_up_is_not_flagged facts some less = grind (some, less)
+
+-- ---- Who is found
+
+always_equal : (gap step : ℕ) (gaps : List ℕ) → 0 < step → ((other : ℕ) → IsIn other gaps → other ≡ gap)
+    → are_all_near gap step gaps ≡ true
+always_equal gap step [] some same = refl
+always_equal gap step (one ∷ gaps) some same =
+    grind (same one (here gaps), some, always_equal gap step gaps some (λ other there. same other (later one gaps there)))
+
+-- Such as one whose clock or time zone is wrong.
+pub a_fixed_gap_is_found : (facts : Facts) (gap : ℕ) → 0 < facts.step → 0 < length facts.gaps
+    → facts.least_hours ≤ length facts.gaps → first_of facts.gaps ≡ gap
+    → are_all_late facts.limit facts.gaps ≡ true → ((other : ℕ) → IsIn other facts.gaps → other ≡ gap)
+    → decide facts ≡ 2
+a_fixed_gap_is_found facts gap some sent enough first late same =
+    grind (sent, enough, first, late, always_equal gap facts.step facts.gaps some same)
+
+-- Whoever sent something and was never up to date gets one of the answers that say so, once it is known long enough.
+pub nobody_who_is_never_up_to_date_is_missed : (facts : Facts) → 0 < length facts.gaps
+    → facts.least_hours ≤ length facts.gaps → are_all_late facts.limit facts.gaps ≡ true → 2 ≤ decide facts
+nobody_who_is_never_up_to_date_is_missed facts sent enough late = grind (sent, enough, late)

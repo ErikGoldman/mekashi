@@ -36,7 +36,7 @@ pub struct Candidate {
     pub is_mandatory: bool,
     /// How many events must come before the one that completes a match.
     pub at_least: u32,
-    /// What each event is for the rule, with the oldest first. See `COMPLETES`.
+    /// What each event is for the rule, with the oldest first. See `calls.rt`.
     pub events: Vec<u8>,
 }
 

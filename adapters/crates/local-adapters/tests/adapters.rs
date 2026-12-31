@@ -1,17 +1,14 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use local_adapters::{
     LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, LocalSecrets, MessageState, QueueSettings,
 };
-use siem_contracts::interfaces::{
-    BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue, SendFailure,
-};
+use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
 use siem_contracts::testing::suite::{
     ADAPTER_SCENARIOS, AdapterControls, AdapterTarget, run_scenarios,
 };
-use siem_contracts::testing::{FaultTiming, Faulty, ManualClock};
+use siem_contracts::testing::{DuplicatingQueue, FaultTiming, Faulty, ManualClock};
 use siem_contracts::{BlobPath, ErrorKind, Result, Timestamp};
 use tempfile::TempDir;
 
@@ -61,11 +58,7 @@ async fn local_adapters_pass_the_adapter_scenarios() {
 fn local_target() -> AdapterTarget {
     let local = Local::new();
     let database = &local.database;
-    let queue = Arc::new(DuplicatingQueue {
-        queue: local.queue("q", NO_RETRY_DELAY),
-        duplicate_next: AtomicBool::new(false),
-        has_duplicate: AtomicBool::new(false),
-    });
+    let queue = Arc::new(DuplicatingQueue::new(local.queue("q", NO_RETRY_DELAY)));
     let secrets = Arc::new(LocalSecrets {
         database: database.clone(),
     });
@@ -79,7 +72,6 @@ fn local_target() -> AdapterTarget {
         faulty_secrets: Arc::new(Faulty::new(secrets.clone())),
         queue,
         secrets,
-        reverse_next: AtomicBool::new(false),
         local,
     });
     AdapterTarget {
@@ -95,12 +87,11 @@ fn local_target() -> AdapterTarget {
 struct LocalControls {
     local: Local,
     blobs: Arc<Faulty<LocalBlobStore>>,
-    queue: Arc<DuplicatingQueue>,
-    faulty_queue: Arc<Faulty<DuplicatingQueue>>,
+    queue: Arc<DuplicatingQueue<LocalQueue>>,
+    faulty_queue: Arc<Faulty<DuplicatingQueue<LocalQueue>>>,
     kv: Arc<Faulty<LocalKv>>,
     secrets: Arc<LocalSecrets>,
     faulty_secrets: Arc<Faulty<LocalSecrets>>,
-    reverse_next: AtomicBool,
 }
 
 #[async_trait]
@@ -125,24 +116,16 @@ impl AdapterControls for LocalControls {
     }
 
     fn duplicate_next_message(&self) {
-        self.queue.duplicate_next.store(true, Ordering::Relaxed);
+        self.queue.duplicate_next();
     }
 
     fn reverse_next_batch(&self) {
-        self.reverse_next.store(true, Ordering::Relaxed);
+        self.queue.reverse_next();
     }
 
     async fn deliver_batch(&self, handler: &dyn Handler, max_batch: usize) -> Result<()> {
-        let max_batch = match self.queue.has_duplicate.load(Ordering::Relaxed) {
-            true => 1,
-            false => max_batch,
-        };
-        let reversed = Reversed(handler);
-        let handler = match self.reverse_next.swap(false, Ordering::Relaxed) {
-            true => &reversed,
-            false => handler,
-        };
-        self.queue.queue.deliver(handler, max_batch).await?;
+        let order = self.queue.next_order(handler, max_batch);
+        self.queue.queue.deliver(&order, order.max_batch).await?;
         Ok(())
     }
 
@@ -153,39 +136,6 @@ impl AdapterControls for LocalControls {
             .filter(|message| message.state == MessageState::DeadLetter)
             .map(|message| message.body)
             .collect()
-    }
-}
-
-/// Sends a message twice on demand. The copies are then delivered one at a time.
-struct DuplicatingQueue {
-    queue: LocalQueue,
-    duplicate_next: AtomicBool,
-    has_duplicate: AtomicBool,
-}
-
-#[async_trait]
-impl Queue for DuplicatingQueue {
-    async fn send(&self, body: &str) -> Result<()> {
-        if self.duplicate_next.swap(false, Ordering::Relaxed) {
-            self.has_duplicate.store(true, Ordering::Relaxed);
-            self.queue.send(body).await?;
-        }
-        self.queue.send(body).await
-    }
-
-    async fn send_batch(&self, bodies: &[String]) -> Result<Vec<SendFailure>> {
-        self.queue.send_batch(bodies).await
-    }
-}
-
-struct Reversed<'a>(&'a dyn Handler);
-
-#[async_trait]
-impl Handler for Reversed<'_> {
-    async fn handle(&self, messages: &[Message]) -> Disposition {
-        let mut messages = messages.to_vec();
-        messages.reverse();
-        self.0.handle(&messages).await
     }
 }
 

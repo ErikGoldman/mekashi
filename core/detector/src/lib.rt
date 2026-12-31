@@ -7,7 +7,7 @@
 mod calls;
 mod outside;
 
-use calls::COMPLETES;
+use calls::{COMPLETES, COMPLETES_AND_COUNTS};
 use outside::{Batch, alert, count, finish_batch, load, receive_batch, score, set_aside, store};
 use stages::{contains, destinations};
 
@@ -129,11 +129,19 @@ fn first_match(at_least: u32, events: &[u8]) -> Option<usize>
 {
     let mut others = 0usize;
     for place in 0..events.len() {
-        if events[place] != COMPLETES {
-            others += 1;
-        } else if others >= at_least as usize {
+        let event = events[place];
+        if completes(event) && others >= at_least as usize {
             return Some(place);
+        }
+        if event != COMPLETES {
+            others += 1;
         }
     }
     None
+}
+
+fn completes(event: u8) -> bool
+    ensures { result ≡ specs.completes event }
+{
+    event == COMPLETES || event == COMPLETES_AND_COUNTS
 }

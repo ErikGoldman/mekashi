@@ -1,30 +1,54 @@
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use siem_contracts::event_fields::values_at;
-use siem_contracts::{Entity, EntityType, GroupField, NonEmptyText};
+use siem_contracts::indexed_values::normalize;
+use siem_contracts::{Comparison, Entity, EntityType, FieldPath, GroupField, NonEmptyText};
 
-use crate::ParsedEvent;
+/// A field of events, and what its values are.
+pub(crate) struct Place<'a> {
+    pub field: &'a FieldPath,
+    pub type_: &'a EntityType,
+    pub comparison: Comparison,
+}
 
-/// Collects the values of the group fields, without duplicates, sorted by type and then value.
-pub fn entities(event: &ParsedEvent, group_fields: &[GroupField]) -> Vec<Entity> {
-    let ocsf = serde_json::to_value(&event.ocsf).expect("OCSF fields are valid JSON");
+/// The values that signals are grouped by.
+pub(crate) fn entities(
+    ocsf: &Value,
+    unmapped: &Map<String, Value>,
+    group_fields: &[GroupField],
+) -> Vec<Entity> {
+    let places = group_fields.iter().map(|group_field| Place {
+        field: &group_field.field,
+        type_: &group_field.entity_type,
+        comparison: match group_field.entity_type.as_str() {
+            "ip" => Comparison::Ip,
+            _ => Comparison::IgnoreCase,
+        },
+    });
+    typed_values(ocsf, unmapped, places)
+}
+
+/// Collects the values at these places, without duplicates, sorted by type and then value.
+pub(crate) fn typed_values<'a>(
+    ocsf: &Value,
+    unmapped: &Map<String, Value>,
+    places: impl Iterator<Item = Place<'a>>,
+) -> Vec<Entity> {
     let mut found: BTreeSet<(&str, String)> = BTreeSet::new();
-    for group_field in group_fields {
-        let values = values_at(&ocsf, &event.unmapped, &group_field.field);
-        let entity_type = &group_field.entity_type;
+    for place in places {
+        let values = values_at(ocsf, unmapped, place.field);
         found.extend(
             values
                 .iter()
-                .filter_map(|value| normalize(entity_type, &text_of(value)?))
-                .map(|value| (entity_type.as_str(), value)),
+                .filter_map(|value| normalize(place.comparison, &text_of(value)?))
+                .map(|value| (place.type_.as_str(), value)),
         );
     }
     found
         .into_iter()
-        .map(|(entity_type, value)| Entity {
-            type_: EntityType::try_from(entity_type).expect("it comes from a group field"),
+        .map(|(type_, value)| Entity {
+            type_: EntityType::try_from(type_).expect("it comes from a setting"),
             value: NonEmptyText::try_from(value).expect("empty values are left out"),
         })
         .collect()
@@ -38,34 +62,13 @@ fn text_of(value: &Value) -> Option<String> {
     }
 }
 
-/// Gives equal things equal text, so that signals from different sources group together. An `ip`
-/// that is not an address is left out. CloudTrail, for example, can have a service name there.
-fn normalize(entity_type: &EntityType, value: &str) -> Option<String> {
-    let value = value.trim();
-    if entity_type.as_str() == "ip" {
-        let address: IpAddr = value.parse().ok()?;
-        return Some(address.to_canonical().to_string());
-    }
-    (!value.is_empty()).then(|| value.to_lowercase())
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
 
-    fn found(ocsf_extra: Value, unmapped: Value, fields: &[(&str, &str)]) -> Vec<(String, String)> {
-        let mut ocsf = json!({
-            "category_uid": 0, "class_uid": 0, "activity_id": 0, "type_uid": 0, "severity_id": 1,
-            "metadata": {"version": "1.3.0", "product": {"name": "p", "vendor_name": "v"}},
-        });
-        let extra = ocsf_extra.as_object().unwrap().clone();
-        ocsf.as_object_mut().unwrap().extend(extra);
-        let event = serde_json::from_value(json!({
-            "event_time": "2026-01-15T00:00:00.000Z", "ocsf": ocsf, "unmapped": unmapped,
-        }))
-        .unwrap();
+    fn found(ocsf: Value, unmapped: Value, fields: &[(&str, &str)]) -> Vec<(String, String)> {
         let fields: Vec<GroupField> = fields
             .iter()
             .map(|(field, entity_type)| GroupField {
@@ -73,7 +76,7 @@ mod tests {
                 entity_type: entity_type.parse().unwrap(),
             })
             .collect();
-        entities(&event, &fields)
+        entities(&ocsf, unmapped.as_object().unwrap(), &fields)
             .iter()
             .map(|entity| (entity.type_.to_string(), entity.value.to_string()))
             .collect()

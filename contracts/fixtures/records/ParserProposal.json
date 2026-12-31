@@ -1,0 +1,76 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "source_id": "syslog",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replaces_seq": 3,
+      "program": "[]",
+      "new_tests": [],
+      "proposed_at": "2026-01-15T10:00:00.000Z"
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "source_id": "syslog",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replaces_seq": 3,
+      "program": "[]",
+      "new_tests": [],
+      "proposed_at": "2026-01-15T10:00:00.000Z",
+      "review": {
+        "agrees": true,
+        "confidence": "high",
+        "remarks": "It keeps every field."
+      }
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "source_id": "syslog",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "replaces_seq": 3,
+      "program": "[]",
+      "new_tests": [],
+      "proposed_at": "2026-01-15T10:00:00.000Z",
+      "review": {
+        "agrees": false,
+        "confidence": "low",
+        "remarks": ""
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a review without a confidence",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "source_id": "syslog",
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "replaces_seq": 3,
+        "program": "[]",
+        "new_tests": [],
+        "proposed_at": "2026-01-15T10:00:00.000Z",
+        "review": {
+          "agrees": true,
+          "remarks": "Fine"
+        }
+      }
+    },
+    {
+      "why": "it replaces no parser",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "source_id": "syslog",
+        "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "replaces_seq": 0,
+        "program": "[]",
+        "new_tests": [],
+        "proposed_at": "2026-01-15T10:00:00.000Z"
+      }
+    }
+  ]
+}

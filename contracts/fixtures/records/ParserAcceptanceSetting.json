@@ -1,0 +1,31 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "global"
+      },
+      "automatic_from": "never"
+    },
+    {
+      "schema_version": 1,
+      "scope": {
+        "kind": "source",
+        "source_id": "syslog"
+      },
+      "automatic_from": "medium"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "an unknown confidence",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "automatic_from": "always"
+      }
+    }
+  ]
+}

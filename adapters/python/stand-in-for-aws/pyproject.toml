@@ -1,0 +1,14 @@
+[project]
+name = "stand-in-for-aws"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = [
+    "moto[acm,cloudwatch,dynamodb,ec2,ecs,elbv2,glue,iam,logs,s3,secretsmanager,server,sns,sqs,sts]",
+]
+
+[project.scripts]
+stand-in-for-aws = "stand_in_for_aws.main:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"

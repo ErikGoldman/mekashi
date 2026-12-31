@@ -13,8 +13,9 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.repairing.specs use
-    Broken, CanClaim, CanWarn, Claimed, GivenUp, Hopeless, Loaded, NoRepair, Outdated, Phase, Proposed, Repair, Replayed,
-    Told, Warned, in_phase, max_questions, with_asked
+    Agreed, Broken, CanAsk, CanClaim, CanKeep, CanPublish, CanWarn, Claimed, Disputed, GivenUp, Hopeless, IsKept, Kept,
+    Loaded, NoRepair, Outdated, Passed, Phase, Proposed, Repair, Replayed, Review, Told, Unreviewed, Warned, in_phase,
+    max_questions, with_asked
 
 pub data Effect : Type 0 where
   Claims : Effect
@@ -28,8 +29,17 @@ pub data Effect : Type 0 where
   SeesNoRepair : Effect
   -- The checks refused the proposal.
   Refuses : Effect
-  -- The proposal passed the checks and is the active parser.
-  Promotes : Effect
+  -- It passed all of them.
+  Passes : Effect
+  Objects : Effect
+  -- Another model agrees with the proposal that passed.
+  Agrees : Review → Effect
+  -- No other model says anything about it.
+  SaysNothing : Effect
+  -- The proposal is the active parser, and no person was asked.
+  Publishes : Effect
+  -- The proposal is saved for a person.
+  Keeps : Effect
   Replays : Effect
   Tells : Effect
   Warns : Effect
@@ -46,23 +56,33 @@ pub data Reached : List Effect → Repair → Type 0 where
       → Reached (FindsBroken ∷ past) (in_phase Broken repair)
   is_hopeless : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Claimed
       → Reached (FindsHopeless ∷ past) (in_phase Hopeless repair)
-  gets_nothing : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Broken
-      → repair.asked < max_questions → Reached (Asks ∷ past) (with_asked (repair.asked + 1) Broken repair)
-  gets_proposal : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Broken
-      → repair.asked < max_questions
+  gets_nothing : (past : List Effect) (repair : Repair) → Reached past repair → CanAsk repair
+      → Reached (Asks ∷ past) (with_asked (repair.asked + 1) Broken repair)
+  gets_proposal : (past : List Effect) (repair : Repair) → Reached past repair → CanAsk repair
       → Reached (Proposes ∷ Asks ∷ past) (with_asked (repair.asked + 1) Proposed repair)
-  gets_refusal : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Broken
-      → repair.asked < max_questions
+  gets_refusal : (past : List Effect) (repair : Repair) → Reached past repair → CanAsk repair
       → Reached (SeesNoRepair ∷ Asks ∷ past) (with_asked (repair.asked + 1) NoRepair repair)
-  promotes : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Proposed
-      → Reached (Promotes ∷ past) (in_phase Outdated repair)
   refuses : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Proposed
       → Reached (Refuses ∷ past) (in_phase Broken repair)
+  passes : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Proposed
+      → Reached (Passes ∷ past) (in_phase Passed repair)
+  objects : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Passed
+      → Reached (Objects ∷ past) (in_phase Disputed repair)
+  agrees : (past : List Effect) (repair : Repair) (review : Review) → Reached past repair → repair.phase ≡ Passed
+      → Reached (Agrees review ∷ past) (in_phase (Agreed review) repair)
+  says_nothing : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Passed
+      → Reached (SaysNothing ∷ past) (in_phase Unreviewed repair)
+  publishes : (past : List Effect) (repair : Repair) → Reached past repair → CanPublish repair.phase
+      → Reached (Publishes ∷ past) (in_phase Outdated repair)
+  keeps : (past : List Effect) (repair : Repair) → Reached past repair → CanKeep repair
+      → Reached (Keeps ∷ past) (in_phase Kept repair)
   replays : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Outdated
       → Reached (Replays ∷ past) (in_phase Replayed repair)
   tells : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Replayed
       → Reached (Tells ∷ past) (in_phase Told repair)
   warns : (past : List Effect) (repair : Repair) → Reached past repair → CanWarn repair
+      → Reached (Warns ∷ past) (in_phase Warned repair)
+  asks_a_person : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Kept
       → Reached (Warns ∷ past) (in_phase Warned repair)
   gives_up : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ Warned
       → Reached (GivesUp ∷ past) (in_phase GivenUp repair)
@@ -81,7 +101,12 @@ questions (FindsHopeless ∷ past) = questions past
 questions (Proposes ∷ past) = questions past
 questions (SeesNoRepair ∷ past) = questions past
 questions (Refuses ∷ past) = questions past
-questions (Promotes ∷ past) = questions past
+questions (Passes ∷ past) = questions past
+questions (Objects ∷ past) = questions past
+questions (Agrees _ ∷ past) = questions past
+questions (SaysNothing ∷ past) = questions past
+questions (Publishes ∷ past) = questions past
+questions (Keeps ∷ past) = questions past
 questions (Replays ∷ past) = questions past
 questions (Tells ∷ past) = questions past
 questions (Warns ∷ past) = questions past
@@ -89,11 +114,37 @@ questions (GivesUp ∷ past) = questions past
 
 -- A newer parser is there than the one that could not read the logs.
 abbrev pub HasNewParser : List Effect → Type 0
-HasNewParser past = Did FindsOutdated past ⊎ Did Promotes past
+HasNewParser past = Did FindsOutdated past ⊎ Did Publishes past
 
 -- No model could help, although one was asked as often as allowed, or one said so.
 abbrev pub IsBeyondModels : List Effect → Type 0
 IsBeyondModels past = Did SeesNoRepair past ⊎ (questions past ≡ max_questions)
+
+-- A person has to write a parser, or to decide about one that is saved.
+abbrev pub NeedsAPerson : List Effect → Type 0
+NeedsAPerson past = IsBeyondModels past ⊎ Did Keeps past
+
+-- ---- What happened last. Nothing comes between a proposal, its checks and its review, so all are about the same one.
+
+abbrev pub IsProposal : List Effect → Type 0
+IsProposal (Proposes ∷ _) = ⊤
+IsProposal _ = ⊥
+
+abbrev pub IsChecked : List Effect → Type 0
+IsChecked (Passes ∷ past) = IsProposal past
+IsChecked _ = ⊥
+
+-- The reviewer agrees with it.
+abbrev pub IsAgreed : Review → List Effect → Type 0
+IsAgreed review past = (rest : List Effect) × ((past ≡ (Agrees review ∷ rest)) × IsChecked rest)
+
+-- The reviewer agrees with it, objects to it, or did not answer.
+abbrev pub IsReviewed : List Effect → Type 0
+IsReviewed past = (last : Effect) × ((rest : List Effect) × ((past ≡ (last ∷ rest)) × IsChecked rest))
+
+-- The reviewer agrees, and it is as sure as the setting demands.
+abbrev pub IsSure : List Effect → Type 0
+IsSure past = (review : Review) × (IsAgreed review past × (review.needed ≤ review.confidence))
 
 abbrev IsCounted : List Effect → Repair → Type 0
 IsCounted past repair = (questions past ≡ repair.asked) × (repair.asked ≤ max_questions)
@@ -104,14 +155,20 @@ is_counted _ _ (claims past repair before _) = is_counted past repair before
 is_counted _ _ (is_outdated past repair before _) = is_counted past repair before
 is_counted _ _ (is_broken past repair before _) = is_counted past repair before
 is_counted _ _ (is_hopeless past repair before _) = is_counted past repair before
-is_counted _ _ (gets_nothing past repair before _ few) = grind (is_counted past repair before, few)
-is_counted _ _ (gets_proposal past repair before _ few) = grind (is_counted past repair before, few)
-is_counted _ _ (gets_refusal past repair before _ few) = grind (is_counted past repair before, few)
-is_counted _ _ (promotes past repair before _) = is_counted past repair before
+is_counted _ _ (gets_nothing past repair before (_, few)) = grind (is_counted past repair before, few)
+is_counted _ _ (gets_proposal past repair before (_, few)) = grind (is_counted past repair before, few)
+is_counted _ _ (gets_refusal past repair before (_, few)) = grind (is_counted past repair before, few)
 is_counted _ _ (refuses past repair before _) = is_counted past repair before
+is_counted _ _ (passes past repair before _) = is_counted past repair before
+is_counted _ _ (objects past repair before _) = is_counted past repair before
+is_counted _ _ (agrees past repair review before _) = is_counted past repair before
+is_counted _ _ (says_nothing past repair before _) = is_counted past repair before
+is_counted _ _ (publishes past repair before _) = is_counted past repair before
+is_counted _ _ (keeps past repair before _) = is_counted past repair before
 is_counted _ _ (replays past repair before _) = is_counted past repair before
 is_counted _ _ (tells past repair before _) = is_counted past repair before
 is_counted _ _ (warns past repair before _) = is_counted past repair before
+is_counted _ _ (asks_a_person past repair before _) = is_counted past repair before
 is_counted _ _ (gives_up past repair before _) = is_counted past repair before
 
 later : (newest : Effect) (past : List Effect) → HasNewParser past → HasNewParser (newest ∷ past)
@@ -124,17 +181,64 @@ Knows Loaded _ = ⊤
 Knows Claimed past = Did Claims past
 Knows Hopeless past = Did Claims past
 Knows Broken past = Did Claims past
-Knows Proposed past = Did Claims past × Did Proposes past
+Knows Proposed past = Did Claims past × IsProposal past
+Knows Passed past = Did Claims past × IsChecked past
+Knows Disputed past = Did Claims past × IsReviewed past
+Knows (Agreed review) past = Did Claims past × IsAgreed review past
+Knows Unreviewed past = Did Claims past × IsReviewed past
+Knows Kept past = Did Claims past × Did Keeps past
 Knows NoRepair past = Did Claims past × Did SeesNoRepair past
 Knows Outdated past = Did Claims past × HasNewParser past
 Knows Replayed past = Did Claims past × HasNewParser past × Did Replays past
 Knows Told past = Did Claims past × HasNewParser past × Did Replays past × Did Tells past
-Knows Warned past = Did Claims past × IsBeyondModels past × Did Warns past
-Knows GivenUp past = Did Claims past × IsBeyondModels past × Did Warns past
+Knows Warned past = Did Claims past × NeedsAPerson past × Did Warns past
+Knows GivenUp past = Did Claims past × NeedsAPerson past × Did Warns past
 
 in_that : (past : List Effect) (repair : Repair) (phase : Phase) → repair.phase ≡ phase → Knows repair.phase past
     → Knows phase past
 in_that past repair phase is knows = subst (λ it. Knows it past) is knows
+
+is_claimed : (past : List Effect) (repair : Repair) → CanAsk repair → Knows repair.phase past → Did Claims past
+is_claimed past repair (inl is, _) knows = in_that past repair Broken is knows
+is_claimed past repair (inr is, _) knows = (in_that past repair Disputed is knows).0
+
+was_sure : (phase : Phase) (past : List Effect) → CanPublish phase → Knows phase past → Did Claims past × IsSure past
+was_sure (Agreed review) _ enough (claim, agreed) = (claim, (review, (agreed, enough)))
+was_sure Disputed _ wrong _ = absurd wrong
+was_sure Unreviewed _ wrong _ = absurd wrong
+was_sure Kept _ wrong _ = absurd wrong
+was_sure Loaded _ wrong _ = absurd wrong
+was_sure Claimed _ wrong _ = absurd wrong
+was_sure Hopeless _ wrong _ = absurd wrong
+was_sure Outdated _ wrong _ = absurd wrong
+was_sure Broken _ wrong _ = absurd wrong
+was_sure Proposed _ wrong _ = absurd wrong
+was_sure Passed _ wrong _ = absurd wrong
+was_sure NoRepair _ wrong _ = absurd wrong
+was_sure Replayed _ wrong _ = absurd wrong
+was_sure Told _ wrong _ = absurd wrong
+was_sure Warned _ wrong _ = absurd wrong
+was_sure GivenUp _ wrong _ = absurd wrong
+
+was_reviewed : (phase : Phase) (asked : ℕ) (past : List Effect) → IsKept phase asked → Knows phase past
+    → Did Claims past × IsReviewed past
+was_reviewed (Agreed review) _ _ _ (claim, (rest, (is, checked))) =
+    (claim, (Agrees review, (rest, (is, checked))))
+was_reviewed Unreviewed _ _ _ knows = knows
+was_reviewed Disputed _ _ _ knows = knows
+was_reviewed Kept _ _ wrong _ = absurd wrong
+was_reviewed Loaded _ _ wrong _ = absurd wrong
+was_reviewed Claimed _ _ wrong _ = absurd wrong
+was_reviewed Hopeless _ _ wrong _ = absurd wrong
+was_reviewed Outdated _ _ wrong _ = absurd wrong
+was_reviewed Broken _ _ wrong _ = absurd wrong
+was_reviewed Proposed _ _ wrong _ = absurd wrong
+was_reviewed Passed _ _ wrong _ = absurd wrong
+was_reviewed NoRepair _ _ wrong _ = absurd wrong
+was_reviewed Replayed _ _ wrong _ = absurd wrong
+was_reviewed Told _ _ wrong _ = absurd wrong
+was_reviewed Warned _ _ wrong _ = absurd wrong
+was_reviewed GivenUp _ _ wrong _ = absurd wrong
 
 pub what_is_known : (past : List Effect) (repair : Repair) → Reached past repair → Knows repair.phase past
 what_is_known _ repair (fresh _ new _) = subst (λ it. Knows it []) (sym new) tt
@@ -145,16 +249,30 @@ what_is_known _ _ (is_broken past repair before is) =
     inr (in_that past repair Claimed is (what_is_known past repair before))
 what_is_known _ _ (is_hopeless past repair before is) =
     inr (in_that past repair Claimed is (what_is_known past repair before))
-what_is_known _ _ (gets_nothing past repair before is _) =
-    inr (in_that past repair Broken is (what_is_known past repair before))
-what_is_known _ _ (gets_proposal past repair before is _) =
-    (inr (inr (in_that past repair Broken is (what_is_known past repair before))), inl refl)
-what_is_known _ _ (gets_refusal past repair before is _) =
-    (inr (inr (in_that past repair Broken is (what_is_known past repair before))), inl refl)
-what_is_known _ _ (promotes past repair before is) =
-    let (claim, _) = in_that past repair Proposed is (what_is_known past repair before) in (inr claim, inr (inl refl))
+what_is_known _ _ (gets_nothing past repair before can) =
+    inr (is_claimed past repair can (what_is_known past repair before))
+what_is_known _ _ (gets_proposal past repair before can) =
+    (inr (inr (is_claimed past repair can (what_is_known past repair before))), tt)
+what_is_known _ _ (gets_refusal past repair before can) =
+    (inr (inr (is_claimed past repair can (what_is_known past repair before))), inl refl)
 what_is_known _ _ (refuses past repair before is) =
     let (claim, _) = in_that past repair Proposed is (what_is_known past repair before) in inr claim
+what_is_known _ _ (passes past repair before is) =
+    let (claim, proposal) = in_that past repair Proposed is (what_is_known past repair before) in (inr claim, proposal)
+what_is_known _ _ (objects past repair before is) =
+    let (claim, checked) = in_that past repair Passed is (what_is_known past repair before) in
+    (inr claim, (Objects, (past, (refl, checked))))
+what_is_known _ _ (agrees past repair review before is) =
+    let (claim, checked) = in_that past repair Passed is (what_is_known past repair before) in
+    (inr claim, (past, (refl, checked)))
+what_is_known _ _ (says_nothing past repair before is) =
+    let (claim, checked) = in_that past repair Passed is (what_is_known past repair before) in
+    (inr claim, (SaysNothing, (past, (refl, checked))))
+what_is_known _ _ (publishes past repair before can) =
+    let (claim, _) = was_sure repair.phase past can (what_is_known past repair before) in (inr claim, inr (inl refl))
+what_is_known _ _ (keeps past repair before can) =
+    let (claim, _) = was_reviewed repair.phase repair.asked past can (what_is_known past repair before) in
+    (inr claim, inl refl)
 what_is_known _ _ (replays past repair before is) =
     let (claim, new) = in_that past repair Outdated is (what_is_known past repair before) in
     (inr claim, later Replays past new, inl refl)
@@ -163,17 +281,21 @@ what_is_known _ _ (tells past repair before is) =
     (inr claim, later Tells past new, inr replay, inl refl)
 what_is_known _ _ (warns past repair before (inl is)) =
     let (claim, refusal) = in_that past repair NoRepair is (what_is_known past repair before) in
-    (inr claim, inl (inr refusal), inl refl)
+    (inr claim, inl (inl (inr refusal)), inl refl)
 what_is_known _ _ (warns past repair before (inr (is, all))) =
     (inr (in_that past repair Broken is (what_is_known past repair before))
-    , inr ((is_counted past repair before).0 ∙ all), inl refl)
+    , inl (inr ((is_counted past repair before).0 ∙ all)), inl refl)
+what_is_known _ _ (asks_a_person past repair before is) =
+    let (claim, keep) = in_that past repair Kept is (what_is_known past repair before) in
+    (inr claim, inr (inr keep), inl refl)
 what_is_known _ _ (gives_up past repair before is) =
-    let (claim, beyond, warn) = in_that past repair Warned is (what_is_known past repair before) in
-    (inr claim, still beyond, inr warn)
+    let (claim, needs, warn) = in_that past repair Warned is (what_is_known past repair before) in
+    (inr claim, still needs, inr warn)
   where
-    still : IsBeyondModels past → IsBeyondModels (GivesUp ∷ past)
-    still (inl refusal) = inl (inr refusal)
-    still (inr all) = inr all
+    still : NeedsAPerson past → NeedsAPerson (GivesUp ∷ past)
+    still (inl (inl refusal)) = inl (inl (inr refusal))
+    still (inl (inr all)) = inl (inr all)
+    still (inr keep) = inr (inr keep)
 
 -- ---- V35
 
@@ -189,12 +311,19 @@ done_is_read_again past repair reached is =
 
 -- Nobody gives up in silence, or without having tried.
 pub giving_up_is_told : (past : List Effect) (repair : Repair) → Reached past repair → repair.phase ≡ GivenUp
-    → IsBeyondModels past × Did Warns past
+    → NeedsAPerson past × Did Warns past
 giving_up_is_told past repair reached is =
     let (_, beyond, warn) = in_that past repair GivenUp is (what_is_known past repair reached) in (beyond, warn)
 
--- The next step after a proposal goes live is always a replay, so what was unread is not forgotten.
-pub only_checked_parsers_go_live : (past : List Effect) (repair : Repair) → Reached (Promotes ∷ past) repair
-    → Did Proposes past × (repair.phase ≡ Outdated)
-only_checked_parsers_go_live _ _ (promotes past repair before is) =
-    let (_, propose) = in_that past repair Proposed is (what_is_known past repair before) in (propose, refl)
+-- Without a person, a parser goes live only if this very one passed all checks and another model agreed with it, as sure
+-- as the setting demands. The next step is always a replay, so what was unread is not forgotten.
+pub only_sure_parsers_go_live : (past : List Effect) (repair : Repair) → Reached (Publishes ∷ past) repair
+    → IsSure past × (repair.phase ≡ Outdated)
+only_sure_parsers_go_live _ _ (publishes past repair before can) =
+    let (_, sure) = was_sure repair.phase past can (what_is_known past repair before) in (sure, refl)
+
+-- What a person gets to decide about passed all checks too, and went through the review.
+pub only_checked_parsers_are_kept : (past : List Effect) (repair : Repair) → Reached (Keeps ∷ past) repair
+    → IsReviewed past
+only_checked_parsers_are_kept _ _ (keeps past repair before can) =
+    (was_reviewed repair.phase repair.asked past can (what_is_known past repair before)).1

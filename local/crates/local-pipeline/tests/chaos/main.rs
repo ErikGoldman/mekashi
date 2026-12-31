@@ -14,6 +14,7 @@ mod detection;
 mod investigating;
 mod journal;
 mod judging;
+mod lateness;
 mod promotion;
 mod repairing;
 mod retention;
@@ -36,27 +37,29 @@ use std::time::Duration;
 use async_trait::async_trait;
 use budget::CostRecorder;
 use decision_programs::built_programs;
-use detect::{SilenceChecker, SlowAttackFinder, VolumeChecker};
+use detect::{LatenessChecker, SilenceChecker, SlowAttackFinder, VolumeChecker};
 use futures::future::join_all;
 use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
-use local_pipeline::{LocalStage, Programs, Queues, Seams, install_local_settings, parser_sandbox};
+use local_pipeline::install_local_settings;
 use parsers::{ParserPromoter, ParserRepairer, read_events, read_failures};
+use pipeline::{Programs, Queues, Seams, Stage, parser_sandbox};
 use score::GroupReviewer;
 use siem_contracts::decisions::{
     Alerting, Batching, CaseStatusRule, Committing, Decision, DecisionProgram, Detecting,
-    InboxCleanup, Investigating, ModelSelection, ParserPromotion, Parsing, RawRetention,
-    RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule, SpendCounter,
-    StageLogic, StageProgram, VolumeCheck,
+    InboxCleanup, Investigating, LatenessCheck, ModelSelection, ParserPromotion, Parsing,
+    RawRetention, RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule,
+    SpendCounter, StageLogic, StageProgram, VolumeCheck,
 };
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{
     Aim, Chaos, Coverage, Faults, Faulty, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue,
-    MemorySecrets, MemoryWebhooks, Trouble, unpack,
+    MemorySecrets, MemoryWebhooks, Trouble, test_editor, unpack,
 };
 use siem_contracts::{
-    Event, Id, ParseFailure, SnapshotId, SourceId, SourceScope, TableName, Timestamp, kv_keys,
+    Event, Id, ParseFailure, SettingEditor, SnapshotId, SourceId, SourceScope, TableName,
+    Timestamp, kv_keys,
 };
 use storage::testing::MemoryTables;
 use storage::{Commit, Tables};
@@ -67,6 +70,7 @@ use investigate::Investigator;
 use investigating::{QueriesInTheLab, check_investigations, waiting_investigations};
 use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue};
 use judging::{Judge, check_verdicts};
+use lateness::{GapsInMemory, check_late_senders, untold_late_senders};
 use promotion::{change_a_parser, check_parsers};
 use repairing::{check_repairs, waiting_repairs};
 use retention::{check_retention, check_unreadable_files, give_up_a_log};
@@ -108,11 +112,12 @@ struct World {
 #[derive(Clone, Copy, Debug)]
 enum Role {
     Endpoint,
-    Stage(LocalStage),
+    Stage(Stage),
     Sweepers,
     SilenceChecker,
     SlowAttackFinder,
     VolumeChecker,
+    LatenessChecker,
     GroupReviewer,
     Investigator,
     ParserRepairer,
@@ -130,11 +135,12 @@ enum Role {
 
 enum Program {
     Endpoint(Endpoint),
-    Stage(LocalStage, Box<dyn Handler>),
+    Stage(Stage, Box<dyn Handler>),
     Sweepers(RawSweeper, InboxSweeper),
     SilenceChecker(SilenceChecker),
     SlowAttackFinder(SlowAttackFinder),
     VolumeChecker(VolumeChecker),
+    LatenessChecker(LatenessChecker),
     GroupReviewer(GroupReviewer),
     Investigator(Investigator),
     ParserRepairer(ParserRepairer),
@@ -172,8 +178,13 @@ struct Run {
 }
 
 impl World {
+    fn editor(&self) -> SettingEditor<'_> {
+        test_editor(&*self.kv, &*self.clock)
+    }
+
     fn new() -> Self {
-        let start = Timestamp::try_from("2026-01-15T10:00:00.000Z").unwrap();
+        // After the newest log, because a log from the future is not stored.
+        let start = Timestamp::try_from("2026-01-15T10:30:00.000Z").unwrap();
         let clock = Arc::new(ManualClock::starting_at(&start));
         Self {
             kv: Arc::new(MemoryKv::new(clock.clone())),
@@ -206,6 +217,12 @@ impl World {
                 role,
                 "volumes",
             ),
+            gaps: disturbed(
+                &Arc::new(GapsInMemory(self.clock.clone())),
+                &chaos,
+                role,
+                "gaps",
+            ),
             queries: disturbed(
                 &Arc::new(QueriesInTheLab::new(self.tables.clone())),
                 &chaos,
@@ -230,6 +247,7 @@ impl World {
             Role::SilenceChecker => Program::SilenceChecker(seams.silence_checker()),
             Role::SlowAttackFinder => Program::SlowAttackFinder(seams.slow_attack_finder()),
             Role::VolumeChecker => Program::VolumeChecker(seams.volume_checker()),
+            Role::LatenessChecker => Program::LatenessChecker(seams.lateness_checker()),
             Role::GroupReviewer => Program::GroupReviewer(seams.group_reviewer()),
             Role::Investigator => Program::Investigator(seams.investigator()),
             Role::ParserRepairer => Program::ParserRepairer(seams.parser_repairer()),
@@ -341,6 +359,7 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
         parse_worker: disturb_stage(real.parse_worker, chaos, role),
         committer: disturb_stage(real.committer, chaos, role),
         detector: disturb_stage(real.detector, chaos, role),
+        detector_for_trials: real.detector_for_trials,
         scorer: disturb_stage(real.scorer, chaos, role),
         group_reviewer: disturb_stage(real.group_reviewer, chaos, role),
         investigator: disturb_stage(real.investigator, chaos, role),
@@ -350,6 +369,7 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
         silence_check: disturb(real.silence_check, chaos, role),
         slow_attack: disturb(real.slow_attack, chaos, role),
         volume_check: disturb(real.volume_check, chaos, role),
+        lateness_check: disturb(real.lateness_check, chaos, role),
         spend_counter: disturb(real.spend_counter, chaos, role),
         record_marker: disturb(real.record_marker, chaos, role),
         parser_promotion: disturb(real.parser_promotion, chaos, role),
@@ -362,7 +382,7 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
 struct Delivery<'a> {
     handler: &'a dyn Handler,
     chaos: &'a Chaos,
-    stage: LocalStage,
+    stage: Stage,
 }
 
 #[async_trait]
@@ -410,8 +430,8 @@ impl Process {
                     stage: *stage,
                 };
                 let finished: Note = match stage {
-                    LocalStage::Batcher => |j, body| j.logs.finished(body),
-                    LocalStage::EventCommitter => |j, body| j.commits.finished(body),
+                    Stage::Batcher => |j, body| j.logs.finished(body),
+                    Stage::EventCommitter => |j, body| j.commits.finished(body),
                     _ => |_, _| {},
                 };
                 let recorded = RecordedHandler {
@@ -434,6 +454,9 @@ impl Process {
             Program::VolumeChecker(checker) => {
                 let _ = checker.check().await;
             }
+            Program::LatenessChecker(checker) => {
+                let _ = checker.check().await;
+            }
             Program::FileMerger(tables) => {
                 let _ = merge_files(&**tables).await;
             }
@@ -444,6 +467,7 @@ impl Process {
                 let _ = investigator.investigate_waiting().await;
             }
             Program::ParserRepairer(repairer) => {
+                let _ = repairer.promoter.apply_settings().await;
                 let _ = repairer.repair_waiting().await;
             }
             Program::Payer(recorder) => pay(recorder, &world.journal.payments).await,
@@ -503,6 +527,13 @@ async fn keep_raw_files_for_a_day(kv: &dyn Kv) {
     kv.put_if_absent(&key, setting, None).await.unwrap();
 }
 
+/// The reviewer is sometimes less sure, so some parsers of AI go live by themselves and others wait for a person.
+async fn let_sure_parsers_go_live(kv: &dyn Kv) {
+    let setting = r#"{"schema_version":1,"scope":{"kind":"global"},"automatic_from":"high"}"#;
+    let key = kv_keys::parser_acceptance(&SourceScope::Global);
+    kv.put_if_absent(&key, setting, None).await.unwrap();
+}
+
 fn source(name: &str) -> SourceId {
     SourceId::try_from(name).unwrap()
 }
@@ -512,8 +543,9 @@ impl Run {
         let world = World::new();
         install_local_settings(&*world.kv).await.unwrap();
         keep_raw_files_for_a_day(&*world.kv).await;
+        let_sure_parsers_go_live(&*world.kv).await;
         expect_senders(&*world.kv).await;
-        set_budgets(&*world.kv).await;
+        set_budgets(&world).await;
         enable_channels(&world).await;
         assign_models(&world).await;
         Self {
@@ -537,12 +569,13 @@ impl Run {
 
     /// Two of each, because a deployment can run more than one.
     fn start_all(&mut self) -> Vec<Process> {
-        let stages = LocalStage::ALL.map(Role::Stage);
+        let stages = Stage::ALL.map(Role::Stage);
         let mut roles = [stages, stages].concat();
         roles.extend([Role::Endpoint, Role::Endpoint, Role::Sweepers]);
         roles.extend([Role::SilenceChecker, Role::SilenceChecker]);
         roles.extend([Role::SlowAttackFinder, Role::SlowAttackFinder]);
         roles.extend([Role::VolumeChecker, Role::VolumeChecker]);
+        roles.extend([Role::LatenessChecker, Role::LatenessChecker]);
         roles.extend([Role::GroupReviewer, Role::GroupReviewer]);
         roles.extend([Role::Investigator, Role::Investigator]);
         roles.extend([Role::ParserRepairer, Role::ParserRepairer]);
@@ -609,13 +642,14 @@ impl Run {
     }
 
     async fn unfinished(&self) -> usize {
-        let inputs = LocalStage::ALL.map(|stage| stage.input(&self.world.queues).waiting());
+        let inputs = Stage::ALL.map(|stage| stage.input(&self.world.queues).waiting());
         inputs.into_iter().sum::<usize>()
             + waiting_reviews(&self.world).await
             + waiting_investigations(&self.world).await
             + waiting_repairs(&self.world).await
             + untold_slow_attacks(&self.world).await
             + untold_volume_changes(&self.world).await
+            + untold_late_senders(&self.world).await
     }
 
     /// All calls of the given processes are mixed with each other.
@@ -689,6 +723,7 @@ impl Run {
         check_silences(&self.world).await;
         check_slow_attacks(&self.world).await;
         check_volumes(&self.world).await;
+        check_late_senders(&self.world).await;
         check_spending(&self.world).await;
         check_alerting(&self.world);
         check_parsers(&self.world).await;
@@ -907,6 +942,7 @@ fn assert_each_is_used(seams: &[String]) {
         SilenceCheck::PROGRAM,
         SlowAttackRule::PROGRAM,
         VolumeCheck::PROGRAM,
+        LatenessCheck::PROGRAM,
         SpendCounter::PROGRAM,
         RecordMarking::PROGRAM,
         ParserPromotion::PROGRAM,

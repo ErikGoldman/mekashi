@@ -33,7 +33,7 @@ pub struct RegisteredModels {
 #[async_trait]
 impl ModelGateway for RegisteredModels {
     async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome> {
-        let candidates = self.assigned(request.purpose).await?;
+        let candidates = self.candidates(request).await?;
         let outcome = self.ask_the_first_that_answers(request, candidates).await?;
         if let ModelOutcome::NoUsableModel { reason } = &outcome {
             self.alert_about_skipped_work(request, reason).await?;
@@ -42,7 +42,7 @@ impl ModelGateway for RegisteredModels {
     }
 
     async fn can_ask(&self, request: &ModelRequest) -> Result<bool> {
-        let candidates = self.assigned(request.purpose).await?;
+        let candidates = self.candidates(request).await?;
         let facts = facts(request, &Question::new(request), &candidates);
         let decision = self.program.ask(&facts).await.map_err(retryable)?;
         let is_possible = decision != ModelDecision::NoUsableModel;
@@ -55,6 +55,13 @@ impl ModelGateway for RegisteredModels {
 }
 
 impl RegisteredModels {
+    async fn candidates(&self, request: &ModelRequest) -> Result<Vec<Candidate>> {
+        let mut candidates = self.assigned(request.purpose).await?;
+        // One model can be registered twice, under two names.
+        candidates.retain(|it| Some(&it.model.model_id) != request.not_by.as_ref());
+        Ok(candidates)
+    }
+
     async fn assigned(&self, task: ModelTask) -> Result<Vec<Candidate>> {
         let key = kv_keys::task_assignment(task);
         let Some(assignment) = find_record::<TaskAssignment>(&*self.kv, &key).await? else {
@@ -144,6 +151,7 @@ impl RegisteredModels {
                 let cost_microusd = self.record(context, model, usage).await;
                 Attempt::Finished(match mismatch(&question.output_schema, &output) {
                     None => ModelOutcome::Completed {
+                        model_id: model.model_id.clone(),
                         output,
                         cost_microusd,
                     },

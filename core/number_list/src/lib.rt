@@ -1,0 +1,33 @@
+//! A list of numbers inside a question.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use messages::{split_u32, split_u64};
+
+/// Takes the count and then the numbers.
+pub fn split_numbers(bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
+    ensures { specs.ReadsOne specs.numbers_bytes specs.NumbersFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_numbers(count, bytes)
+}
+
+fn read_numbers(count: u32, bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
+    ensures { specs.ReadsList specs.number_bytes specs.NumberFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (number, after) = read_number(rest)?;
+        all.push(number);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_number(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures { specs.ReadsOne specs.number_bytes specs.NumberFits bytes.now result }
+{
+    split_u64(bytes)
+}

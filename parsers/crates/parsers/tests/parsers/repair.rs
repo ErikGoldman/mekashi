@@ -7,23 +7,24 @@ use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
 use parsers::{
     Candidate, ParserPromoter, ParserRepairer, RepairReport, UnreadLogs, parser_tests,
-    unread_logs_of, versions,
+    unread_logs_of, versions, waiting_proposals,
 };
 use serde_json::{Value, json};
-use siem_contracts::interfaces::{BlobPage, BlobStore, Kv, Queue, SendFailure};
-use siem_contracts::settings::find_with_version;
+use siem_contracts::interfaces::{BlobPage, BlobStore, Kv, ModelGateway, Queue, SendFailure};
+use siem_contracts::settings::{find_with_version, save_record};
 use siem_contracts::testing::{
     FakeBudget, FakeModelGateway, FaultTiming, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue,
 };
 use siem_contracts::{
-    ActiveParser, Alert, BlobPath, ErrorKind, Microusd, ModelTask, Result, SourceId, Timestamp,
-    kv_keys,
+    ActiveParser, Alert, BlobPath, ErrorKind, Microusd, ModelOutcome, ModelRequest, ModelTask,
+    ParserAcceptanceSetting, ParserProposal, Result, SourceId, SourceScope, kv_keys,
 };
 
+use crate::promotion::person;
 use crate::sandbox::sandbox;
 use crate::stores::{Stores, TIME_LIMIT, record, take_all};
 
-const SOURCE: &str = "app";
+pub const SOURCE: &str = "app";
 const HALF_AN_HOUR_MS: i64 = 30 * 60 * 1000;
 const READS_LOGINS: &str = r"^login (?P<text>\w+)$";
 const READS_ALL: &str = r"^(login|logout) (?P<text>\w+)$";
@@ -49,28 +50,30 @@ fn proposal(pattern: &str, expected_message: &str) -> Value {
         "action": "propose",
         "program": program(pattern),
         "expectations": [{ "sample": 0, "events": 1, "fields": [field] }],
+        "answer_to_reviewer": "",
     })
 }
 
-fn source() -> SourceId {
+pub fn source() -> SourceId {
     SOURCE.parse().unwrap()
 }
 
-struct Repair {
-    stores: Arc<Stores>,
-    clock: Arc<ManualClock>,
-    model: Arc<FakeModelGateway>,
+pub struct Repair {
+    pub stores: Arc<Stores>,
+    pub clock: Arc<ManualClock>,
+    pub model: Arc<FakeModelGateway>,
     alerts: Arc<MemoryQueue>,
-    repairer: ParserRepairer,
+    pub repairer: ParserRepairer,
 }
 
 impl Repair {
     /// The source has a parser that reads only logins.
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let stores = Arc::new(Stores::new().await);
         stores.set_parser(SOURCE, 1, &program(READS_LOGINS)).await;
-        let now = Timestamp::try_from("2026-01-16T09:00:00.000Z").unwrap();
-        let clock = Arc::new(ManualClock::starting_at(&now));
+        let clock = stores.clock.clone();
+        // A day after the logs.
+        clock.advance_ms(33 * 60 * 60 * 1000);
         let model = Arc::new(FakeModelGateway::new(Arc::<FakeBudget>::default()));
         let alerts = Arc::<MemoryQueue>::default();
         let promoter = ParserPromoter {
@@ -99,7 +102,7 @@ impl Repair {
         }
     }
 
-    async fn receive(&self, bodies: &[&str]) {
+    pub async fn receive(&self, bodies: &[&str]) {
         let records = (0..)
             .zip(bodies)
             .map(|(number, body)| record(SOURCE, &format!("r-{number}"), body.as_bytes()));
@@ -107,46 +110,92 @@ impl Repair {
         self.stores.run_worker().await;
     }
 
-    fn plan(&self, answer: Value) {
+    pub fn plan(&self, answer: Value) {
         let output = serde_json::from_value(json!({ "answer": answer })).unwrap();
         self.model
             .plan_output(ModelTask::ParserRepair, output, Microusd(1));
     }
 
-    async fn repair(&self) -> RepairReport {
+    pub fn plan_review(&self, review: Value) {
+        let output = serde_json::from_value(json!({ "review": review })).unwrap();
+        self.model
+            .plan_output(ModelTask::ParserReview, output, Microusd(1));
+    }
+
+    /// The source is one that needs a person less often than the others.
+    pub async fn accept_from(&self, confidence: &str) {
+        let setting = json!({
+            "schema_version": 1,
+            "scope": { "kind": "source", "source_id": SOURCE },
+            "automatic_from": confidence,
+        });
+        let setting: ParserAcceptanceSetting = serde_json::from_value(setting).unwrap();
+        let key = kv_keys::parser_acceptance(&SourceScope::Source(source()));
+        save_record(&*self.stores.kv, &key, &setting).await.unwrap();
+    }
+
+    async fn waiting(&self) -> Vec<ParserProposal> {
+        waiting_proposals(&*self.stores.kv, &source())
+            .await
+            .unwrap()
+    }
+
+    /// What the model saw with question `number`.
+    pub fn shown(&self, number: usize) -> String {
+        let requests = self.model.requests();
+        let entries = requests[number].input.untrusted.iter();
+        let texts: Vec<_> = entries
+            .map(|it| format!("{}: {}", *it.label, it.content))
+            .collect();
+        texts.join("\n")
+    }
+
+    pub async fn repair(&self) -> RepairReport {
         self.repairer.repair_waiting().await.unwrap()
     }
 
-    async fn unread(&self) -> Option<UnreadLogs> {
+    pub async fn unread(&self) -> Option<UnreadLogs> {
         unread_logs_of(&*self.stores.kv, &source()).await.unwrap()
     }
 
-    async fn active(&self) -> ActiveParser {
+    pub async fn active(&self) -> ActiveParser {
         let all = versions(&*self.stores.kv, &source()).await.unwrap();
         all.into_iter().next().unwrap()
     }
 
-    async fn alerts(&self) -> Vec<Alert> {
+    pub async fn alerts(&self) -> Vec<Alert> {
         take_all(&self.alerts).await
     }
 
     async fn promote_by_hand(&self, pattern: &str) {
-        let candidate = Candidate {
-            source_id: source(),
-            program: program(pattern).parse().unwrap(),
-            new_tests: Vec::new(),
-            written_by_ai: false,
-        };
-        let report = self.repairer.promoter.promote(&candidate).await.unwrap();
-        assert!(report.promotion_seq.is_some(), "{report:?}");
+        promote_by_hand(&self.repairer.promoter, pattern).await;
     }
 }
 
-const UP_TO_DATE: RepairReport = RepairReport {
+async fn promote_by_hand(promoter: &ParserPromoter, pattern: &str) {
+    let candidate = Candidate {
+        source_id: source(),
+        program: program(pattern).parse().unwrap(),
+        new_tests: Vec::new(),
+        written_by_ai: false,
+    };
+    let report = promoter.promote(&candidate, None).await.unwrap();
+    assert!(report.promotion_seq.is_some(), "{report:?}");
+}
+
+pub fn agrees(confidence: &str) -> Value {
+    json!({ "action": "agree", "confidence": confidence, "remarks": "look at the user" })
+}
+
+fn objects() -> Value {
+    json!({ "action": "object", "objections": ["the action is missing"] })
+}
+
+pub const UP_TO_DATE: RepairReport = RepairReport {
     up_to_date: 1,
     still_waiting: 0,
 };
-const WAITING: RepairReport = RepairReport {
+pub const WAITING: RepairReport = RepairReport {
     up_to_date: 0,
     still_waiting: 1,
 };
@@ -159,7 +208,9 @@ async fn a_repaired_parser_reads_the_old_logs_again() {
     assert_eq!((unread.oldest_seq, unread.causes.len()), (1, 1));
     repair.stores.output().await;
 
+    repair.accept_from("high").await;
     repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(agrees("high"));
     assert_eq!(repair.repair().await, UP_TO_DATE);
 
     let active = repair.active().await;
@@ -181,29 +232,26 @@ async fn a_repaired_parser_reads_the_old_logs_again() {
 
     let alerts = repair.alerts().await;
     assert_eq!(alerts.len(), 1);
-    assert_eq!(alerts[0].title.as_str(), "app has a new parser");
+    assert_eq!(
+        alerts[0].title.as_str(),
+        "app has a new version of its parser"
+    );
     assert!(alerts[0].body.contains("AI wrote it"));
     assert_eq!(repair.repair().await, RepairReport::default());
 }
 
 #[tokio::test]
-async fn a_model_hears_what_was_wrong_and_gives_up_after_three_tries() {
+async fn a_model_hears_what_was_wrong_and_gives_up_after_four_tries() {
     let repair = Repair::new().await;
     repair.receive(&["logout bob"]).await;
     repair.plan(json!({ "action": "something else" }));
     repair.plan(proposal(r"^nothing (?P<text>\w+)$", "bob"));
+    repair.plan(proposal(r"^nothing (?P<text>\w+)$", "bob"));
     repair.plan(proposal(READS_ALL, "alice"));
     assert_eq!(repair.repair().await, WAITING);
 
-    let questions = repair.model.requests();
-    assert_eq!(questions.len(), 3);
-    let shown = |number: usize| {
-        let entries = questions[number].input.untrusted.iter();
-        entries
-            .map(|it| it.content.clone())
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    assert_eq!(repair.model.requests().len(), 4);
+    let shown = |number: usize| repair.shown(number);
     assert!(shown(0).contains("logout bob"));
     assert!(!shown(0).contains("alice"));
     assert!(!shown(1).contains("refused"));
@@ -222,8 +270,158 @@ async fn a_model_hears_what_was_wrong_and_gives_up_after_three_tries() {
 
     repair.clock.advance_ms(HALF_AN_HOUR_MS);
     assert_eq!(repair.repair().await, WAITING);
-    assert_eq!(repair.model.requests().len(), 3, "it was asked again");
+    assert_eq!(repair.model.requests().len(), 4, "it was asked again");
     assert_eq!(repair.alerts().await, []);
+}
+
+/// The author hears the objection, and the reviewer hears the answer.
+#[tokio::test]
+async fn the_author_and_the_reviewer_talk_until_they_agree() {
+    let repair = Repair::new().await;
+    repair.accept_from("medium").await;
+    repair.receive(&["logout bob"]).await;
+    repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(objects());
+    let mut answer = proposal(READS_ALL, "bob");
+    answer["answer_to_reviewer"] = "OCSF has no place for it".into();
+    repair.plan(answer);
+    repair.plan_review(agrees("medium"));
+    assert_eq!(repair.repair().await, UP_TO_DATE);
+    assert_eq!(repair.active().await.promotion_seq.get(), 2);
+
+    let requests = repair.model.requests();
+    let tasks: Vec<_> = requests.iter().map(|it| it.purpose).collect();
+    let (author, reviewer) = (ModelTask::ParserRepair, ModelTask::ParserReview);
+    assert_eq!(tasks, [author, reviewer, author, reviewer]);
+    assert_eq!(requests[1].not_by.as_ref().unwrap().as_str(), "planned");
+    assert!(repair.shown(1).contains("events of sample 0"));
+    assert!(!repair.shown(1).contains("your last objections"));
+    assert!(repair.shown(2).contains("the action is missing"));
+    assert!(repair.shown(3).contains("the action is missing"));
+    assert!(repair.shown(3).contains("OCSF has no place for it"));
+}
+
+#[tokio::test]
+async fn a_parser_waits_for_a_person_if_the_reviewer_is_not_sure_enough() {
+    for (setting, confidence) in [
+        (None, "high"),
+        (Some("never"), "high"),
+        (Some("high"), "medium"),
+        (Some("medium"), "low"),
+    ] {
+        let repair = Repair::new().await;
+        if let Some(setting) = setting {
+            repair.accept_from(setting).await;
+        }
+        repair.receive(&["logout bob"]).await;
+        repair.plan(proposal(READS_ALL, "bob"));
+        repair.plan_review(agrees(confidence));
+        assert_eq!(repair.repair().await, WAITING);
+        assert_eq!(repair.active().await.promotion_seq.get(), 1, "{setting:?}");
+        let waiting = repair.waiting().await;
+        let review = waiting[0].review.as_ref().unwrap();
+        assert!(review.agrees);
+        assert_eq!(review.confidence.to_string(), confidence);
+        assert_eq!(review.remarks, "look at the user");
+        let alerts = repair.alerts().await;
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(
+            alerts[0].title.as_str(),
+            "A new parser for app waits for you"
+        );
+        assert!(!alerts[0].body.contains("bob"));
+
+        repair.clock.advance_ms(HALF_AN_HOUR_MS);
+        assert_eq!(repair.repair().await, WAITING);
+        assert_eq!(repair.model.requests().len(), 2, "it was asked again");
+    }
+}
+
+/// Even if every agreement would be enough.
+#[tokio::test]
+async fn a_parser_waits_for_a_person_if_the_reviewer_never_agrees_or_never_answers() {
+    let repair = Repair::new().await;
+    repair.accept_from("low").await;
+    repair.receive(&["logout bob"]).await;
+    for _ in 0..4 {
+        repair.plan(proposal(READS_ALL, "bob"));
+        repair.plan_review(objects());
+    }
+    assert_eq!(repair.repair().await, WAITING);
+    assert_eq!(repair.model.requests().len(), 8);
+    let waiting = repair.waiting().await;
+    let review = waiting[0].review.as_ref().unwrap();
+    assert!(!review.agrees);
+    assert_eq!(review.remarks, "- the action is missing");
+    assert_eq!(repair.active().await.promotion_seq.get(), 1);
+
+    let unreadable = json!({ "action": "agree", "confidence": "certain", "remarks": "" });
+    for review in [None, Some(unreadable)] {
+        let repair = Repair::new().await;
+        repair.accept_from("low").await;
+        repair.receive(&["logout bob"]).await;
+        repair.plan(proposal(READS_ALL, "bob"));
+        match review {
+            Some(review) => repair.plan_review(review),
+            None => repair.model.remove_models(ModelTask::ParserReview),
+        }
+        assert_eq!(repair.repair().await, WAITING);
+        assert_eq!(repair.waiting().await[0].review, None);
+        assert_eq!(repair.active().await.promotion_seq.get(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_person_accepts_or_rejects_a_waiting_parser() {
+    let repair = Repair::new().await;
+    repair.receive(&["logout bob"]).await;
+    repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(agrees("high"));
+    assert_eq!(repair.repair().await, WAITING);
+    let promoter = &repair.repairer.promoter;
+    let fingerprint = repair.waiting().await[0].fingerprint.clone();
+
+    let report = promoter
+        .accept_proposal(&source(), &fingerprint, &person())
+        .await;
+    assert!(report.unwrap().promotion_seq.is_some());
+    let active = repair.active().await;
+    assert_eq!(active.written_by_ai, Some(true));
+    assert_eq!(active.promoted_by, Some(person()));
+    assert_eq!(repair.waiting().await, [], "it is live");
+    let again = promoter
+        .accept_proposal(&source(), &fingerprint, &person())
+        .await;
+    assert!(again.is_err(), "it went live twice");
+    repair.clock.advance_ms(HALF_AN_HOUR_MS);
+    assert_eq!(repair.repair().await, UP_TO_DATE);
+    repair.stores.run_worker().await;
+    assert_eq!(repair.unread().await, None);
+
+    let repair = Repair::new().await;
+    repair.receive(&["logout bob"]).await;
+    repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(agrees("high"));
+    assert_eq!(repair.repair().await, WAITING);
+    let promoter = &repair.repairer.promoter;
+    for _ in 0..2 {
+        let rejected = promoter.reject_proposal(&source(), &fingerprint).await;
+        rejected.unwrap();
+    }
+    assert_eq!(repair.waiting().await, []);
+    assert!(repair.unread().await.is_some(), "the logs were forgotten");
+}
+
+#[tokio::test]
+async fn a_waiting_parser_is_outdated_once_another_one_is_live() {
+    let repair = Repair::new().await;
+    repair.receive(&["logout bob"]).await;
+    repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(agrees("high"));
+    assert_eq!(repair.repair().await, WAITING);
+    assert_eq!(repair.waiting().await.len(), 1);
+    repair.promote_by_hand(READS_ALL).await;
+    assert_eq!(repair.waiting().await, []);
 }
 
 #[tokio::test]
@@ -259,7 +457,9 @@ async fn a_hopeless_log_does_not_stop_the_repair_of_others() {
     };
     let mut answer = proposal(READS_ALL, expected);
     answer["program"] = reads_everything.into();
+    repair.accept_from("low").await;
     repair.plan(answer);
+    repair.plan_review(agrees("low"));
     assert_eq!(repair.repair().await, UP_TO_DATE);
     assert_eq!(repair.active().await.promotion_seq.get(), 2);
 }
@@ -292,10 +492,32 @@ async fn a_new_parser_that_fails_too_is_repaired_next() {
     assert_eq!((unread.oldest_seq, unread.newest_seq), (2, 2));
 
     repair.clock.advance_ms(HALF_AN_HOUR_MS);
-    repair.plan(proposal(r"^\w+ (?P<text>\w+)$", "now"));
+    repair.accept_from("high").await;
+    repair.plan(proposal(r"^(login|logout|restart) (?P<text>\w+)$", "now"));
+    repair.plan_review(agrees("high"));
     assert_eq!(repair.repair().await, UP_TO_DATE);
     repair.stores.run_worker().await;
     assert_eq!(repair.unread().await, None);
+}
+
+/// The model says that this is all, and only the log itself shows that it is not.
+#[tokio::test]
+async fn a_model_cannot_leave_out_a_part_of_a_log() {
+    const FORGETS_WHAT_HAPPENED: &str = r"^\w+ (?P<text>\w+)$";
+    let repair = Repair::new().await;
+    repair.receive(&["logout bob"]).await;
+    for _ in 0..4 {
+        repair.plan(proposal(FORGETS_WHAT_HAPPENED, "bob"));
+    }
+    assert_eq!(repair.repair().await, WAITING);
+    assert_eq!(repair.active().await.promotion_seq.get(), 1);
+    let cause = &repair.unread().await.unwrap().causes[0];
+    let reason = cause.given_up.as_ref().unwrap();
+    assert!(reason.contains("nothing left out"), "{reason}");
+    assert!(reason.ends_with("does not name them: logout"), "{reason}");
+
+    // A person may.
+    repair.promote_by_hand(FORGETS_WHAT_HAPPENED).await;
 }
 
 #[tokio::test]
@@ -326,7 +548,9 @@ async fn a_large_log_is_left_to_a_person() {
 async fn a_source_still_waits_if_nobody_could_be_told() {
     let repair = Repair::new().await;
     repair.receive(&["logout bob"]).await;
+    repair.accept_from("high").await;
     repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(agrees("high"));
     repair
         .alerts
         .faults
@@ -335,7 +559,7 @@ async fn a_source_still_waits_if_nobody_could_be_told() {
     assert!(repair.unread().await.is_some());
     repair.clock.advance_ms(HALF_AN_HOUR_MS);
     assert_eq!(repair.repair().await, UP_TO_DATE);
-    assert_eq!(repair.model.requests().len(), 1);
+    assert_eq!(repair.model.requests().len(), 2);
     assert_eq!(repair.alerts().await.len(), 1);
 }
 
@@ -379,6 +603,46 @@ impl BlobStore for PromotesMeanwhile {
     async fn list(&self, prefix: &str, page: Option<&str>, limit: usize) -> Result<BlobPage> {
         self.inner.list(prefix, page, limit).await
     }
+}
+
+/// A person puts a parser live while the reviewer reads the one of the author.
+struct DecidesMeanwhile {
+    inner: Arc<FakeModelGateway>,
+    promoter: Arc<ParserPromoter>,
+}
+
+#[async_trait]
+impl ModelGateway for DecidesMeanwhile {
+    async fn complete(&self, request: &ModelRequest) -> Result<ModelOutcome> {
+        if request.purpose == ModelTask::ParserReview {
+            promote_by_hand(&self.promoter, READS_ALL).await;
+        }
+        self.inner.complete(request).await
+    }
+
+    async fn can_ask(&self, request: &ModelRequest) -> Result<bool> {
+        self.inner.can_ask(request).await
+    }
+}
+
+/// The model has not seen the parser of the person, so it must not replace it.
+#[tokio::test]
+async fn a_parser_of_a_person_is_never_replaced_by_one_that_was_made_from_an_older_one() {
+    let mut repair = Repair::new().await;
+    repair.repairer.models = Arc::new(DecidesMeanwhile {
+        inner: repair.model.clone(),
+        promoter: repair.repairer.promoter.clone(),
+    });
+    repair.accept_from("low").await;
+    repair.receive(&["logout bob"]).await;
+    repair.plan(proposal(READS_ALL, "bob"));
+    repair.plan_review(agrees("high"));
+    assert_eq!(repair.repair().await, WAITING);
+    let active = repair.active().await;
+    assert_eq!(active.promotion_seq.get(), 2);
+    assert_eq!(active.written_by_ai, None);
+    repair.clock.advance_ms(HALF_AN_HOUR_MS);
+    assert_eq!(repair.repair().await, UP_TO_DATE);
 }
 
 /// The worker reads the raw files again before the repairer has told people about it.

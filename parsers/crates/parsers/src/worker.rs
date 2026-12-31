@@ -7,8 +7,9 @@ use siem_contracts::decisions::{Parsing, StageProgram};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::settings::find_record;
-use siem_contracts::{ActiveParser, Id, InterfaceError, SourceId, kv_keys};
+use siem_contracts::{ActiveParser, EventSettings, Id, InterfaceError, SourceId, kv_keys};
 
+use crate::event_settings::AllEventSettings;
 use crate::parse_services::ParseServices;
 use crate::record_marker::RecordMarker;
 use crate::sandbox::{RecordResult, Sandbox, SandboxedParser};
@@ -41,6 +42,7 @@ pub struct CompiledParsers(Mutex<HashMap<SourceId, Arc<ParserVersion>>>);
 pub(crate) struct ParserVersion {
     pub parser_id: Id,
     pub promotion_seq: u64,
+    pub settings: EventSettings,
     /// The error says why no record can be parsed.
     pub parser: Result<SandboxedParser, String>,
 }
@@ -52,14 +54,17 @@ impl ParserVersion {
         Ok(Self {
             parser_id: parser.parser_id.clone(),
             promotion_seq: parser.promotion_seq.get(),
+            settings: parser.settings.clone(),
             parser: compiled.map_err(|report| format!("the parser does not compile: {report}")),
         })
     }
 
-    pub fn none() -> Self {
+    /// For a source without a parser.
+    pub fn none(settings: EventSettings) -> Self {
         Self {
             parser_id: Id::try_from("none").expect("a valid ID"),
             promotion_seq: 0,
+            settings,
             parser: Err("the source has no parser".to_owned()),
         }
     }
@@ -97,7 +102,9 @@ impl ParseWorker {
     ) -> Result<Arc<ParserVersion>, InterfaceError> {
         let key = kv_keys::active_parser(source_id);
         let Some(active) = find_record::<ActiveParser>(&*self.kv, &key).await? else {
-            return Ok(Arc::new(ParserVersion::none()));
+            // Nothing is read, so nothing depends on them.
+            let settings = AllEventSettings::load(&*self.kv).await?.of(source_id);
+            return Ok(Arc::new(ParserVersion::none(settings)));
         };
         let promotion_seq = active.promotion_seq.get();
         let known = self.compiled.0.lock().unwrap().get(source_id).cloned();

@@ -1,0 +1,119 @@
+use messages::{split_u32, split_u64};
+
+/// The question. `ChangeFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts {
+    pub base: u64,
+    pub head: u64,
+    pub new_snapshot: u64,
+    pub last_sequence: u64,
+    pub last_updated: u64,
+    pub now: u64,
+    pub known_files: u32,
+    pub snapshots: Vec<u64>,
+    pub manifests: Vec<Manifest>,
+}
+
+/// A list of data files. How many the table has now, and how many of these leave it.
+#[derive(Clone, Copy)]
+pub struct Manifest {
+    pub live: u32,
+    pub leaving: u32,
+}
+
+/// All fields with one number.
+#[derive(Clone, Copy)]
+struct Numbers {
+    base: u64,
+    head: u64,
+    new_snapshot: u64,
+    last_sequence: u64,
+    last_updated: u64,
+    now: u64,
+    known_files: u32,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (it, bytes) = read_numbers(bytes)?;
+    let (snapshots, bytes) = read_snapshots(bytes)?;
+    let manifests = read_manifests(bytes)?;
+    Some(Facts {
+        base: it.base,
+        head: it.head,
+        new_snapshot: it.new_snapshot,
+        last_sequence: it.last_sequence,
+        last_updated: it.last_updated,
+        now: it.now,
+        known_files: it.known_files,
+        snapshots,
+        manifests,
+    })
+}
+
+fn read_numbers(bytes: &[u8]) -> Option<(Numbers, &[u8])>
+    ensures { specs.ReadsOne specs.numbers_bytes specs.NumbersFit bytes.now result }
+{
+    let (base, bytes) = split_u64(bytes)?;
+    let (head, bytes) = split_u64(bytes)?;
+    let (new_snapshot, bytes) = split_u64(bytes)?;
+    let (last_sequence, bytes) = split_u64(bytes)?;
+    let (last_updated, bytes) = split_u64(bytes)?;
+    let (now, bytes) = split_u64(bytes)?;
+    let (known_files, bytes) = split_u32(bytes)?;
+    Some((Numbers { base, head, new_snapshot, last_sequence, last_updated, now, known_files }, bytes))
+}
+
+fn read_snapshots(bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
+    ensures { specs.ReadsOne specs.snapshots_bytes specs.SnapshotsFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_each_snapshot(count, bytes)
+}
+
+fn read_each_snapshot(count: u32, bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
+    ensures { specs.ReadsList specs.u64_bytes specs.FitsU64 count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (snapshot, after) = split_u64(rest)?;
+        all.push(snapshot);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+/// The last part of the question.
+fn read_manifests(bytes: &[u8]) -> Option<Vec<Manifest>>
+    ensures { specs.ReadsManifests bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    let (manifests, rest) = read_each_manifest(count, bytes)?;
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(manifests)
+}
+
+fn read_each_manifest(count: u32, bytes: &[u8]) -> Option<(Vec<Manifest>, &[u8])>
+    ensures { specs.ReadsList specs.manifest_bytes specs.ManifestFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (manifest, after) = read_manifest(rest)?;
+        all.push(manifest);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_manifest(bytes: &[u8]) -> Option<(Manifest, &[u8])>
+    ensures { specs.ReadsOne specs.manifest_bytes specs.ManifestFits bytes.now result }
+{
+    let (live, bytes) = split_u32(bytes)?;
+    let (leaving, bytes) = split_u32(bytes)?;
+    Some((Manifest { live, leaving }, bytes))
+}

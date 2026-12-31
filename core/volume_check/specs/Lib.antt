@@ -15,8 +15,8 @@ use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.core.specs.Numbers.Bits use little_endian
 pub from Rattle.findings.specs use Finding, FindingFits, finding_bytes, judge
-from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes
-pub from Rattle.messages.specs use ReadsList, ReadsOne
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.number_list.specs use NumbersFit, numbers_bytes
 pub from Rattle.volume_check.types use facts-Facts as Facts
 
 -- ---- The rule
@@ -53,17 +53,11 @@ decide facts = cond (eqb (judged facts) 2 && not (is_drop facts)) 3 (judged fact
 
 -- ---- The bytes of a request
 
-abbrev pub number_bytes : ℕ → List ℕ
-number_bytes number = little_endian 8 number
-
-abbrev pub NumberFits : ℕ → Type 0
-NumberFits number = number < 2 ^ 64
-
 abbrev pub past_bytes : (usual : List ℕ) → Option Finding → List ℕ
-past_bytes usual finding = little_endian 4 (length usual) ++ (all_bytes number_bytes usual ++ finding_bytes finding)
+past_bytes usual finding = numbers_bytes usual ++ finding_bytes finding
 
 abbrev pub PastFits : (usual : List ℕ) → Option Finding → Type 0
-PastFits usual finding = (length usual < 2 ^ 32) × All NumberFits usual × FindingFits finding
+PastFits usual finding = NumbersFit usual × FindingFits finding
 
 abbrev pub facts_bytes : Facts → List ℕ
 facts_bytes facts =

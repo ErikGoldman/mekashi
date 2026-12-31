@@ -1,0 +1,52 @@
+-- What follows for the rows that a commit replaces.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleOwnership.References use RefValue
+from Rattle.row_search.specs use Bounds, choose, is_before, may_hold, may_hold_any
+
+abbrev pub Has : (wanted : List (RefValue (List ℕ))) → (key : List ℕ) → Type 0
+Has [] _ = ⊥
+Has (first ∷ rest) key = (first.now ≡ key) ⊎ Has rest key
+
+-- The bounds of a file say nothing, or they are true for the key of each of its rows.
+abbrev pub IsWithin : Bounds → (key : List ℕ) → Type 0
+IsWithin file key =
+    file.are_known ≡ true → (is_before key file.lowest.now ≡ false) × (is_before file.highest.now key ≡ false)
+
+it_may_hold : (file : Bounds) (key : List ℕ) → IsWithin file key → (known : Bool) → file.are_known ≡ known
+    → may_hold key file ≡ true
+it_may_hold file key within true is = grind (within is, is)
+it_may_hold file key within false is = grind (is)
+
+-- A file with a wanted row is read. So a commit cannot leave an old row of a raw file behind.
+pub a_file_with_a_wanted_row_is_read : (wanted : List (RefValue (List ℕ))) (file : Bounds) (key : List ℕ)
+    → Has wanted key → IsWithin file key → may_hold_any wanted file ≡ true
+a_file_with_a_wanted_row_is_read [] _ _ wrong _ = absurd wrong
+a_file_with_a_wanted_row_is_read (first ∷ rest) file key (inl same) within =
+    grind (ap (λ it. may_hold it file) same, it_may_hold file key within _ refl)
+a_file_with_a_wanted_row_is_read (first ∷ rest) file key (inr later) within =
+    grind (a_file_with_a_wanted_row_is_read rest file key later within)
+
+-- The answer has one byte for each file, in the same order.
+pub each_file_has_its_byte : (wanted : List (RefValue (List ℕ))) (before after : List Bounds) (file : Bounds)
+    → choose wanted (before ++ (file ∷ after))
+      ≡ choose wanted before ++ (cond (may_hold_any wanted file) 1 0 ∷ choose wanted after)
+each_file_has_its_byte _ [] _ _ = refl
+each_file_has_its_byte wanted (first ∷ before) after file =
+    ap (λ it. cond (may_hold_any wanted first) 1 0 ∷ it) (each_file_has_its_byte wanted before after file)
+
+-- A key can be equal to a bound.
+pub nothing_is_before_itself : (key : List ℕ) → is_before key key ≡ false
+nothing_is_before_itself [] = refl
+nothing_is_before_itself (byte ∷ rest) = grind (nothing_is_before_itself rest)

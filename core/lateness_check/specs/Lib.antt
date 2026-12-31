@@ -1,0 +1,92 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.number_list.specs use NumbersFit, numbers_bytes
+pub from Rattle.lateness_check.types use facts-Facts as Facts
+
+-- ---- The rule
+
+-- A gap is how old the newest log of an hour was when it arrived.
+abbrev pub are_all_late : (limit : ℕ) → List ℕ → Bool
+are_all_late _ [] = true
+are_all_late limit (gap ∷ gaps) = leb limit gap && are_all_late limit gaps
+
+abbrev pub is_step_up : (low high step : ℕ) → Bool
+is_step_up low high step = leb low high && leb step (high - low)
+
+abbrev pub is_near : (first step gap : ℕ) → Bool
+is_near first step gap = not (is_step_up first gap step) && not (is_step_up gap first step)
+
+abbrev pub are_all_near : (first step : ℕ) → List ℕ → Bool
+are_all_near _ _ [] = true
+are_all_near first step (gap ∷ gaps) = is_near first step gap && are_all_near first step gaps
+
+abbrev pub first_of : List ℕ → ℕ
+first_of gaps = get_or gaps 0 0
+
+abbrev pub last_of : List ℕ → ℕ
+last_of gaps = get_or gaps (length gaps - 1) 0
+
+-- 2: always by about the same. 3: more and more. 4: less and less, so it will be up to date. 5: now more, now less.
+abbrev pub kind_between : (first last step : ℕ) → List ℕ → ℕ
+kind_between first last step gaps =
+    cond (are_all_near first step gaps) 2 (cond (is_step_up first last step) 3 (cond (is_step_up last first step) 4 5))
+
+abbrev pub kind : (step : ℕ) → List ℕ → ℕ
+kind step gaps = kind_between (first_of gaps) (last_of gaps) step gaps
+
+-- 0: it was up to date at least once, or it sent nothing. 1: too early to say.
+abbrev pub decide : Facts → ℕ
+decide facts =
+    cond (eqb (length facts.gaps) 0 || not (are_all_late facts.limit facts.gaps)) 0
+      (cond (ltb (length facts.gaps) facts.least_hours) 1
+        (kind facts.step facts.gaps))
+
+-- ---- The bytes of a request
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    little_endian 8 facts.limit ++ (little_endian 8 facts.least_hours ++ (little_endian 8 facts.step
+    ++ numbers_bytes facts.gaps))
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    (facts.limit < 2 ^ 64) × (facts.least_hours < 2 ^ 64) × (facts.step < 2 ^ 64) × NumbersFit facts.gaps
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ [ decide facts ]
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsGaps : List ℕ → Option (List ℕ) → Type 0
+ReadsGaps bytes (Some gaps) = NumbersFit gaps × (bytes ≡ numbers_bytes gaps)
+ReadsGaps bytes None = (gaps : List ℕ) → NumbersFit gaps → bytes ≢ numbers_bytes gaps
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

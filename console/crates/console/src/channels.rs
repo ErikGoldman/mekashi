@@ -1,6 +1,8 @@
 use siem_contracts::interfaces::{Kv, Secrets, Webhooks};
-use siem_contracts::settings::{all_records, save_record};
-use siem_contracts::{Alert, AlertChannel, InterfaceError, Result, kv_keys};
+use siem_contracts::settings::all_records;
+use siem_contracts::{
+    Alert, AlertChannel, InterfaceError, Result, SettingEditor, SettingName, kv_keys,
+};
 
 use crate::payload::{self, UnknownPlaceholder};
 
@@ -19,12 +21,14 @@ pub async fn channels(kv: &dyn Kv) -> Result<Vec<AlertChannel>> {
 
 /// The secrets that the channel names must exist already.
 pub async fn save_channel(
-    kv: &dyn Kv,
+    editor: &SettingEditor<'_>,
     channel: &AlertChannel,
 ) -> std::result::Result<(), ChannelError> {
     payload::check(&channel.payload)?;
     let key = kv_keys::alert_channel(&channel.channel_id);
-    Ok(save_record(kv, &key, channel).await?)
+    Ok(editor
+        .save(SettingName::AlertChannel, &key, channel)
+        .await?)
 }
 
 /// Succeeds only if the channel accepted the alert.

@@ -1,0 +1,178 @@
+//! Gives the stages of the pipeline what they need on AWS.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use aws_adapters::{DynamoKv, QueueSettings, S3BlobStore, SecretsManager, SqsQueue, tables_in};
+use aws_config::SdkConfig;
+use decision_programs::ProgramClient;
+use detect::{QueriedEvents, starter_rules};
+use ingest::Endpoint;
+use pipeline::{
+    Job, Jobs, PROGRAM_TIME_LIMIT, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
+    WEBHOOK_TIME_LIMIT, iceberg_tables, model_providers, parser_sandbox,
+};
+use siem_contracts::interfaces::Queue;
+use siem_contracts::{Microusd, Result, SystemClock};
+use storage::{DuckDbEngine, StoragePlace, WorkerSettings};
+use webhooks::HttpWebhooks;
+
+mod new_source;
+mod receive;
+
+pub use new_source::new_source;
+pub use receive::receive;
+
+const WAIT_FOR_MORE: Duration = Duration::from_secs(10);
+const PAUSE_AFTER_AN_ERROR: Duration = Duration::from_secs(2);
+
+/// Where the data is. Each can also be an environment variable, because a container gets its settings from there.
+#[derive(Clone, Debug, clap::Args)]
+pub struct Places {
+    /// Holds the raw files and the tables.
+    #[arg(long, env = "SIEM_BUCKET")]
+    pub bucket: String,
+    /// The DynamoDB table.
+    #[arg(long, env = "SIEM_TABLE")]
+    pub table: String,
+    /// Stands before the name of each queue, such as `siem_` in `siem_parsed` and `siem_parsed_dead`.
+    #[arg(long, env = "SIEM_QUEUE_PREFIX")]
+    pub queue_prefix: String,
+}
+
+/// What the stages and the jobs need.
+#[derive(Clone, Debug, clap::Args)]
+pub struct AwsSettings {
+    #[command(flatten)]
+    pub places: Places,
+    /// Stands before the name of each secret, such as `siem/`.
+    #[arg(long, env = "SIEM_SECRET_PREFIX")]
+    pub secret_prefix: String,
+    /// The Python program that runs the queries.
+    #[arg(long, env = "SIEM_STORAGE_WORKER")]
+    pub storage_worker: PathBuf,
+    /// The folder with the programs of the core.
+    #[arg(long, env = "SIEM_PROGRAMS")]
+    pub programs: PathBuf,
+}
+
+pub struct AwsPipeline {
+    pub seams: Seams,
+    queues: Queues<Arc<SqsQueue>>,
+    jobs: Jobs,
+}
+
+impl AwsPipeline {
+    /// `sandbox_program` is a program that can run parsers, usually the caller itself.
+    pub async fn open(
+        settings: &AwsSettings,
+        config: &SdkConfig,
+        sandbox_program: PathBuf,
+    ) -> Result<Self> {
+        let places = &settings.places;
+        let queues = find_queues(places, config).await?;
+        let blobs = Arc::new(places.blobs(config));
+        let tables = tables_in(config, &places.bucket);
+        let tables = Arc::new(iceberg_tables(tables, blobs.clone(), &settings.programs));
+        let worker = WorkerSettings {
+            program: settings.storage_worker.clone(),
+            place: StoragePlace::Aws,
+            time_limit: STORAGE_TIME_LIMIT,
+        };
+        let route = ProgramClient::of_decision(&settings.programs, PROGRAM_TIME_LIMIT);
+        let query_engine = Arc::new(DuckDbEngine::new(worker, tables.clone(), Arc::new(route)));
+        let stored = Arc::new(QueriedEvents {
+            engine: query_engine.clone(),
+            max_cost: Microusd::from(0),
+        });
+        let seams = Seams {
+            kv: Arc::new(places.kv(config)),
+            blobs,
+            clock: Arc::new(SystemClock),
+            tables: tables.clone(),
+            events: stored.clone(),
+            arrivals: stored.clone(),
+            weak_signals: stored.clone(),
+            volumes: stored.clone(),
+            gaps: stored,
+            queries: query_engine.clone(),
+            queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
+            secrets: Arc::new(SecretsManager {
+                client: aws_sdk_secretsmanager::Client::new(config),
+                prefix: settings.secret_prefix.clone(),
+            }),
+            webhooks: Arc::new(HttpWebhooks::new(WEBHOOK_TIME_LIMIT)),
+            model_providers: model_providers(),
+            programs: Programs::in_folder(&settings.programs),
+            sandbox: parser_sandbox(sandbox_program),
+            starter_rules: starter_rules(),
+            wait_for_more: WAIT_FOR_MORE,
+        };
+        Ok(Self {
+            jobs: Jobs::new(&seams, tables, query_engine),
+            seams,
+            queues,
+        })
+    }
+
+    /// Delivers from the queue of the stage and never returns.
+    pub async fn keep_running(self: Arc<Self>, stage: Stage) {
+        let handler = stage.start(&self.seams);
+        let queue = stage.input(&self.queues);
+        loop {
+            // Waits at the queue if that is empty.
+            if let Err(error) = queue.deliver(&*handler, stage.max_batch()).await {
+                tracing::error!(%error, ?stage, "a batch was not delivered");
+                tokio::time::sleep(PAUSE_AFTER_AN_ERROR).await;
+            }
+        }
+    }
+
+    /// Never returns.
+    pub async fn keep_doing(self: Arc<Self>, job: Job) {
+        loop {
+            tokio::time::sleep(self.jobs.run(job).await).await;
+        }
+    }
+}
+
+impl Places {
+    fn kv(&self, config: &SdkConfig) -> DynamoKv {
+        DynamoKv {
+            client: aws_sdk_dynamodb::Client::new(config),
+            table: self.table.clone(),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    fn blobs(&self, config: &SdkConfig) -> S3BlobStore {
+        S3BlobStore::new(config, &self.bucket)
+    }
+
+    async fn queue(&self, config: &SdkConfig, name: &str) -> Result<SqsQueue> {
+        let client = aws_sdk_sqs::Client::new(config);
+        let full_name = format!("{}{name}", self.queue_prefix);
+        SqsQueue::find(client, &full_name, QueueSettings::default()).await
+    }
+
+    /// Opens only what the endpoint uses, so that whoever faces the internet needs no other rights.
+    pub async fn endpoint(&self, config: &SdkConfig) -> Result<Endpoint> {
+        let names = Queues::new(str::to_owned);
+        Ok(Endpoint {
+            kv: Arc::new(self.kv(config)),
+            blobs: Arc::new(self.blobs(config)),
+            queue: Arc::new(self.queue(config, &names.accepted).await?),
+            clock: Arc::new(SystemClock),
+        })
+    }
+}
+
+async fn find_queues(places: &Places, config: &SdkConfig) -> Result<Queues<Arc<SqsQueue>>> {
+    let mut found = BTreeMap::new();
+    for name in Queues::new(str::to_owned).all() {
+        found.insert(name.clone(), Arc::new(places.queue(config, name).await?));
+    }
+    Ok(Queues::new(|name| found[name].clone()))
+}

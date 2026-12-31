@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
-use siem_contracts::decisions::EventRole;
 use siem_contracts::identity::signal_id;
 use siem_contracts::{
     Alert, AlertKind, Entity, Event, ExpectedSender, Id, NonEmptyText, SchemaVersion, Severity,
@@ -20,7 +19,7 @@ pub(crate) const SLOW_ATTACK_RULE: &str = "slow_attack";
 pub(crate) fn signal(candidate: &Candidate, last: usize, is_replay: bool) -> Option<Signal> {
     let ((_, completing), before) = candidate.events.get(..=last)?.split_last()?;
     let counted = before.iter().rev();
-    let counted = counted.filter(|(role, _)| *role == EventRole::Counts);
+    let counted = counted.filter(|(role, _)| role.counts());
     let counted = counted.map(|(_, event)| event).take(MAX_EVENTS_NAMED - 1);
     let matched: Vec<&Event> = counted.chain([completing]).collect();
 

@@ -1,0 +1,65 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+pub from Rattle.messages.specs use ReadsOne
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.one_time_code.types use facts-Facts as Facts
+
+pub mod Lemmas
+
+-- ---- The rule
+
+abbrev pub may_use : (now expires_at : ℕ) → (is_used is_right : Bool) → Bool
+may_use now expires_at is_used is_right = is_right && not is_used && ltb now expires_at
+
+-- 1 is use it, and 0 is refuse.
+abbrev pub decide : Facts → ℕ
+decide facts = cond (may_use facts.now facts.expires_at facts.is_used facts.is_right) 1 0
+
+-- ---- The bytes of a request
+
+abbrev pub flag_bytes : Bool → List ℕ
+flag_bytes flag = [ cond flag 1 0 ]
+
+abbrev pub AnyFlag : Bool → Type 0
+AnyFlag _ = ⊤
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    little_endian 8 facts.now ++ (little_endian 8 facts.expires_at
+    ++ (flag_bytes facts.is_used ++ flag_bytes facts.is_right))
+
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = (facts.now < 2 ^ 64) × (facts.expires_at < 2 ^ 64)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- What the program answers
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ [ decide facts ]
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

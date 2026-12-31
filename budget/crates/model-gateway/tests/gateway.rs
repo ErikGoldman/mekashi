@@ -11,9 +11,10 @@ use model_gateway::{
 };
 use serde_json::{Map, Value, json};
 use siem_contracts::interfaces::{Budget, ModelGateway, Payment};
-use siem_contracts::testing::{ManualClock, MemoryKv, MemoryQueue, MemorySecrets};
+use siem_contracts::testing::{ManualClock, MemoryKv, MemoryQueue, MemorySecrets, test_editor};
 use siem_contracts::{
-    ErrorKind, ModelOutcome, ModelRequest, ModelTask, RegisteredModel, Result, SpendContext,
+    ErrorKind, ModelOutcome, ModelRequest, ModelTask, RegisteredModel, Result, SettingEditor,
+    SpendContext,
 };
 
 /// Gives the planned answers in order, and keeps what it was asked.
@@ -105,6 +106,10 @@ impl World {
         }
     }
 
+    fn editor(&self) -> SettingEditor<'_> {
+        test_editor(&*self.gateway.kv, &*self.gateway.clock)
+    }
+
     async fn register(&self, name: &str, changes: Value) {
         let mut model = json!({
             "schema_version": 1, "name": name, "provider": "scripted", "model_id": format!("{name}-id"),
@@ -118,7 +123,7 @@ impl World {
             .as_object_mut()
             .unwrap()
             .extend(changes.as_object().unwrap().clone());
-        save_model(&*self.gateway.kv, &serde_json::from_value(model).unwrap())
+        save_model(&self.editor(), &serde_json::from_value(model).unwrap())
             .await
             .unwrap();
     }
@@ -138,7 +143,7 @@ impl World {
             primary: primary.parse().unwrap(),
             fallback: fallback.map(|name| name.parse().unwrap()),
         };
-        self.gateway.assign(new).await
+        self.gateway.assign(&self.editor(), new).await
     }
 
     /// Two models that passed the checks. What the checks asked and paid is forgotten.
@@ -225,6 +230,7 @@ fn completed(outcome: ModelOutcome) -> (Value, u64) {
         ModelOutcome::Completed {
             output,
             cost_microusd,
+            ..
         } => (Value::Object(output), *cost_microusd),
         other => panic!("{other:?}"),
     }
@@ -267,6 +273,28 @@ async fn the_fallback_answers_if_the_primary_is_down() {
     completed(outcome);
     assert_eq!(world.asked(), ["first-id", "second-id"]);
     assert_eq!(world.paid(), [(COST, Some("second".to_owned()))]);
+}
+
+/// The same model can be registered under two names.
+#[tokio::test]
+async fn a_model_does_not_answer_if_the_caller_excludes_it() {
+    let world = World::with_two_models().await;
+    world.forget();
+    world.plan([answer(json!({ "n": 1 }))]);
+    let without = |model_id: &str| ModelRequest {
+        not_by: Some(model_id.parse().unwrap()),
+        ..question(1_000_000)
+    };
+    world.gateway.complete(&without("first-id")).await.unwrap();
+    assert_eq!(world.asked(), ["second-id"]);
+
+    world
+        .register("second", json!({ "model_id": "first-id" }))
+        .await;
+    world.forget();
+    let outcome = world.gateway.complete(&without("first-id")).await.unwrap();
+    assert!(matches!(outcome, ModelOutcome::NoUsableModel { .. }));
+    assert_eq!(world.asked(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -492,12 +520,20 @@ async fn the_previous_assignment_comes_back_in_one_step() {
             assignment.fallback.map(|name| name.to_string()),
         )
     };
-    let error = world.gateway.restore(review).await.unwrap_err();
+    let error = world
+        .gateway
+        .restore(&world.editor(), review)
+        .await
+        .unwrap_err();
     assert!(matches!(error, AssignmentError::NoPrevious { .. }));
     world.plan([ready(), ready(), ready()]);
     world.assign(review, "second", None).await.unwrap();
     assert_eq!(current().await, ("second".to_owned(), None));
-    world.gateway.restore(review).await.unwrap();
+    world
+        .gateway
+        .restore(&world.editor(), review)
+        .await
+        .unwrap();
     assert_eq!(
         current().await,
         ("first".to_owned(), Some("second".to_owned()))
@@ -518,7 +554,7 @@ async fn an_endpoint_without_encryption_is_refused() {
             endpoint: endpoint.parse().unwrap(),
             ..models[0].clone()
         };
-        let saved = save_model(&*world.gateway.kv, &model).await;
+        let saved = save_model(&world.editor(), &model).await;
         assert_eq!(saved.is_ok(), is_fine, "{endpoint}");
     }
 }

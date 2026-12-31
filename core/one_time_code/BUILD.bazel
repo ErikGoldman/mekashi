@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "one_time_code",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

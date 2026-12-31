@@ -15,12 +15,11 @@ use serde_json::{Map, Value, json};
 use siem_contracts::decisions::RecordState;
 use siem_contracts::interfaces::{BlobStore, Kv, KvKey, KvRecord};
 use siem_contracts::raw_object::{RawRecord, decompress};
-use siem_contracts::settings::find_record;
 use siem_contracts::testing::unpack;
 use siem_contracts::{
     Alert, AlertChannel, BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, GroupModelResult, Id,
-    InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus, RawTtl,
-    RawTtlSetting, Result, Signal, SourceScope, Stage, StageStat, kv_keys,
+    InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus, Result, Signal,
+    Stage, StageStat, kv_keys,
 };
 
 use crate::LocalPipeline;
@@ -79,8 +78,6 @@ impl Inspector {
                 raw_file_row(message, reference, parsed, status.as_ref())
             })
             .collect();
-        let everywhere = kv_keys::raw_ttl(&SourceScope::Global);
-        let raw_ttl: Option<RawTtlSetting> = find_record(&*pipeline.kv, &everywhere).await?;
         let signals = self.signals().await?;
         let alerts = self.alerts().await?;
         let channels = channels(&*pipeline.kv).await?;
@@ -96,7 +93,6 @@ impl Inspector {
             "queues": self.queue_counts().await?,
             "requests": requests,
             "raw_files": raw_files,
-            "raw_ttl": raw_ttl.map_or(RawTtl::Forever, |setting| setting.raw_ttl),
             "event_count": event_count,
             "signal_count": signals.len(),
             "alert_count": alerts.len(),

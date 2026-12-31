@@ -22,10 +22,12 @@
     --series-3: light-dark(#00b894, #00a888);
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; padding: 20px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
   main { max-width: 1280px; margin: auto; display: grid; gap: 16px; }
   h1 { font-size: 18px; margin: 0; }
   h2 { font-size: 14px; margin: 0 0 8px; }
+  h3 { font-size: 13px; margin: 16px 0 6px; }
   p { margin: 0; }
   .quiet { color: var(--quiet); }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
@@ -53,6 +55,10 @@
   th { text-align: left; font-weight: 500; color: var(--quiet); position: sticky; top: 0; background: var(--card); }
   th, td { padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
   tr.selected td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  td .bar { flex-wrap: nowrap; }
+  #sign-in-providers td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+  #sign-in-providers td .bar { flex-wrap: wrap; }
+  #sign-in-providers .wrapped { min-width: 0; }
   .link { border: 0; padding: 0; background: none; color: var(--accent); font: 12px ui-monospace, monospace; }
   .succeeded { color: var(--good); }
   .waiting, .in_progress { color: var(--busy); }
@@ -83,6 +89,9 @@
     <span class="quiet">Made-up sample logs. Proved Rattle programs run every stage, and decide what is deleted and who is silent.</span>
     <span id="connection" role="alert"></span>
     <span id="problem" role="alert"></span>
+    <span style="flex: 1"></span>
+    <span>Signed in as <b id="me"></b> <span id="role" class="quiet"></span></span>
+    <button id="sign-out">Sign out</button>
   </header>
 
   <section class="card bar" aria-label="Send logs">
@@ -131,6 +140,79 @@
     <div class="scroll" id="groups"></div>
   </section>
 
+  <section class="card" aria-label="How signals are grouped">
+    <h2>How signals are grouped <span class="quiet">Signals about the same thing in the same window of time are one group. A change applies from the next signal on</span></h2>
+    <form class="bar" id="grouping" style="margin: 8px 0">
+      <label>For <input name="entity_type" placeholder="everything, or a type such as ip" pattern="[a-z][a-z0-9_]{0,62}" title="Small letters, digits and _" list="entity-types" style="min-width: 240px"></label>
+      <label>a window is <input name="window_hours" type="number" min="1" max="8760" value="24" required class="number-field"> hours</label>
+      <label>and a group keeps the <input name="keep_severe" type="number" min="0" max="2000" value="250" required class="number-field"> most severe</label>
+      <label>and the <input name="keep_newest" type="number" min="0" max="2000" value="250" required class="number-field"> newest signals</label>
+      <button>Save</button>
+    </form>
+    <div class="scroll" id="groupings"></div>
+    <form class="bar" id="common-entity" style="margin: 16px 0 8px">
+      <span>Many share</span>
+      <input name="type" placeholder="Type, such as ip" required pattern="[a-z][a-z0-9_]{0,62}" title="Small letters, digits and _" list="entity-types" aria-label="Type of the shared entity">
+      <input name="value" placeholder="Value, such as 203.0.113.1" required style="min-width: 220px" aria-label="Value of the shared entity">
+      <button>Mark as common</button>
+      <span class="quiet">so that a group of signals about it scores half</span>
+    </form>
+    <datalist id="entity-types"><option>ip</option><option>hostname</option><option>user</option></datalist>
+    <div class="scroll" id="common-entities"></div>
+  </section>
+
+  <section class="card" aria-label="Ingestion">
+    <h2>Ingestion <span class="quiet">What we take out of the logs of each source. A change applies to new logs, and to older ones when they are parsed again</span></h2>
+
+    <h3>What can be searched for <span class="quiet">Each type of value can be in several fields</span></h3>
+    <form class="bar" id="index-type">
+      <label>New type <input name="name" required pattern="[a-z][a-z0-9_]{0,62}" placeholder="such as email" title="Small letters, digits and _"></label>
+      <label>Two values are the same <select name="comparison"></select></label>
+      <button>Add</button>
+    </form>
+    <div class="scroll" id="index-types"></div>
+
+    <h3>Where the values are</h3>
+    <div class="scroll" id="index-fields"></div>
+    <form class="bar" id="pick-fields">
+      <label>Choose fields from recent logs of <select name="source_id"></select></label>
+      <button>Show its fields</button>
+      <span id="index-preview" class="quiet" role="status"></span>
+    </form>
+    <div class="scroll" id="found-fields"></div>
+
+    <h3>What groups signals <span class="quiet">Signals about the same thing belong together. Choose only what names somebody or something</span></h3>
+    <form class="bar" id="group-field" style="margin: 8px 0">
+      <label>In <select name="source_id"><option value="">every source</option></select></label>
+      <label>the field <input name="field" placeholder="such as src_endpoint.ip" required pattern="[A-Za-z0-9_\-]+([.][A-Za-z0-9_\-]+)*" title="Names with dots between them. Start with unmapped. for what the parser did not map" style="min-width: 240px"></label>
+      <label>is a <input name="entity_type" placeholder="type, such as ip" required pattern="[a-z][a-z0-9_]{0,62}" title="Small letters, digits and _" list="entity-types"></label>
+      <button>Add</button>
+      <span class="quiet">The first own field of a source copies the list for every source, and from then on only its own list counts</span>
+    </form>
+    <div class="scroll" id="group-fields"></div>
+
+    <h3>Which times can be right <span class="quiet">Logs with other times wait, so that a model can repair the parser, and then a person decides</span></h3>
+    <form class="bar" id="event-time">
+      <label>In <select name="source_id"><option value="">every other source</option></select></label>
+      <label>at most <input class="number-field" name="max_hours_late" type="number" min="1" max="87600" value="168" required> hours old</label>
+      <label>or <input class="number-field" name="max_minutes_ahead" type="number" min="0" max="1440" value="10" required> minutes ahead.</label>
+      <label>Others <select name="otherwise"></select></label>
+      <label>A machine is up to date within <input class="number-field" name="current_within_minutes" type="number" min="1" max="10080" value="60" required> minutes</label>
+      <button>Save</button>
+    </form>
+    <div class="scroll" id="event-times"></div>
+    <h3>Logs that wait because of their time</h3>
+    <div class="scroll" id="unlikely-times"></div>
+
+    <h3 class="bar">Machines that are never up to date <button id="check-lateness" type="button">Check now</button> <span class="quiet" id="late-more"></span></h3>
+    <div class="scroll" id="late-senders"></div>
+  </section>
+
+  <section class="card" aria-label="Changes of settings">
+    <h2>Changes of settings <span class="quiet">last 50. Also changes of rules and accounts, and logs that somebody gave up</span></h2>
+    <div class="scroll" id="setting-changes"></div>
+  </section>
+
   <section class="card" aria-label="Signals">
     <h2>Signals <span class="quiet">last 50</span></h2>
     <div class="scroll" id="signals"></div>
@@ -159,6 +241,7 @@
       <span class="quiet" id="parser-tests"></span>
     </div>
     <div id="parser-unread"></div>
+    <div id="parser-proposals"></div>
     <div class="scroll" id="parser-versions" style="margin: 8px 0"></div>
     <form id="parser" style="display: grid; gap: 8px">
       <label>Program in VRL. “Edit” above copies a version to here
@@ -176,18 +259,26 @@
     </form>
     <div class="scroll" id="parser-checks"></div>
     <div id="parser-events"></div>
+    <h3>Parsers written by AI <span class="quiet">Each must pass all checks. Then another model reviews it, and says how sure it is</span></h3>
+    <form class="bar" id="parser-acceptance" style="margin: 8px 0">
+      <label>For <select name="source_id"><option value="">every source</option></select></label>
+      <label><select name="automatic_from" aria-label="When a parser goes live without a person"></select></label>
+      <button>Save</button>
+    </form>
+    <div class="scroll" id="parser-acceptances"></div>
   </section>
 
   <section class="card" aria-label="Rules">
     <h2>Detection rules <span class="quiet">A change is used from the next raw file on. Older events are not looked at again</span></h2>
     <div class="scroll" id="rules" style="margin-bottom: 8px"></div>
     <form id="rule" style="display: grid; gap: 8px">
-      <label>A rule in the Sigma format, for AWS CloudTrail. One with the same ID is replaced
+      <label>A rule in the Sigma format, for AWS CloudTrail, also one that counts events. One with the same ID is replaced
         <textarea name="sigma" rows="10" required spellcheck="false" class="code"></textarea></label>
       <div class="bar">
         <button name="try">Try on the last 24 hours</button>
         <button name="save" type="button">Save</button>
         <button name="example" type="button">Show an example</button>
+        <button name="counting" type="button">Show one that counts</button>
         <span id="rule-said" role="status"></span>
       </div>
     </form>
@@ -247,6 +338,20 @@
       <label>silent after <input name="minutes" type="number" min="1" max="525600" value="1" required class="number-field"> minutes</label>
       <button>Watch</button>
     </form>
+    <details>
+      <summary>Import machines from an inventory</summary>
+      <form id="import-machines">
+        <p class="quiet">Paste one host name per line, or choose a text file. Machines that are watched already only get the new time. None is retired.</p>
+        <textarea name="machines" rows="6" style="width: 100%" required aria-label="Host names, one per line" placeholder="web-1.example.com"></textarea>
+        <div class="bar">
+          <input type="file" id="machine-file" accept=".txt,text/plain" aria-label="Text file with host names">
+          <select name="source_id" aria-label="Source that the machines send logs to"></select>
+          <label>silent after <input name="minutes" type="number" min="1" max="525600" value="60" required class="number-field"> minutes</label>
+          <button>Import</button>
+          <span id="import-result" role="status"></span>
+        </div>
+      </form>
+    </details>
     <div class="scroll" id="watched"></div>
   </section>
 
@@ -289,17 +394,76 @@
     <div class="scroll" id="tables"></div>
   </section>
 
+  <section class="card" aria-label="Accounts" id="administration" hidden>
+    <h2>Accounts <span class="quiet">Analysts look at everything, search, and give verdicts. Admins also change settings, rules, parsers and accounts</span></h2>
+    <form class="bar" id="account" style="margin: 8px 0">
+      <input name="name" placeholder="Name, for the history" required maxlength="254" pattern="[!-~]+" title="Letters without accents, digits and signs, and no spaces" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Name of the new account">
+      <select name="role" aria-label="Role of the new account"><option value="analyst">Analyst</option><option value="admin">Admin</option></select>
+      <button>Add</button>
+      <span class="quiet">You get a link with which the person chooses a password</span>
+    </form>
+    <div id="account-link" role="status"></div>
+    <div class="scroll" id="accounts"></div>
+    <h3>Sign in with another provider <span class="quiet">Google, Microsoft, Okta, or any other that speaks OpenID Connect. Whoever loses access there is out here within an hour, or at once if the provider tells us with SCIM</span></h3>
+    <form id="sign-in-provider" style="display: grid; gap: 8px; margin: 8px 0">
+      <div class="bar">
+        <input name="name" placeholder="Name on the button, such as Google" required style="min-width: 260px" aria-label="Name of the provider">
+        <input name="issuer" type="url" placeholder="Issuer, such as https://accounts.google.com" required style="min-width: 340px" aria-label="Issuer">
+        <input name="client_id" placeholder="Client ID" required autocomplete="off" aria-label="Client ID">
+        <input name="client_secret" type="password" placeholder="Client secret" required autocomplete="off" aria-label="Client secret">
+      </div>
+      <div class="access"></div>
+      <div class="bar">
+        <label><input name="vouches_for_addresses" type="checkbox" style="min-width: 0"> Trust addresses that the provider does not call checked. Microsoft needs this. Only for the issuer of your own organization</label>
+        <button>Add provider</button>
+      </div>
+    </form>
+    <div id="scim-token" role="status"></div>
+    <div class="scroll" id="sign-in-providers"></div>
+    <dialog id="access-dialog" aria-labelledby="access-title">
+      <form id="change-access" style="display: grid; gap: 8px">
+        <h3 id="access-title"></h3>
+        <div class="access"></div>
+        <p class="quiet">It counts at once, also for people who are signed in.</p>
+        <div class="bar"><button>Save</button><button type="button" id="keep-access">Cancel</button><span id="access-problem" role="alert"></span></div>
+      </form>
+    </dialog>
+    <template id="access-fields">
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px">
+        <label>Admins: addresses, or domains for everybody there
+          <textarea name="admin_people" rows="2" spellcheck="false" placeholder="alex@example.com"></textarea></label>
+        <label>Admins: groups at the provider, one in each line
+          <textarea name="admin_groups" rows="2" spellcheck="false" placeholder="SIEM admins"></textarea></label>
+        <label>Analysts: addresses, or domains for everybody there
+          <textarea name="analyst_people" rows="2" spellcheck="false" placeholder="example.com"></textarea></label>
+        <label>Analysts: groups at the provider, one in each line
+          <textarea name="analyst_groups" rows="2" spellcheck="false" placeholder="SIEM analysts"></textarea></label>
+      </div>
+      <label>Field with the groups in the sign-in. Often <code>groups</code> or <code>roles</code>. Leave it empty for Google, or if groups come only with SCIM
+        <input name="groups_claim" autocomplete="off" spellcheck="false"></label>
+    </template>
+  </section>
+
   <section class="card" aria-label="Search events">
     <form class="bar" id="search">
       <h2 style="margin: 0">Stored events</h2>
-      <input name="text" type="search" placeholder="Text in any field" aria-label="Text in any field">
+      <input name="value" type="search" placeholder="Email, IP address, host, file hash…" aria-label="Value to find">
+      <select name="value_type" id="event-search-type" aria-label="Type of the value"><option value="">any type</option></select>
+      <select name="range" aria-label="Time range">
+        <option value="1">last hour</option><option value="24" selected>last 24 hours</option><option value="168">last 7 days</option>
+        <option value="720">last 30 days</option><option value="">from … to …</option>
+      </select>
+      <span id="own-range" class="bar" hidden>
+        <input name="start" type="datetime-local" aria-label="From (UTC)"> to <input name="end" type="datetime-local" aria-label="To (UTC)"> UTC
+      </span>
       <select name="source_id" aria-label="Source"><option value="">all sources</option></select>
-      <select name="entity_type" aria-label="What the events are about"><option>ip</option><option>hostname</option><option>user</option></select>
-      <input name="entity_value" placeholder="Exact value, or empty for anything" aria-label="Exact value, or empty for anything">
+      <input name="text" type="search" placeholder="Any text (slower)" aria-label="Text in any field">
       <button>Search</button>
+      <button type="button" id="show-days">On which days?</button>
       <span id="found" class="quiet" role="status"></span>
     </form>
     <div class="scroll" id="events"></div>
+    <button type="button" id="older-events" hidden>Show older events</button>
   </section>
 
   <div class="columns">
@@ -308,10 +472,12 @@
       <section class="card">
         <form class="bar" id="raw-ttl">
           <h2 style="margin: 0">Raw files <span class="quiet">last 50</span></h2>
+          <label>of <select name="source_id"><option value="">every source</option></select></label>
           <label>delete them after <input name="days" type="number" min="1" step="1" placeholder="never" class="number-field"> days</label>
           <button>Save</button>
           <span id="swept" class="quiet" role="status"></span>
         </form>
+        <div class="scroll" id="raw-ttls" style="margin: 8px 0"></div>
         <div class="scroll" id="raw-files"></div>
       </section>
       <section class="card"><h2>Totals by source</h2><div class="scroll" id="totals"></div></section>
@@ -321,6 +487,8 @@
 </main>
 
 <script type="module">
+import { ingestion } from "/ui/ingestion.js";
+
 const byId = (id) => document.getElementById(id);
 const LARGE_BODY_BYTES = 300_000;
 const REFRESH_MS = 1000;
@@ -337,6 +505,8 @@ function element(tag, attributes = {}, ...children) {
 
 async function api(path, options) {
   const response = await fetch(path, options);
+  // The session is over, or somebody disabled the account.
+  if (response.status === 401) location.assign("/sign-in");
   const text = await response.text();
   const answer = text ? JSON.parse(text) : null;
   if (!response.ok) throw new Error(answer?.error ?? `${path}: ${response.status}`);
@@ -424,8 +594,7 @@ function whyKept({ is_deleted, unfinished_count }) {
   return element("span", { className: "waiting" }, `needed for ${plural(unfinished_count, "request")}`);
 }
 
-function showLists({ requests, raw_files, signals, cases, groups, watched, volume_changes, slow_attacks, alerts, channels, received_alerts, budgets, totals, raw_ttl, models, use_of_models, assignments }) {
-  byId("raw-ttl").days.placeholder = raw_ttl.days ?? "never";
+function showLists({ requests, raw_files, signals, cases, groups, watched, volume_changes, slow_attacks, alerts, channels, received_alerts, budgets, totals, models, use_of_models, assignments }) {
   showTable("alerts", ["Raised", "Severity", "Alert", "Details", "Received by"], alerts.map(({ alert, told }) => ({
     cells: [
       time(alert.created_at), alert.severity, alert.title, element("div", { className: "wrapped" }, alert.body),
@@ -471,7 +640,7 @@ function showLists({ requests, raw_files, signals, cases, groups, watched, volum
   })), "Every source sends about as much as usual, or is not known for a week yet.");
   showTable("slow-attacks", ["Found (UTC)", "About", "Weak signals", "Rules"], slow_attacks.map(({ entity, window, signals, rules }) => ({
     cells: [shortTime(window.end), `${entity.type} ${entity.value}`, signals, rules],
-  })), "None was found yet. \"A slow attack\" sends logs of 20 days. Once their signals are stored, look for it.");
+  })), "None was found yet. \"A slow attack\" sends logs of a week. Once their signals are stored, look for it.");
   showTable("cases", ["Changed", "Case", "Score", "Signals", "About", "Investigation", "State"], cases.map(({ case: found, status, is_waiting, report_status }) => ({
     key: caseKey(found.case_id),
     cells: [
@@ -541,6 +710,7 @@ const MODEL_TASKS = {
   investigate_simple: "investigate cases",
   investigate_complex: "investigate hard cases",
   parser_repair: "repair parsers",
+  parser_review: "review repaired parsers",
 };
 // Of December 2026. A longer question to Haiku has a higher price, so it may not get one.
 const CLAUDE_MODELS = [
@@ -608,6 +778,87 @@ async function changeAssignment(work) {
   byId("assign-said").textContent = "";
   await refresh();
 }
+
+const settingValue = (value) => {
+  const { schema_version, ...fields } = value ?? {};
+  return Object.keys(fields).length > 0 ? element("code", { className: "wrapped" }, JSON.stringify(fields)) : element("span", { className: "quiet" }, "nothing");
+};
+
+const AUTOMATIC_FROM = {
+  never: "only if a person accepts it",
+  high: "by itself, if the reviewer has high confidence",
+  medium: "by itself, if the reviewer has medium or high confidence",
+  low: "by itself, whenever the reviewer agrees",
+};
+let settings = {};
+const settingOf = (all, sourceId) => all.find(({ scope }) => (scope.source_id ?? "") === sourceId);
+const sourceScope = (sourceId) => sourceId ? { kind: "source", source_id: sourceId } : { kind: "global" };
+
+function showSettings(newest) {
+  settings = newest;
+  const { groupings, common_entities, changes, raw_ttls, parser_acceptances } = settings;
+  showTable("parser-acceptances", ["Source", "A parser goes live", ""], parser_acceptances.map(({ scope, automatic_from }) => ({
+    cells: [
+      scope.source_id ?? "every other source", AUTOMATIC_FROM[automatic_from],
+      scope.source_id && settingButton("Remove", `acceptance/${scope.source_id}`, "/api/parser-acceptance/reset", scope.source_id),
+    ],
+  })), "Nothing is set, so a person decides about each parser.");
+  showTable("raw-ttls", ["Source", "Kept for", ""], raw_ttls.map(({ scope, raw_ttl }) => ({
+    cells: [
+      scope.source_id ?? "every other source", raw_ttl.days ? plural(raw_ttl.days, "day") : "ever",
+      scope.source_id && element("button", { className: "link", onclick: () => resetRawTtl(scope.source_id) }, "Remove"),
+    ],
+  })), "All are kept for ever.");
+  showTable("groupings", ["Signals about", "Window", "Most severe kept", "Newest kept", ""], groupings.map(({ scope, window_hours, keep_severe, keep_newest }) => ({
+    cells: [
+      scope.entity_type ?? "everything else", plural(window_hours, "hour"), count(keep_severe), count(keep_newest),
+      settingButton(scope.entity_type ? "Remove" : "Use the default", `grouping/${scope.entity_type ?? ""}`, "/api/groupings/reset", scope),
+    ],
+  })), "");
+  showTable("common-entities", ["Common", ""], common_entities.map(({ entity }) => ({
+    cells: [
+      `${entity.type} ${entity.value}`,
+      settingButton("Not common any more", `common/${entity.type}/${entity.value}`, "/api/common-entities", { entity, is_common: false }),
+    ],
+  })), "Nothing is marked as common. Mark what many people share, such as the address of a gateway.");
+  showTable("setting-changes", ["Time (UTC)", "Setting", "By", "Before", "After"], changes.map(({ changed_at, setting, changed_by, old_value, new_value }) => ({
+    cells: [shortTime(changed_at), setting.replaceAll("_", " "), changed_by, settingValue(old_value), settingValue(new_value)],
+  })), "Nobody has changed a setting yet.");
+}
+
+function settingButton(text, key, path, body) {
+  const button = element("button", { className: "link", onclick: () => changeSetting(path, body) }, text);
+  button.dataset.key = key;
+  return button;
+}
+
+async function changeSetting(path, body) {
+  await guarded(() => sendJson(path, body));
+  await refresh();
+}
+
+byId("parser-acceptance").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { source_id, automatic_from } = Object.fromEntries(new FormData(submitted.target));
+  await changeSetting("/api/parser-acceptance", { schema_version: 1, scope: sourceScope(source_id), automatic_from });
+};
+
+byId("grouping").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { entity_type, ...limits } = Object.fromEntries(new FormData(submitted.target));
+  const numbers = Object.fromEntries(Object.entries(limits).map(([name, value]) => [name, Number(value)]));
+  await changeSetting("/api/groupings", {
+    schema_version: 1,
+    scope: entity_type ? { kind: "entity_type", entity_type } : { kind: "global" },
+    ...numbers,
+  });
+};
+
+byId("common-entity").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const entity = Object.fromEntries(new FormData(submitted.target));
+  await changeSetting("/api/common-entities", { entity, is_common: true });
+};
 
 function watchState({ is_retired }, silence) {
   if (is_retired) return element("span", { className: "quiet" }, "retired");
@@ -892,6 +1143,7 @@ async function refresh() {
     const overview = await api("/api/overview");
     showStages(overview);
     showLists(overview);
+    showSettings(await api("/api/settings"));
     if (!isChangingParser) await showParsers();
     await showNewTrends(overview.queues.stats.succeeded + overview.queues.signal_rows.succeeded);
     byId("pause").textContent = overview.is_paused ? "Resume" : "Pause";
@@ -917,14 +1169,14 @@ function post(source, body, headers = {}) {
   });
 }
 
-// One stranger, who does something small every few days. No two of these logs are in the same group.
+// One stranger, who does something small every other day. No two of these logs are in the same group.
 function slowAttack() {
   const steps = [
-    [20, "signin.amazonaws.com", "ConsoleLogin", { responseElements: { ConsoleLogin: "Failure" } }],
-    [16, "signin.amazonaws.com", "ConsoleLogin", { responseElements: { ConsoleLogin: "Failure" } }],
-    [11, "iam.amazonaws.com", "GetAccountAuthorizationDetails", { readOnly: true }],
-    [6, "iam.amazonaws.com", "CreateAccessKey", {}],
+    [6.5, "signin.amazonaws.com", "ConsoleLogin", { responseElements: { ConsoleLogin: "Failure" } }],
+    [5, "signin.amazonaws.com", "ConsoleLogin", { responseElements: { ConsoleLogin: "Failure" } }],
+    [3.5, "iam.amazonaws.com", "GetAccountAuthorizationDetails", { readOnly: true }],
     [2, "iam.amazonaws.com", "CreateAccessKey", {}],
+    [0.1, "iam.amazonaws.com", "CreateAccessKey", {}],
   ];
   return steps.map(([daysAgo, eventSource, eventName, more]) => JSON.stringify({ Records: [{
     eventVersion: "1.09",
@@ -937,11 +1189,20 @@ function slowAttack() {
   }] }));
 }
 
+// The samples have fixed times, and logs that are too old are not stored. So the newest log happens now.
+function happeningNow(files) {
+  const TIME = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g;
+  const newest = Math.max(...files.flatMap((file) => file.match(TIME)).map(Date.parse));
+  const later = Date.now() - newest;
+  return files.map((file) => file.replace(TIME, (time) => new Date(Date.parse(time) + later).toISOString()));
+}
+
 async function send(what) {
   const source = byId("source").value;
-  const [sample] = samples[source];
+  const files = happeningNow(samples[source]);
+  const [sample] = files;
   const requests = {
-    attack: () => samples[source].map((file) => post(source, file)),
+    attack: () => files.map((file) => post(source, file)),
     slow: () => slowAttack().map((file) => post("cloudtrail", file)),
     large: () => [post(source, sample.padEnd(LARGE_BODY_BYTES, "\n"))],
     unparsable: () => [post(source, "This text is in no format that the parser knows.")],
@@ -1151,6 +1412,24 @@ byId("watch").onsubmit = async (submitted) => {
   await watch({ source_id, hostname: hostname || null, silent_after_minutes: Number(minutes), is_retired: false });
 };
 
+byId("machine-file").onchange = async ({ target }) => {
+  if (target.files[0]) byId("import-machines").machines.value = await target.files[0].text();
+};
+byId("import-machines").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { source_id, machines, minutes } = Object.fromEntries(new FormData(submitted.target));
+  byId("import-result").textContent = "";
+  await guarded(async () => {
+    const list = { source_id, machines, silent_after_minutes: Number(minutes) };
+    const report = await sendJson("/api/watch/import", list);
+    const missing = report.not_in_the_list;
+    const shown = missing.slice(0, 5).join(", ") + (missing.length > 5 ? " and others" : "");
+    byId("import-result").textContent = `${report.new} new, ${report.changed} changed, ${report.unchanged} as before.`
+      + (missing.length ? ` Still watched, but not in the list: ${missing.length} (${shown}).` : "");
+  });
+  await refresh();
+};
+
 byId("channel").payload.value = JSON.stringify(SLACK_PAYLOAD);
 byId("channel").onsubmit = async (submitted) => {
   submitted.preventDefault();
@@ -1189,13 +1468,15 @@ function forgetChecks() {
 }
 
 async function showParsers() {
-  const { versions, test_count, unread } = await api(parserPath());
+  const { versions, test_count, unread, proposals } = await api(parserPath());
   showUnread(unread);
+  showProposals(proposals);
   byId("parser-tests").textContent = `${plural(test_count, "test")} that every later parser must pass`;
-  showTable("parser-versions", ["Version", "Live since (UTC)", "Origin", "Name", ""], versions.map((version, place) => ({
+  showTable("parser-versions", ["Version", "Live since (UTC)", "By", "Origin", "Name", ""], versions.map((version, place) => ({
     cells: [
       place === 0 ? element("span", { className: "succeeded" }, `${version.promotion_seq}, live`) : String(version.promotion_seq),
       version.promoted_at ? shortTime(version.promoted_at) : "the start",
+      version.promoted_by ?? "",
       version.restores ? `version ${version.restores} again` : version.written_by_ai ? "written by AI" : version.promoted_at ? "promoted" : "installed",
       version.parser_id,
       element("span", { className: "bar" },
@@ -1210,7 +1491,7 @@ async function showParsers() {
 }
 
 const NEXT_FOR_UNREAD = {
-  replay: "A newer parser is live and gets these logs again soon.",
+  replay: "A newer parser is live and gets these logs again within half an hour. “Replay” below does it now.",
   model: "An AI model may repair the parser. Assign one to “repair parsers” below if there is none.",
   person: "They are kept until a person changes the parser.",
 };
@@ -1221,9 +1502,55 @@ function showUnread(unread) {
     element("p", {}, element("strong", {}, "Some logs cannot be read. "), NEXT_FOR_UNREAD[waits_for]),
     element("ul", {}, ...causes.map(({ error, given_up }) => element("li", {},
       element("span", { style: "white-space: pre-wrap; overflow-wrap: anywhere" }, error),
-      given_up === null ? null : element("div", { className: "quiet" }, `AI gave up: ${given_up}`)))),
+      given_up === null || waits_for === "replay" ? null : element("div", { className: "quiet" }, `Why AI does no more: ${given_up}`)))),
   ] : []);
 }
+
+const OPINION = {
+  high: () => element("span", { className: "succeeded" }, "agrees, with high confidence"),
+  medium: () => element("span", { className: "waiting" }, "agrees, with medium confidence"),
+  low: () => element("span", { className: "waiting" }, "agrees, with low confidence"),
+};
+
+function showProposals(proposals) {
+  // Only if they changed, because it would close a program that is open.
+  const shown = JSON.stringify(proposals);
+  if (byId("parser-proposals").dataset.shown === shown) return;
+  byId("parser-proposals").dataset.shown = shown;
+  byId("parser-proposals").replaceChildren(...proposals.map(({ fingerprint, program, proposed_at, review, replaces_seq }) => {
+    const opinion = !review ? element("span", { className: "waiting" }, "did not answer")
+      : review.agrees ? OPINION[review.confidence]()
+      : element("span", { className: "dead_letter" }, "still objects");
+    return element("div", { className: "event", role: "group", ariaLabel: "A parser that waits for you" },
+      element("p", {}, element("strong", {}, "A parser waits for you. "),
+        `AI wrote it at ${shortTime(proposed_at)} to replace version ${replaces_seq}. It passed all checks. The reviewer `, opinion, "."),
+      review?.remarks && element("p", { style: "white-space: pre-wrap; overflow-wrap: anywhere" }, review.remarks),
+      element("details", {}, element("summary", {}, "Program"), element("pre", { tabIndex: 0 }, program)),
+      element("div", { className: "bar" },
+        element("button", { onclick: () => acceptProposal(fingerprint) }, "Accept"),
+        element("button", { onclick: () => rejectProposal(fingerprint) }, "Reject"),
+        element("button", { onclick: () => {
+          parserForm.program.value = program;
+          forgetChecks();
+          parserForm.program.focus();
+        } }, "Edit")));
+  }));
+}
+
+const acceptProposal = (fingerprint) => changeParser("Checking once more…", async () => {
+  const { checks, promotion_seq } = await sendJson(parserPath(`/proposals/${fingerprint}/accept`), null);
+  await showParsers();
+  forgetChecks();
+  if (promotion_seq !== null) return `Version ${promotion_seq} is live`;
+  showChecks(checks);
+  return "It did not go live, because a check fails by now";
+});
+
+const rejectProposal = (fingerprint) => changeParser("Rejecting…", async () => {
+  await sendJson(parserPath(`/proposals/${fingerprint}/reject`), null);
+  await showParsers();
+  return "Rejected. The logs are kept until a person changes the parser";
+});
 
 function showChecks(checks) {
   showTable("parser-checks", ["Check", "Result", "Details"], checks.map(({ check, passed, details }) => ({
@@ -1238,7 +1565,7 @@ function showChecks(checks) {
 // Checks can take seconds, so a second click must not start them again.
 async function changeParser(doing, work) {
   isChangingParser = true;
-  const buttons = [...parserForm.querySelectorAll("button"), ...byId("parser-versions").querySelectorAll("button")];
+  const buttons = [...parserForm.querySelectorAll("button"), ...document.querySelectorAll("#parser-versions button, #parser-proposals button")];
   const enabled = buttons.filter((button) => !button.disabled);
   enabled.forEach((button) => { button.disabled = true; });
   byId("parser-said").textContent = doing;
@@ -1325,6 +1652,28 @@ detection:
   condition: change and not refused
 `;
 
+const COUNTING_RULE = `title: One address was refused by AWS many times
+id: example-many-refusals
+level: medium
+correlation:
+  type: event_count
+  rules: [refused]
+  group-by: [sourceIPAddress]
+  timespan: 1h
+  condition:
+    gte: 20
+---
+title: AWS refused a call
+name: refused
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  refused:
+    errorCode: [AccessDenied, Client.UnauthorizedOperation]
+  condition: refused
+`;
+
 async function showRules() {
   const rules = await api("/api/rules");
   showTable("rules", ["Rule", "Source", "Severity", "Version", "Origin", ""], rules.map(({ rule, sigma, is_on }) => {
@@ -1371,14 +1720,15 @@ async function switchRule(ruleId, isOn) {
 
 ruleForm.sigma.oninput = forgetTrial;
 ruleForm.example.onclick = () => editRule(EXAMPLE_RULE);
+ruleForm.counting.onclick = () => editRule(COUNTING_RULE);
 
 ruleForm.onsubmit = async (submitted) => {
   submitted.preventDefault();
   forgetTrial();
   await guarded(async () => {
     const { events, matches, examples } = await sendJson("/api/rules/try", { sigma: ruleForm.sigma.value });
-    byId("rule-said").textContent = `It matches ${matches} of ${plural(events, "event")} of the last 24 hours`;
-    if (examples.length > 0) showTable("rule-examples", ["Time (UTC)", "The newest matches"], examples.map((event) => ({
+    byId("rule-said").textContent = `It would have given ${plural(matches, "signal")} for the ${plural(events, "event")} of the last 24 hours`;
+    if (examples.length > 0) showTable("rule-examples", ["Time (UTC)", "Events that complete the newest matches"], examples.map((event) => ({
       cells: [
         shortTime(event.event_time),
         storedEvent([event.event_time, event.source_id, event.parser_id, event.entities, JSON.stringify(event.ocsf), JSON.stringify(event.unmapped)]),
@@ -1397,14 +1747,32 @@ ruleForm.save.onclick = async () => {
   });
 };
 
-byId("raw-ttl").onsubmit = async (submitted) => {
-  submitted.preventDefault();
-  const days = Number(submitted.target.days.value);
+const rawTtlSetting = (sourceId, rawTtl) => ({ schema_version: 1, scope: sourceScope(sourceId), raw_ttl: rawTtl });
+
+async function changeRawTtl(newSetting, path, body) {
   await guarded(async () => {
-    const { deleted } = await sendJson("/api/raw-ttl", days ? { kind: "days", days } : { kind: "forever" });
+    const { files, records } = await sendJson("/api/raw-ttl/preview", newSetting);
+    const question = `This deletes ${plural(files, "raw file")} with ${plural(records, "request")} now. They cannot be parsed again after that. Go on?`;
+    if (files > 0 && !confirm(question)) {
+      byId("swept").textContent = "nothing was changed";
+      return;
+    }
+    const { deleted } = await sendJson(path, body);
     byId("swept").textContent = deleted ? `${plural(deleted, "file")} deleted` : "saved, nothing is old enough yet";
   });
   await refresh();
+}
+
+const resetRawTtl = (sourceId) => {
+  const everywhere = settingOf(settings.raw_ttls, "")?.raw_ttl ?? { kind: "forever" };
+  return changeRawTtl(rawTtlSetting(sourceId, everywhere), "/api/raw-ttl/reset", sourceId);
+};
+
+byId("raw-ttl").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { source_id, days } = submitted.target;
+  const setting = rawTtlSetting(source_id.value, days.value ? { kind: "days", days: Number(days.value) } : { kind: "forever" });
+  await changeRawTtl(setting, "/api/raw-ttl", setting);
 };
 
 byId("budget").onsubmit = async (submitted) => {
@@ -1465,33 +1833,215 @@ newModel.onsubmit = async (submitted) => {
   await refresh();
 };
 
-byId("search").onsubmit = async (submitted) => {
-  submitted.preventDefault();
+// What the shown events are the answer to.
+let search = null;
+let foundEvents = [];
+const EVENTS_AT_ONCE = 100;
+const searchForm = byId("search");
+
+function searchedWindow({ range, start, end }) {
+  if (!range) return { start: `${start}:00.000Z`, end: `${end}:00.000Z` };
+  const now = Date.now();
+  // A little later than now, because the clock of a machine can be ahead.
+  return { start: new Date(now - range * 3_600_000).toISOString(), end: new Date(now + 600_000).toISOString() };
+}
+
+async function findEvents(after) {
   byId("found").textContent = "Searching…";
   await guarded(async () => {
-    const { rows, read_bytes, all_bytes } = await api(`/api/events?${new URLSearchParams(new FormData(submitted.target))}`);
-    const found = rows.length === 100 ? "The newest 100 are shown" : `${plural(rows.length, "event")} found`;
-    const skipped = all_bytes - read_bytes;
-    byId("found").textContent = `${found}. It read up to ${size(read_bytes)}${skipped > 0 ? `, and the value index saved ${size(skipped)}` : ""}`;
-    showTable("events", ["Time (UTC)", "Source", "Parser", "Event"], rows.map(([event_time, source_id, parser_id, entities, ocsf, unmapped]) => ({
-      cells: [
-        shortTime(event_time), source_id, parser_id,
-        storedEvent([event_time, source_id, parser_id, entities, ocsf, unmapped]),
-      ],
-    })), "No stored event matches.");
+    const { rows, has_more, read_bytes, all_bytes } = await sendJson("/api/events/search", { ...search, after });
+    foundEvents = after ? [...foundEvents, ...rows] : rows;
+    byId("older-events").hidden = !has_more;
+    byId("found").textContent = `${plural(foundEvents.length, "event")}${has_more ? " so far" : ""}. It read up to ${size(read_bytes)} of ${size(all_bytes)}`;
+    showTable("events", ["Time (UTC)", "Source", "Parser", "Event"], foundEvents.map((row) => ({
+      cells: [shortTime(row[0]), row[1], row[2], storedEvent(row)],
+    })), "No stored event of this time matches.");
+  });
+}
+
+searchForm.range.onchange = () => {
+  const isOwn = !searchForm.range.value;
+  byId("own-range").hidden = !isOwn;
+  searchForm.start.required = searchForm.end.required = isOwn;
+};
+searchForm.onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { text, value, value_type, source_id, ...times } = Object.fromEntries(new FormData(searchForm));
+  search = { text, value, value_type: value_type || null, source_id: source_id || null, window: searchedWindow(times) };
+  await findEvents(null);
+};
+byId("older-events").onclick = () => {
+  const [event_time, , , , , , event_id] = foundEvents.at(-1);
+  return findEvents({ event_time, event_id });
+};
+byId("show-days").onclick = async () => {
+  byId("found").textContent = "Searching all days…";
+  byId("older-events").hidden = true;
+  await guarded(async () => {
+    const { rows } = await sendJson("/api/events/days", { value: searchForm.value.value, value_type: searchForm.value_type.value || null });
+    byId("found").textContent = rows.length === 0 ? "" : `First seen ${shortTime(rows.at(-1)[3])}, last seen ${shortTime(rows[0][4])}`;
+    showTable("events", ["Day (UTC)", "Source", "Events", "First", "Last"], rows.map(([day, source, events, first, last]) => ({
+      cells: [day.slice(0, 10), source, count(events), shortTime(first), shortTime(last)],
+    })), "It was never seen.");
   });
 };
 
+const ROLES = { admin: "Admin", analyst: "Analyst" };
+const OTHER_ROLE = { admin: "analyst", analyst: "admin" };
+
+async function showAccounts() {
+  const providers = await api("/api/sign-in-providers");
+  const providerOf = ({ issuer }) => providers.find((provider) => provider.issuer === issuer)?.name ?? issuer;
+  const me = byId("me").textContent;
+  showTable("accounts", ["Name", "Role", "Signs in with", ""], (await api("/api/accounts")).map(({ name, is_enabled, identity, role }) => ({
+    cells: [is_enabled ? name : `${name}, disabled`, role ? ROLES[role] : "as the provider says", identity ? providerOf(identity) : "a password", element("span", { className: "bar" },
+      role && name !== me ? accountButton(`Make ${OTHER_ROLE[role]}`, name, "role", OTHER_ROLE[role]) : null,
+      is_enabled && !identity ? accountButton("New password", name, "password") : null,
+      is_enabled ? null : accountButton("Enable", name, "enabled", true),
+      is_enabled && name !== me ? accountButton("Disable", name, "enabled", false) : null)],
+  })), "");
+  showTable("sign-in-providers", ["Name", "Issuer", "Who may come in", "Return address", "SCIM address", ""], providers.map((provider) => ({
+    cells: [provider.name, provider.issuer, provider.access.map(grantText).join(", "), element("code", { className: "wrapped" }, provider.return_address),
+      provider.scim_address ? element("code", { className: "wrapped" }, provider.scim_address) : "off", providerButtons(provider)],
+  })), "None. People need an account with a password.");
+}
+
+const grantText = ({ to, role }) => `${to.address ?? (to.domain ? `everybody at ${to.domain}` : `group ${to.group}`)}: ${role}`;
+
+function providerButtons(provider) {
+  const { provider_id, is_enabled, scim_address } = provider;
+  const path = `/api/sign-in-providers/${provider_id}`;
+  return element("span", { className: "bar" },
+    actionButton("Change who may come in", `${provider_id}/access`, () => openAccess(provider)),
+    peopleButton(is_enabled ? "Disable" : "Enable", provider_id, `${path}/enabled`, !is_enabled),
+    actionButton(scim_address ? "New SCIM token" : "Turn on SCIM", `${provider_id}/scim`, () => startScim(path)),
+    scim_address ? actionButton("Turn off SCIM", `${provider_id}/no-scim`, () => stopScim(path)) : null);
+}
+
+async function startScim(path) {
+  await guarded(async () => {
+    const { scim_address, token } = await sendJson(`${path}/scim`, null);
+    byId("scim-token").replaceChildren("Enter this at the provider. Nobody can see the token again. Address: ", element("code", {}, scim_address), " Token: ", element("code", {}, token));
+    await showAccounts();
+  });
+}
+
+async function stopScim(path) {
+  if (!confirm("The provider can tell us nothing any more, and all that it told us is forgotten. Turn off SCIM?")) return;
+  await guarded(async () => {
+    await api(`${path}/scim`, { method: "DELETE" });
+    byId("scim-token").replaceChildren();
+    await showAccounts();
+  });
+}
+
+for (const place of document.querySelectorAll(".access")) place.append(byId("access-fields").content.cloneNode(true));
+
+function openAccess({ provider_id, name, access, groups_claim }) {
+  const form = byId("change-access");
+  const of = (role, kinds) => access.filter((grant) => grant.role === role).flatMap(({ to }) => kinds.map((kind) => to[kind] ?? []).flat()).join("\n");
+  for (const role of Object.keys(ROLES)) {
+    form[`${role}_people`].value = of(role, ["address", "domain"]);
+    form[`${role}_groups`].value = of(role, ["group"]);
+  }
+  form.groups_claim.value = groups_claim ?? "";
+  form.dataset.provider = provider_id;
+  byId("access-title").textContent = `Who may come in from ${name}`;
+  byId("access-problem").textContent = "";
+  byId("access-dialog").showModal();
+}
+
+function accessIn(form) {
+  const people = (role) => form[`${role}_people`].value.split(/[\s,]+/).filter(Boolean).map((text) => ({ to: { [text.includes("@") ? "address" : "domain"]: text }, role }));
+  const groups = (role) => form[`${role}_groups`].value.split("\n").map((line) => line.trim()).filter(Boolean).map((group) => ({ to: { group }, role }));
+  return {
+    access: Object.keys(ROLES).flatMap((role) => [...people(role), ...groups(role)]),
+    groups_claim: form.groups_claim.value.trim() || null,
+  };
+}
+
+byId("keep-access").onclick = () => byId("access-dialog").close();
+byId("change-access").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const form = submitted.target;
+  try {
+    await sendJson(`/api/sign-in-providers/${form.dataset.provider}/access`, accessIn(form));
+    byId("access-dialog").close();
+    await showAccounts();
+  } catch (error) {
+    byId("access-problem").textContent = error.message;
+  }
+};
+
+function accountButton(text, name, action, body) {
+  return peopleButton(text, `${name}/${action}`, `/api/accounts/${encodeURIComponent(name)}/${action}`, body);
+}
+
+function peopleButton(text, key, path, body) {
+  return actionButton(text, key, () => changePeople(path, body));
+}
+
+function actionButton(text, key, onclick) {
+  const button = element("button", { className: "link", onclick }, text);
+  button.dataset.key = `people/${key}`;
+  return button;
+}
+
+async function changePeople(path, body) {
+  await guarded(async () => {
+    const answer = await sendJson(path, body);
+    byId("account-link").replaceChildren(...(answer?.link
+      ? ["Give this link to the person. It works once, for a day: ", element("code", {}, answer.link)]
+      : []));
+    await showAccounts();
+  });
+}
+
+byId("account").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  await changePeople("/api/accounts", Object.fromEntries(new FormData(submitted.target)));
+  submitted.target.reset();
+};
+
+byId("sign-in-provider").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const form = submitted.target;
+  await changePeople("/api/sign-in-providers", {
+    name: form.elements.name.value,
+    issuer: form.issuer.value,
+    client_id: form.client_id.value,
+    client_secret: form.client_secret.value,
+    vouches_for_addresses: form.vouches_for_addresses.checked,
+    ...accessIn(form),
+  });
+  form.client_secret.value = "";
+};
+
+byId("sign-out").onclick = () => guarded(async () => {
+  await api("/api/sign-out", { method: "POST" });
+  location.assign("/sign-in");
+});
+
+byId("parser-acceptance").automatic_from.append(...Object.entries(AUTOMATIC_FROM).map(([value, text]) => element("option", { value }, text)));
 byId("assign").task.append(...Object.entries(MODEL_TASKS).map(([task, text]) => element("option", { value: task }, text)));
 newModel.model_id.append(...CLAUDE_MODELS.map(({ id }) => element("option", {}, id)));
 suggestPrices();
 await guarded(async () => {
+  const { name, role } = await api("/api/me");
+  byId("me").textContent = name;
+  byId("role").textContent = role === "admin" ? "" : "analyst: you can look, search and give verdicts";
+  if (role === "admin") {
+    byId("administration").hidden = false;
+    await showAccounts();
+  }
   samples = await api("/api/samples");
   byId("source").replaceChildren(...Object.keys(samples).map((source) => element("option", {}, source)));
   byId("parser-source").append(...Object.keys(samples).map((source) => element("option", {}, source)));
   await showParsers();
   await showRules();
-  byId("watch").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  for (const form of ["watch", "import-machines"]) {
+    byId(form).source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  }
   byId("cost").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)), element("option", { value: "" }, "no source"));
   byId("usual-volume").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
   byId("cost").stage.append(...PAYING_STAGES.map((stage) => element("option", {}, stage)));
@@ -1501,13 +2051,17 @@ await guarded(async () => {
     ...Object.keys(samples).map((source_id) => ({ kind: "source", source_id })),
   ];
   byId("budget").scope.append(...scopes.map((scope) => element("option", { value: JSON.stringify(scope) }, budgetName(scope))));
-  byId("search").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  for (const form of ["raw-ttl", "group-field", "parser-acceptance", "event-time", "pick-fields"]) byId(form).source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  searchForm.source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
 });
 async function keepRefreshing() {
   await refresh();
   setTimeout(keepRefreshing, REFRESH_MS);
 }
 keepRefreshing();
+
+const showIngestion = ingestion({ byId, element, showTable, api, sendJson, guarded, plural });
+await guarded(showIngestion);
 
 const TABLES_REFRESH_MS = 10_000;
 async function keepShowingTables() {

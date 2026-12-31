@@ -9,6 +9,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 
 use super::{BatchPlan, ParserVersion, ProgramFailure};
 use crate::raw_object::RawRecord;
+use crate::{AutomaticFrom, Confidence};
 
 #[path = "../../../../../core/alerter/src/calls.rt"]
 mod alerting;
@@ -301,9 +302,20 @@ pub struct Candidate {
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum EventRole {
-    /// It only counts towards the least number.
+    /// It counts towards the least number, for the events after it.
     Counts = 0,
     Completes = detecting::COMPLETES,
+    CompletesAndCounts = detecting::COMPLETES_AND_COUNTS,
+}
+
+impl EventRole {
+    pub fn completes(self) -> bool {
+        self != Self::Counts
+    }
+
+    pub fn counts(self) -> bool {
+        self != Self::Completes
+    }
 }
 
 /// V29. Puts signals into groups and cases. If the program fails, every message is retried.
@@ -645,8 +657,14 @@ pub enum RepairingCall {
     Look = repairing::LOOK,
     /// Asks a model for another parser. It hears what was wrong with its last proposal.
     Ask = repairing::ASK,
-    /// Checks the last proposal, and lets it go live if V5 allows that.
-    Try = repairing::TRY,
+    /// Runs every check on the last proposal that a parser must pass.
+    Check = repairing::CHECK,
+    /// Asks another model than the author what it thinks of the proposal.
+    Review = repairing::REVIEW,
+    /// Lets the proposal go live if V5 allows that.
+    Publish = repairing::PUBLISH,
+    /// Saves the proposal and its review for a person.
+    Keep = repairing::KEEP,
     /// Lets the active parser read every raw file again that has unread records.
     Replay = repairing::REPLAY,
     Tell {
@@ -664,6 +682,7 @@ pub enum RepairingCall {
 pub enum RepairNews {
     OldLogsAreReadAgain = repairing::OLD_LOGS_ARE_READ_AGAIN,
     APersonIsNeeded = repairing::A_PERSON_IS_NEEDED,
+    AParserWaitsForAPerson = repairing::A_PARSER_WAITS_FOR_A_PERSON,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -683,8 +702,10 @@ pub enum RepairingReply {
     Source(SourceCondition) = repairing::SOURCE,
     /// For `Ask`.
     Answer(RepairAnswer) = repairing::ANSWER,
-    /// For `Try`.
+    /// For `Check`.
     Verdict(ProposalVerdict) = repairing::VERDICT,
+    /// For `Review`.
+    Reviewed(ProposalReview) = repairing::REVIEWED,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -714,8 +735,64 @@ pub enum RepairAnswer {
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum ProposalVerdict {
-    Refused = repairing::REFUSED,
-    Promoted = repairing::PROMOTED,
+    Fails = repairing::FAILS,
+    Passes = repairing::PASSES,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum ProposalReview {
+    Objects = repairing::OBJECTS,
+    Agrees {
+        confidence: ReviewConfidence,
+        needed: NeededConfidence,
+    } = repairing::AGREES,
+    /// No other model is there, or it gave no answer that can be used.
+    None = repairing::DOES_NOT_REVIEW,
+}
+
+/// The program compares it with [`NeededConfidence`] as a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum ReviewConfidence {
+    Low = 1,
+    Medium = 2,
+    High = 3,
+}
+
+/// The least confidence with which a parser goes live without a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[borsh(use_discriminant = true)]
+#[repr(u8)]
+pub enum NeededConfidence {
+    Low = 1,
+    Medium = 2,
+    High = 3,
+    /// No confidence reaches it.
+    PersonAlways = 4,
+}
+
+impl From<Confidence> for ReviewConfidence {
+    fn from(confidence: Confidence) -> Self {
+        match confidence {
+            Confidence::Low => Self::Low,
+            Confidence::Medium => Self::Medium,
+            Confidence::High => Self::High,
+        }
+    }
+}
+
+impl From<AutomaticFrom> for NeededConfidence {
+    fn from(from: AutomaticFrom) -> Self {
+        match from {
+            AutomaticFrom::Low => Self::Low,
+            AutomaticFrom::Medium => Self::Medium,
+            AutomaticFrom::High => Self::High,
+            AutomaticFrom::Never => Self::PersonAlways,
+        }
+    }
 }
 
 /// V31. Sends alerts to every enabled channel. If the program fails, every message is retried.

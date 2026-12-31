@@ -1,0 +1,32 @@
+use messages::split_u64;
+use number_list::split_numbers;
+
+/// The question. `LatenessFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts {
+    pub limit: u64,
+    pub least_hours: u64,
+    pub step: u64,
+    pub gaps: Vec<u64>,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (limit, bytes) = split_u64(bytes)?;
+    let (least_hours, bytes) = split_u64(bytes)?;
+    let (step, bytes) = split_u64(bytes)?;
+    let gaps = read_gaps(bytes)?;
+    Some(Facts { limit, least_hours, step, gaps })
+}
+
+/// The last part of the question.
+fn read_gaps(bytes: &[u8]) -> Option<Vec<u64>>
+    ensures { specs.ReadsGaps bytes.now result }
+{
+    let (gaps, bytes) = split_numbers(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(gaps)
+}

@@ -19,11 +19,40 @@ export type NonEmptyText = string;
  */
 export type Timestamp = string;
 /**
+ * Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.
+ */
+export type FieldPath = string;
+/**
+ * Type of an entity, such as ip, hostname or user. Users can add their own types.
+ */
+export type EntityType = string;
+/**
+ * When two values of an index type are the same. ip: as addresses, and anything else is left out. ignore_case: upper and lower case are the same. exact: every character counts.
+ */
+export type Comparison = "ip" | "ignore_case" | "exact";
+/**
+ * At most ten years.
+ */
+export type HoursLate = number;
+/**
+ * At most a day.
+ */
+export type MinutesAhead = number;
+/**
+ * What becomes of a log whose time cannot be right. fail: no parser can read it, so the repair looks at it, and then a person. use_arrival: its events get the time when it arrived, and metadata.original_time has the other one.
+ */
+export type UnlikelyTime = "fail" | "use_arrival";
+/**
  * Follows one piece of data through every stage. 32 lowercase hex digits, as in W3C Trace Context.
  */
 export type TraceId = string;
-export type AlertKind = "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready" | "parser_repair";
+export type AlertKind =
+  "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready" | "parser_repair" | "late_senders";
 export type Severity = "informational" | "low" | "medium" | "high" | "critical";
+/**
+ * The least confidence of the reviewer with which a parser written by AI goes live without a person. never: a person always decides.
+ */
+export type AutomaticFrom = "never" | "high" | "medium" | "low";
 export type TableName =
   | "events"
   | "parse_failures"
@@ -31,6 +60,7 @@ export type TableName =
   | "stage_stats"
   | "cost_log"
   | "value_index"
+  | "outdated_copies"
   | "signal_entities"
   | "group_reviews"
   | "case_history";
@@ -62,10 +92,6 @@ export type VerdictLabel = "true_positive" | "false_positive" | "benign_expected
  */
 export type CaseSignalIds = [Sha256, ...Sha256[]];
 /**
- * Type of an entity, such as ip, hostname or user. Users can add their own types.
- */
-export type EntityType = string;
-/**
  * 0 is harmless and 100 is certain compromise.
  */
 export type Score = number;
@@ -79,6 +105,10 @@ export type Confidence = "low" | "medium" | "high";
  */
 export type Microusd = number;
 /**
+ * At most a week.
+ */
+export type CurrentWithinMinutes = number;
+/**
  * Where a grouping setting applies. An entity type without its own value follows the global value.
  */
 export type EntityTypeScope = AllEntityTypes | OneEntityType;
@@ -91,21 +121,21 @@ export type EnvelopeBody = InlineBody | StoredBody;
  */
 export type ErrorKind = "retryable" | "conflict" | "not_found" | "denied" | "permanent";
 /**
- * Somebody is silent once nothing arrived for this long. A year at most.
- */
-export type SilentAfterMinutes = number;
-/**
- * Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.
- */
-export type FieldPath = string;
-/**
  * Where a setting applies. A source without its own value follows the global value.
  */
 export type SourceScope = AllSources | OneSource;
 /**
+ * Somebody is silent once nothing arrived for this long. A year at most.
+ */
+export type SilentAfterMinutes = number;
+/**
  * not_run means no model gave an answer. It never means the group is benign.
  */
 export type GroupModelResult = "escalate" | "do_not_escalate" | "not_run";
+/**
+ * Length of the window of event time that signals share. At most a year.
+ */
+export type WindowHours = number;
 /**
  * How many signal IDs a live group record keeps.
  */
@@ -119,7 +149,12 @@ export type ModelOutcome = ModelCompleted | ModelFailed | ModelUnavailable;
  * What a model call is for. Code names a task and never a model.
  */
 export type ModelTask =
-  "parser_repair" | "group_review" | "investigate_simple" | "investigate_complex" | "draft_alert_payload";
+  | "parser_repair"
+  | "group_review"
+  | "investigate_simple"
+  | "investigate_complex"
+  | "draft_alert_payload"
+  | "parser_review";
 /**
  * Tokens of a model.
  */
@@ -152,7 +187,17 @@ export type SettingName =
   | "registered_model"
   | "task_assignment"
   | "alert_channel"
-  | "source";
+  | "source"
+  | "common_entity"
+  | "expected_sender"
+  | "parser_acceptance"
+  | "detection_rule"
+  | "given_up_log"
+  | "account"
+  | "sign_in_provider"
+  | "index_types"
+  | "index_fields"
+  | "event_times";
 
 /**
  * The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
@@ -162,7 +207,7 @@ export interface ActiveParser {
   source_id: SourceId;
   parser_id: Id;
   /**
-   * Increases with every parser promotion or rollback, and starts at 1.
+   * Increases with every parser promotion, rollback or change of its settings, and starts at 1.
    */
   promotion_seq: number;
   /**
@@ -174,13 +219,44 @@ export interface ActiveParser {
    */
   promoted_at?: Timestamp;
   /**
+   * The person who promoted it, accepted it or went back to it. Absent if no person did.
+   */
+  promoted_by?: NonEmptyText;
+  /**
    * After a rollback, the promotion_seq of the older version that is active again.
    */
   restores?: number;
+  settings: EventSettings;
+  /**
+   * True if the program is that of the version before.
+   */
+  only_settings_changed?: boolean;
   /**
    * True if a model wrote the program to repair the one before it.
    */
   written_by_ai?: boolean;
+}
+/**
+ * All that people have set about the events of one source. It is a part of each parser version, so that one version always makes the same events of a log.
+ */
+export interface EventSettings {
+  group_fields: GroupField[];
+  indexed_places: IndexedPlace[];
+  max_hours_late: HoursLate;
+  max_minutes_ahead: MinutesAhead;
+  otherwise: UnlikelyTime;
+}
+export interface GroupField {
+  field: FieldPath;
+  entity_type: EntityType;
+}
+/**
+ * An IndexField together with the comparison of its type.
+ */
+export interface IndexedPlace {
+  field: FieldPath;
+  index_type: EntityType;
+  comparison: Comparison;
 }
 /**
  * Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.
@@ -235,7 +311,18 @@ export interface BatchCommitted {
   table: TableName;
   raw_object_id: Id;
   snapshot_id: SnapshotId;
+  /**
+   * The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.
+   */
+  event_times?: TimeWindow;
   is_replay: boolean;
+}
+/**
+ * Includes start, excludes end.
+ */
+export interface TimeWindow {
+  start: Timestamp;
+  end: Timestamp;
 }
 export interface TotalBudget {
   kind: "total";
@@ -322,6 +409,13 @@ export interface Entity {
   value: NonEmptyText;
 }
 /**
+ * An entity that many people or machines share, such as the address of a gateway. A group of signals about it says less about an attack. It counts as long as the record exists.
+ */
+export interface CommonEntity {
+  schema_version: SchemaVersion;
+  entity: Entity;
+}
+/**
  * Row of cost_log. One per paid call.
  */
 export interface CostLogEntry {
@@ -399,11 +493,19 @@ export interface Event {
   parser_id: Id;
   promotion_seq: number;
   event_time: Timestamp;
+  /**
+   * When the log arrived.
+   */
+  received_at: Timestamp;
   ocsf: OcsfFields;
   /**
    * Values of the source's group fields, without duplicates, sorted by type and then value.
    */
   entities: Entity[];
+  /**
+   * Values that people can search for, without duplicates, sorted by type and then value. IndexFieldsSetting says where they come from.
+   */
+  indexed_values: Entity[];
   /**
    * Source fields with no OCSF attribute, unchanged.
    */
@@ -448,6 +550,24 @@ export interface OcsfProduct {
    */
   [k: string]: unknown;
 }
+/**
+ * How far the time in a log may be from the time when it arrived. Without this setting: 168 hours before, 10 minutes after, and fail. A machine is up to date if its newest log arrives within current_within_minutes, or without this setting within an hour.
+ */
+export interface EventTimesSetting {
+  schema_version: SchemaVersion;
+  scope: SourceScope;
+  max_hours_late: HoursLate;
+  max_minutes_ahead: MinutesAhead;
+  otherwise: UnlikelyTime;
+  current_within_minutes: CurrentWithinMinutes;
+}
+export interface AllSources {
+  kind: "global";
+}
+export interface OneSource {
+  kind: "source";
+  source_id: SourceId;
+}
 export interface ExpectedEvent {
   event_time: Timestamp;
   ocsf: OcsfFields;
@@ -475,10 +595,6 @@ export interface ExpectedSender {
    */
   is_retired: boolean;
 }
-export interface GroupField {
-  field: FieldPath;
-  entity_type: EntityType;
-}
 /**
  * Fields copied into entities. A source's list replaces the global list.
  */
@@ -486,13 +602,6 @@ export interface GroupFieldsSetting {
   schema_version: SchemaVersion;
   scope: SourceScope;
   group_fields: GroupField[];
-}
-export interface AllSources {
-  kind: "global";
-}
-export interface OneSource {
-  kind: "source";
-  source_id: SourceId;
 }
 /**
  * Row of group_reviews.
@@ -509,14 +618,43 @@ export interface GroupReview {
   reason: NonEmptyText;
 }
 /**
- * Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.
+ * How signals are grouped, and the limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.
  */
 export interface GroupingSetting {
   schema_version: SchemaVersion;
   scope: EntityTypeScope;
-  window_hours: number;
+  window_hours: WindowHours;
   keep_severe: KeepLimit;
   keep_newest: KeepLimit;
+}
+/**
+ * One place where events have values of an index type. A type can have several places.
+ */
+export interface IndexField {
+  field: FieldPath;
+  index_type: EntityType;
+}
+/**
+ * Where the values are that people can search for. A source has the places of the global list and those of its own.
+ */
+export interface IndexFieldsSetting {
+  schema_version: SchemaVersion;
+  scope: SourceScope;
+  index_fields: IndexField[];
+}
+/**
+ * A kind of value that people can search for, such as an email address.
+ */
+export interface IndexType {
+  name: EntityType;
+  comparison: Comparison;
+}
+/**
+ * The kinds of values that people can search for. Each name is there once.
+ */
+export interface IndexTypesSetting {
+  schema_version: SchemaVersion;
+  index_types: IndexType[];
 }
 /**
  * Log content only ever goes in untrusted, where the gateway marks it as data and never as an instruction.
@@ -534,6 +672,10 @@ export interface UntrustedContent {
 }
 export interface ModelCompleted {
   outcome: "completed";
+  /**
+   * What the provider calls the model that answered.
+   */
+  model_id: NonEmptyText;
   output: {
     [k: string]: unknown;
   };
@@ -572,6 +714,10 @@ export interface ModelRequest {
    * A call that could cost more is refused with a permanent error before it spends anything.
    */
   max_cost_microusd: Microusd;
+  /**
+   * The model_id of a model that may not answer, because it wrote what this call reviews.
+   */
+  not_by?: NonEmptyText;
 }
 /**
  * Who is spending and why. Every paid call carries one.
@@ -607,6 +753,10 @@ export interface ParseFailure {
    */
   fingerprint: Sha256;
   error: NonEmptyText;
+  /**
+   * The device.hostname of the first event that was refused, in lowercase. Empty if the parser gave no events or none with a hostname.
+   */
+  machine: string;
   state: ParseFailureState;
 }
 /**
@@ -635,9 +785,47 @@ export interface ParsedBatch {
    */
   record_states: RecordStates;
   /**
+   * From the first event to right after the last one. Absent if there are no events.
+   */
+  event_times?: TimeWindow;
+  /**
    * True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
    */
   is_replay?: boolean;
+}
+/**
+ * Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.
+ */
+export interface ParserAcceptanceSetting {
+  schema_version: SchemaVersion;
+  scope: SourceScope;
+  automatic_from: AutomaticFrom;
+}
+/**
+ * A parser written by AI that passed all checks and waits for a person. Written by Parsers, and shown by Console.
+ */
+export interface ParserProposal {
+  schema_version: SchemaVersion;
+  trace_id: TraceId;
+  source_id: SourceId;
+  /**
+   * That of the failure which it repairs.
+   */
+  fingerprint: Sha256;
+  /**
+   * The promotion_seq of the parser that it was made from. Once another one is active, nobody can accept it.
+   */
+  replaces_seq: number;
+  /**
+   * Source code in VRL.
+   */
+  program: NonEmptyText;
+  new_tests: ParserTest[];
+  /**
+   * Absent if no other model could review it.
+   */
+  review?: ParserReview;
+  proposed_at: Timestamp;
 }
 /**
  * A record, and what every later parser of the source must make of it. Tests are only added, and never changed or removed.
@@ -656,6 +844,20 @@ export interface ParserTest {
    */
   expected_events: ExpectedEvent[];
 }
+/**
+ * What another model than the author said about a parser in the end.
+ */
+export interface ParserReview {
+  /**
+   * False if it still objected when the author had no more tries. The confidence is low then.
+   */
+  agrees: boolean;
+  confidence: Confidence;
+  /**
+   * It can repeat parts of a log.
+   */
+  remarks: string;
+}
 export interface QueryEstimate {
   scanned_bytes: number;
   cost_microusd: Microusd;
@@ -666,6 +868,14 @@ export interface QueryEvidence {
    * Saved result of the query, under reports/.
    */
   result_path: BlobPath;
+  /**
+   * The query saw only events with at least one of these values. Empty or absent if it saw all.
+   */
+  having?: Entity[];
+  /**
+   * The query saw only events of this time. Absent if it saw all.
+   */
+  window?: TimeWindow;
 }
 /**
  * Rows in result order. Each row has one value per column.
@@ -685,9 +895,13 @@ export interface QueryRequest {
    */
   sql: NonEmptyText;
   /**
-   * If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.
+   * If it is not empty, `events_current` and `stored_events` have only the events with at least one of these among their `indexed_values`. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the value in it, the older event is there.
    */
-  about?: Entity;
+  having?: Entity[];
+  /**
+   * If it is there, `events_current` and `stored_events` have only the events whose `event_time` is in it. The query then reads only the files of these days. If a newer parser found a time on another day in a record, the older event is there until the next search for such copies.
+   */
+  window?: TimeWindow;
   /**
    * A call that could cost more is refused with a permanent error before it spends anything.
    */
@@ -859,13 +1073,6 @@ export interface Signal {
    */
   event_time: Timestamp;
   is_replay: boolean;
-}
-/**
- * Includes start, excludes end.
- */
-export interface TimeWindow {
-  start: Timestamp;
-  end: Timestamp;
 }
 /**
  * Row of signal_entities. Unique by signal_id, entity_type and entity_value.

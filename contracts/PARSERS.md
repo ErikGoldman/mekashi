@@ -37,6 +37,20 @@ with `unmapped.` looks there, and any other path looks in `ocsf`. If there is a 
 its items count. Values are trimmed and lowercase. An `ip` gets its standard form, and is left out if
 it is not an address.
 
+## Index types
+
+People search for values such as an address or a hash. `IndexTypesSetting` has the list of kinds, and says for each when two
+values are the same. `IndexFieldsSetting` says where they are: a source has the places of the global list and those of its
+own, and a kind can have several places. The paths are like those of the group fields. The two are separate, so that a
+value that people can search for never changes which signals belong together.
+
+## Times
+
+`event_time` may be at most 168 hours before `received_at` and 10 minutes after it. `EventTimesSetting` can change that for a
+source. Otherwise the record fails like one that the program cannot read, so the repair looks at it, and then a person. A
+person can also decide that such events get the time of arrival. `ocsf.metadata.original_time` has the other one then.
+`machine` in `parse_failures` says who sent a log with such a time.
+
 ## Staged files
 
 Parsers write Parquet files with Zstandard compression to
@@ -46,8 +60,8 @@ text, except these:
 | Column | Type |
 | --- | --- |
 | `schema_version`, `position`, `promotion_seq`, `record_index` | 64-bit integer |
-| `event_time` | Timestamp in UTC with milliseconds |
-| `entities` | List of `{type, value}`, both text |
+| `event_time`, `received_at` | Timestamp in UTC with milliseconds |
+| `entities`, `indexed_values` | List of `{type, value}`, both text |
 
 `ocsf` and `unmapped` are JSON text, because their fields differ from event to event. `events` has the
 fields of `Event`, and `parse_failures` those of `ParseFailure`.
@@ -58,7 +72,9 @@ makes sure that a message that arrives twice names the same file.
 
 ## Going live
 
-`ActiveParser` has the parser in use, and `older_parser/<source>` in the KV store has every one before it.
+`ActiveParser` has the parser in use, and in `settings` what people set about its events. Nobody may parse with other
+settings. If they change, there is a new version with the same program, and `only_settings_changed` says so.
+`older_parser/<source>` in the KV store has every version before the active one.
 `parser_test/<source>` has the `ParserTest` records. A test is never changed or removed. The parser may return more
 fields than a test expects. `RawObjectRef.is_replay` asks to parse a raw file again.
 

@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
-use siem_contracts::interfaces::{Kv, KvKey, KvPage, KvRecord, MAX_KV_VALUE_BYTES};
+use siem_contracts::interfaces::{Kv, KvKey, KvPage, KvRecord, require_small_value};
 use siem_contracts::{ErrorKind, InterfaceError, Result, Timestamp};
 use uuid::Uuid;
 
@@ -15,6 +15,7 @@ pub struct LocalKv {
 #[async_trait]
 impl Kv for LocalKv {
     async fn get(&self, key: &KvKey) -> Result<KvRecord> {
+        key.require_valid()?;
         let key = key.clone();
         self.database
             .transact(move |transaction, now| {
@@ -30,6 +31,7 @@ impl Kv for LocalKv {
         value: &str,
         expires_at: Option<&Timestamp>,
     ) -> Result<String> {
+        key.require_valid()?;
         require_small_value(value)?;
         let expires_at = expires_at.map(unix_ms).transpose()?;
         let (key, value) = (key.clone(), value.to_owned());
@@ -60,6 +62,7 @@ impl Kv for LocalKv {
         value: &str,
         expires_at: Option<&Timestamp>,
     ) -> Result<String> {
+        key.require_valid()?;
         require_small_value(value)?;
         let expires_at = expires_at.map(unix_ms).transpose()?;
         let (key, value) = (key.clone(), value.to_owned());
@@ -130,6 +133,9 @@ impl Kv for LocalKv {
     }
 
     async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>> {
+        for key in keys {
+            key.require_valid()?;
+        }
         let keys = keys.to_vec();
         self.database
             .transact(move |transaction, now| {
@@ -167,14 +173,6 @@ fn version_if(rows_written: usize, version: String, key: &KvKey) -> Result<Strin
         return Err(InterfaceError::new(ErrorKind::Conflict, name(key)));
     }
     Ok(version)
-}
-
-fn require_small_value(value: &str) -> Result<()> {
-    if value.len() > MAX_KV_VALUE_BYTES {
-        let message = "value is too large";
-        return Err(InterfaceError::new(ErrorKind::Permanent, message));
-    }
-    Ok(())
 }
 
 fn name(key: &KvKey) -> String {

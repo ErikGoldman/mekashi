@@ -2,24 +2,31 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use siem_contracts::Event;
+use siem_contracts::raw_object::RawRecord;
 
-use super::{CheckReport, EVENT_COUNTS, FIELDS, NO_SILENT_LOSS, RECENT_RECORDS, report};
+use super::left_out::NamedWords;
+use super::{
+    CheckReport, EVENT_COUNTS, FIELDS, NO_SILENT_LOSS, NOTHING_LEFT_OUT, RECENT_RECORDS, report,
+};
 use crate::parsed_object::ParsedObject;
 
 /// How far the number of events may move, in percent.
 const EVENT_COUNT_LIMIT: u64 = 10;
 /// How many of 100 events may lose a field.
 const FIELD_LIMIT: u64 = 5;
+const MAX_WORDS_SHOWN: usize = 20;
 
 /// What the active parser and a new one make of the same records.
-#[derive(Default)]
 pub(super) struct Comparison {
+    named_words: NamedWords,
     raw_files: u64,
     records: u64,
     parsed: u64,
     newly_parsed: u64,
     newly_failed: u64,
     first_new_failure: Option<String>,
+    /// Of the first newly parsed record that is not in its events completely.
+    left_out: Option<Vec<String>>,
     /// These are about the records that both parsers can read.
     before: Counts,
     after: Counts,
@@ -33,14 +40,32 @@ struct Counts {
 }
 
 impl Comparison {
-    pub fn add(&mut self, before: &ParsedObject, after: &ParsedObject) {
+    pub fn with(new_program: &str) -> Self {
+        Self {
+            named_words: NamedWords::of(new_program),
+            raw_files: 0,
+            records: 0,
+            parsed: 0,
+            newly_parsed: 0,
+            newly_failed: 0,
+            first_new_failure: None,
+            left_out: None,
+            before: Counts::default(),
+            after: Counts::default(),
+        }
+    }
+
+    pub fn add(&mut self, records: &[RawRecord], before: &ParsedObject, after: &ParsedObject) {
         self.raw_files += 1;
         self.parsed += after.parsed.len() as u64;
         self.records += (after.parsed.len() + after.failures.len()) as u64;
         let (before_events, after_events) = (events_by_record(before), events_by_record(after));
         for (record_index, events) in &after_events {
             match before_events.get(record_index) {
-                None => self.newly_parsed += 1,
+                None => {
+                    self.newly_parsed += 1;
+                    self.look_for_what_is_left_out(&records[*record_index as usize].body, events);
+                }
                 Some(old_events) => {
                     self.before.add(old_events);
                     self.after.add(events);
@@ -53,6 +78,13 @@ impl Comparison {
                 self.first_new_failure
                     .get_or_insert_with(|| failure.error.to_string());
             }
+        }
+    }
+
+    fn look_for_what_is_left_out(&mut self, body: &[u8], events: &[Event]) {
+        if self.left_out.is_none() {
+            let words = self.named_words.left_out(body, events);
+            self.left_out = (!words.is_empty()).then(|| words.into_iter().collect());
         }
     }
 
@@ -69,6 +101,21 @@ impl Comparison {
             false => format!("{tried}, and others could not be tried"),
         };
         report(NO_SILENT_LOSS, is_complete, details)
+    }
+
+    /// Nobody else knows what a log means that no parser could read before. A person may leave something out, and sees
+    /// it here. A model may not.
+    pub fn nothing_left_out(&self, written_by_ai: bool) -> CheckReport {
+        let Some(words) = &self.left_out else {
+            let details = format!("{} new records are in events completely", self.newly_parsed);
+            return report(NOTHING_LEFT_OUT, true, details);
+        };
+        let shown = &words[..words.len().min(MAX_WORDS_SHOWN)];
+        let details = format!(
+            "these parts of a log are in none of its events, and the program does not name them: {}",
+            shown.join(", ")
+        );
+        report(NOTHING_LEFT_OUT, !written_by_ai, details)
     }
 
     pub fn recent_records(&self) -> CheckReport {

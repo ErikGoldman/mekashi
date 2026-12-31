@@ -1,11 +1,11 @@
 use serde_json::{Map, json};
 use siem_contracts::decisions::{ModelCandidate, ModelDecision, ModelFacts};
 use siem_contracts::interfaces::Kv;
-use siem_contracts::settings::{all_records, find_record, save_record};
+use siem_contracts::settings::{all_records, find_record};
 use siem_contracts::{
     ErrorKind, Id, InterfaceError, Microusd, ModelInput, ModelOutcome, ModelRequest, ModelTask,
-    NonEmptyText, PreviousAssignment, RegisteredModel, Result, SchemaVersion, SpendContext, Stage,
-    TaskAssignment, TraceId, kv_keys, protected_address,
+    NonEmptyText, PreviousAssignment, RegisteredModel, Result, SchemaVersion, SettingEditor,
+    SettingName, SpendContext, Stage, TaskAssignment, TraceId, kv_keys, protected_address,
 };
 use uuid::Uuid;
 
@@ -22,9 +22,10 @@ pub async fn assignments(kv: &dyn Kv) -> Result<Vec<TaskAssignment>> {
 }
 
 /// Refuses an endpoint without encryption. The secret that the model names must exist already. A change counts from the next call on.
-pub async fn save_model(kv: &dyn Kv, model: &RegisteredModel) -> Result<()> {
+pub async fn save_model(editor: &SettingEditor<'_>, model: &RegisteredModel) -> Result<()> {
     protected_address(&model.endpoint)?;
-    save_record(kv, &kv_keys::model(&model.name), model).await
+    let key = kv_keys::model(&model.name);
+    editor.save(SettingName::RegisteredModel, &key, model).await
 }
 
 pub struct NewAssignment {
@@ -56,7 +57,7 @@ type Checked<T> = std::result::Result<T, AssignmentError>;
 impl RegisteredModels {
     /// Assigns the models only if each can do the task and answers a test question. That question costs a
     /// little, and no log content goes with it.
-    pub async fn assign(&self, new: NewAssignment) -> Checked<()> {
+    pub async fn assign(&self, editor: &SettingEditor<'_>, new: NewAssignment) -> Checked<()> {
         for name in [Some(&new.primary), new.fallback.as_ref()]
             .into_iter()
             .flatten()
@@ -75,24 +76,26 @@ impl RegisteredModels {
                 fallback: before.fallback,
             }),
         };
-        save_record(&*self.kv, &key, &assignment).await?;
+        editor
+            .save(SettingName::TaskAssignment, &key, &assignment)
+            .await?;
         tracing::info!(task = %new.task, primary = assignment.primary.as_str(), "assigned a model");
         Ok(())
     }
 
     /// Goes back to what was assigned before, after the same checks.
-    pub async fn restore(&self, task: ModelTask) -> Checked<()> {
+    pub async fn restore(&self, editor: &SettingEditor<'_>, task: ModelTask) -> Checked<()> {
         let key = kv_keys::task_assignment(task);
         let current: Option<TaskAssignment> = find_record(&*self.kv, &key).await?;
         let previous = current
             .and_then(|current| current.previous)
             .ok_or(AssignmentError::NoPrevious { task })?;
-        self.assign(NewAssignment {
+        let new = NewAssignment {
             task,
             primary: previous.primary,
             fallback: previous.fallback,
-        })
-        .await
+        };
+        self.assign(editor, new).await
     }
 
     async fn check(&self, task: ModelTask, name: &NonEmptyText) -> Checked<()> {
@@ -211,5 +214,6 @@ fn test_question(task: ModelTask) -> ModelRequest {
         output_schema: serde_json::from_value::<Map<_, _>>(schema).expect("it is an object"),
         max_output_tokens: 2_000.try_into().expect("it is not zero"),
         max_cost_microusd: one_dollar,
+        not_by: None,
     }
 }

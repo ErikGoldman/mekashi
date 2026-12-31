@@ -20,6 +20,6 @@
         "status_id": 2
       }
     },
-    "same": ["src_endpoint.ip", "device.hostname", "user.name"]
+    "same": [["src_endpoint.ip"], ["device.hostname"], ["user.name"]]
   }
 }

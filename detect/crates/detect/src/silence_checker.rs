@@ -12,7 +12,7 @@ use crate::Arrivals;
 use crate::findings::{CheckError, CheckReport, Note, SignalOutlet, new_trace_id, unix_ms};
 use crate::signals::silence_signal;
 
-const SENDERS_PER_QUERY: usize = 100;
+const SENDERS_PER_QUERY: usize = 1_000;
 const MINUTE_MS: u64 = 60 * 1000;
 
 /// Raises a signal when somebody who should send logs has gone silent. Missing logs trigger nothing by
@@ -125,7 +125,7 @@ pub async fn watched_senders(kv: &dyn Kv) -> Result<Vec<WatchedSender>, Interfac
 }
 
 /// One that is damaged is an error, because nobody would notice its silence.
-async fn expected_senders(kv: &dyn Kv) -> Result<Vec<ExpectedSender>, InterfaceError> {
+pub(crate) async fn expected_senders(kv: &dyn Kv) -> Result<Vec<ExpectedSender>, InterfaceError> {
     all_records(kv, kv_keys::EXPECTED_SENDERS).await
 }
 

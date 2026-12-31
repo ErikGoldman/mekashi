@@ -1,0 +1,138 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+pub from Rattle.messages.specs use ReadsOne
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.session_check.types use
+    facts-Account as Account, facts-Facts as Facts, facts-Provider as Provider, facts-Session as Session
+
+pub mod Lemmas
+
+-- ---- The rule. Times are in milliseconds.
+
+abbrev pub minute : ℕ
+minute = 60 * 1000
+
+abbrev pub longest : ℕ
+longest = 12 * 60 * minute
+
+abbrev pub longest_unused : ℕ
+longest_unused = 60 * minute
+
+-- After so long the provider of a person is asked again whether the person may still come in.
+abbrev pub ask_after : ℕ
+ask_after = 60 * minute
+
+-- If the provider says nothing. It is more than `longest_unused` and `ask_after` together. So whoever comes back in time
+-- to a page that asks for many things at once passes with each, while one of them asks the provider.
+abbrev pub longest_unconfirmed : ℕ
+longest_unconfirmed = 130 * minute
+
+-- The account counts how often its sessions were ended, and a session has the number from its start.
+abbrev pub is_live : (now : ℕ) → Option Session → Option Account → Bool
+is_live _ None _ = false
+is_live _ (Some _) None = false
+is_live now (Some session) (Some account) =
+    account.is_enabled && eqb session.generation account.generation
+    && ltb (now - session.started_at) longest && ltb (now - session.last_used) longest_unused
+
+-- A person with a password of this system has no provider.
+abbrev pub is_let_in : (now : ℕ) → Option Provider → Bool
+is_let_in _ None = true
+is_let_in now (Some provider) =
+    provider.lets_in && (not provider.is_silent || ltb (now - provider.confirmed_at) longest_unconfirmed)
+
+abbrev pub must_ask : (now : ℕ) → Option Provider → Bool
+must_ask _ None = false
+must_ask now (Some provider) = not provider.is_silent && not (ltb (now - provider.confirmed_at) ask_after)
+
+abbrev pub is_noted : (now : ℕ) → Option Session → Bool
+is_noted _ None = false
+is_noted now (Some session) = ltb (now - session.last_used) (5 * minute)
+
+-- 0 is sign in, 1 is a change that another page asks for, 2 is ask the provider and then decide again, 3 is only for
+-- admins, 4 is pass, and 5 is pass and note the use of the session.
+abbrev pub decide : Facts → ℕ
+decide facts =
+    cond (is_live facts.now facts.session facts.account && is_let_in facts.now facts.provider)
+      (cond (facts.is_change && not facts.is_from_our_page) 1
+        (cond (must_ask facts.now facts.provider) 2
+          (cond (facts.needs_admin && not facts.is_admin) 3 (cond (is_noted facts.now facts.session) 4 5))))
+      0
+
+-- ---- The bytes of a request
+
+abbrev pub flag_bytes : Bool → List ℕ
+flag_bytes flag = [ cond flag 1 0 ]
+
+abbrev pub AnyFlag : Bool → Type 0
+AnyFlag _ = ⊤
+
+abbrev pub session_bytes : Option Session → List ℕ
+session_bytes None = [ 0 ]
+session_bytes (Some session) =
+    1 ∷ (little_endian 8 session.started_at ++ (little_endian 8 session.last_used ++ little_endian 8 session.generation))
+
+abbrev pub SessionFits : Option Session → Type 0
+SessionFits None = ⊤
+SessionFits (Some session) =
+    (session.started_at < 2 ^ 64) × (session.last_used < 2 ^ 64) × (session.generation < 2 ^ 64)
+
+abbrev pub account_bytes : Option Account → List ℕ
+account_bytes None = [ 0 ]
+account_bytes (Some account) = 1 ∷ (flag_bytes account.is_enabled ++ little_endian 8 account.generation)
+
+abbrev pub AccountFits : Option Account → Type 0
+AccountFits None = ⊤
+AccountFits (Some account) = account.generation < 2 ^ 64
+
+abbrev pub provider_bytes : Option Provider → List ℕ
+provider_bytes None = [ 0 ]
+provider_bytes (Some provider) =
+    1 ∷ (flag_bytes provider.lets_in ++ (little_endian 8 provider.confirmed_at ++ flag_bytes provider.is_silent))
+
+abbrev pub ProviderFits : Option Provider → Type 0
+ProviderFits None = ⊤
+ProviderFits (Some provider) = provider.confirmed_at < 2 ^ 64
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    session_bytes facts.session ++ (account_bytes facts.account ++ (provider_bytes facts.provider
+    ++ (flag_bytes facts.is_change ++ (flag_bytes facts.is_from_our_page
+    ++ (flag_bytes facts.needs_admin ++ (flag_bytes facts.is_admin ++ little_endian 8 facts.now))))))
+
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = (facts.now < 2 ^ 64) × SessionFits facts.session × AccountFits facts.account
+    × ProviderFits facts.provider
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+-- ---- What the program answers
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ [ decide facts ]
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

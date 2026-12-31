@@ -3,20 +3,21 @@ use score::{ScoreReader, case_status};
 use siem_contracts::decisions::{
     Investigating, InvestigatingCall, InvestigatingReply, InvestigationOutcome, ModelWish, Services,
 };
+use siem_contracts::indexed_values::{index_types, wanted_values};
 use siem_contracts::interfaces::Queue;
 use siem_contracts::{
     Alert, AlertKind, CaseChange, CaseHistory, CaseRequest, ErrorKind, Id, InterfaceError,
     Microusd, ModelOutcome, ModelTask, Priority, QueryEvidence, QueryRequest, Report,
-    SchemaVersion, Severity,
+    SchemaVersion, Severity, SpendContext,
 };
 use uuid::Uuid;
 
 use crate::Investigator;
 use crate::case_spending::{CaseSpending, SeenSpending};
-use crate::next_step::{NextStep, WantedQuery, WrittenReport, read_next_step};
+use crate::next_step::{NextStep, Period, WantedQuery, WrittenReport, read_next_step};
 use crate::question::{Correction, Event, Progress, context, first_query, question};
 use crate::reports::{ReportFolder, report, summary};
-use crate::results;
+use crate::results::{self, Ended};
 use crate::waiting_cases::{WaitingCase, waiting_cases};
 
 /// Carries out what the program asks for while it investigates `cases`.
@@ -214,6 +215,7 @@ impl<'a> InvestigationServices<'a> {
             Some(ModelOutcome::Completed {
                 output,
                 cost_microusd,
+                ..
             }) => (cost_microusd, read_next_step(output)),
         };
         current.cost = Microusd(current.cost.saturating_add(*cost));
@@ -223,19 +225,20 @@ impl<'a> InvestigationServices<'a> {
     async fn query(&mut self, max_cost: Microusd) -> Result<InvestigatingReply> {
         let current = self.current()?;
         let wanted = current.next_query.clone().ok_or(ServiceError::Unknown)?;
-        let request = QueryRequest {
-            context: context(&current.case.about.trace_id),
-            sql: wanted.sql.clone(),
-            about: None,
-            max_cost_microusd: max_cost,
+        let context = context(&current.case.about.trace_id);
+        let ended = match self.request(&wanted, context, max_cost).await? {
+            Err(reason) => Ended::refused(reason),
+            Ok(request) => {
+                results::run(
+                    &*self.investigator.queries,
+                    &request,
+                    &wanted.purpose,
+                    self.investigator.query_time_limit,
+                )
+                .await
+            }
         };
-        let ended = results::run(
-            &*self.investigator.queries,
-            &request,
-            &wanted.purpose,
-            self.investigator.query_time_limit,
-        )
-        .await;
+        let current = self.current()?;
         let number = current.evidence.len();
         let saved = match ended.result {
             Err(reason) => Err(reason),
@@ -259,6 +262,8 @@ impl<'a> InvestigationServices<'a> {
                 current.evidence.push(QueryEvidence {
                     query: wanted.sql,
                     result_path,
+                    having: result.having.clone(),
+                    window: result.window.clone(),
                 });
                 Event::Found { number, result }
             }
@@ -271,6 +276,37 @@ impl<'a> InvestigationServices<'a> {
             cost_microusd: *ended.cost,
             is_saved,
         })
+    }
+
+    /// Fails with what the model has to know if it asks for something that nobody can look for.
+    async fn request(
+        &self,
+        wanted: &WantedQuery,
+        context: SpendContext,
+        max_cost_microusd: Microusd,
+    ) -> Result<std::result::Result<QueryRequest, String>> {
+        let Ok(window) = wanted.period.as_ref().map(Period::window).transpose() else {
+            return Ok(Err(
+                "the period needs two times such as 2026-01-15T10:00:00Z".to_owned(),
+            ));
+        };
+        let having = match &wanted.value {
+            None => Vec::new(),
+            Some(value) => {
+                let types = index_types(&*self.investigator.kv).await?;
+                wanted_values(&types, None, value)
+            }
+        };
+        if wanted.value.is_some() && having.is_empty() {
+            return Ok(Err("nothing in the index can have this value".to_owned()));
+        }
+        Ok(Ok(QueryRequest {
+            context,
+            sql: wanted.sql.clone(),
+            having,
+            window,
+            max_cost_microusd,
+        }))
     }
 
     async fn save(&mut self, outcome: InvestigationOutcome) -> Result<()> {
@@ -351,7 +387,7 @@ impl Current {
     fn follow(&mut self, step: Option<NextStep>) -> ModelWish {
         self.correction = None;
         match step {
-            Some(NextStep::Query(query)) => {
+            Some(NextStep::Query(query)) if query.period.is_some() => {
                 self.next_query = Some(query);
                 ModelWish::Query
             }
@@ -366,7 +402,7 @@ impl Current {
                 self.correction = Some(Correction::NoSupport);
                 ModelWish::Report(draft)
             }
-            None => {
+            Some(NextStep::Query(_)) | None => {
                 self.correction = Some(Correction::Unreadable);
                 ModelWish::Nothing
             }

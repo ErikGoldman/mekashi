@@ -2,7 +2,7 @@
   "$defs": {
     "TableName": {
       "type": "string",
-      "enum": ["events", "parse_failures", "signals", "stage_stats", "cost_log", "value_index", "signal_entities", "group_reviews", "case_history"]
+      "enum": ["events", "parse_failures", "signals", "stage_stats", "cost_log", "value_index", "outdated_copies", "signal_entities", "group_reviews", "case_history"]
     },
     "SignalEntity": {
       "description": "Row of signal_entities. Unique by signal_id, entity_type and entity_value.",

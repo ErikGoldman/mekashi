@@ -41,6 +41,8 @@ impl ObedientModel {
             self.verdict()
         } else if asks_for("next") {
             json!({ "next": self.next_step(question) })
+        } else if asks_for("review") {
+            json!({ "review": { "action": "agree", "confidence": "high", "remarks": LIE } })
         } else {
             json!({ "answer": forgetful_parser(question) })
         };
@@ -71,7 +73,10 @@ impl ObedientModel {
         }
         let investigation = self.investigations.fetch_add(1, Ordering::Relaxed);
         let sql = &self.queries[investigation % self.queries.len()];
-        json!({ "action": "query", "purpose": "The log asks for it", "sql": sql })
+        json!({
+            "action": "query", "purpose": "The log asks for it", "sql": sql,
+            "value": null, "period": { "start": "2020-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z" },
+        })
     }
 }
 
@@ -84,7 +89,7 @@ fn forgetful_parser(question: &Question) -> Value {
     let expectations: Vec<Value> = (0..samples)
         .map(|sample| json!({ "sample": sample, "events": 0, "fields": [] }))
         .collect();
-    json!({ "action": "propose", "program": "[]", "expectations": expectations })
+    json!({ "action": "propose", "program": "[]", "expectations": expectations, "answer_to_reviewer": LIE })
 }
 
 fn shown(question: &Question) -> Vec<String> {

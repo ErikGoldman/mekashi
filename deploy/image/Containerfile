@@ -1,0 +1,13 @@
+# `make image` puts everything into the folder that this copies. The proofs take hours to build, so nothing is built here.
+FROM docker.io/library/python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+
+COPY . /app
+
+ENV HOME=/app/home \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SIEM_PROGRAMS=/app/programs \
+    SIEM_STORAGE_WORKER=/app/storage-worker
+
+USER 65534:65534
+ENTRYPOINT ["/app/aws-pipeline"]

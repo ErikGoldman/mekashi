@@ -12,8 +12,9 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.repairing.specs use
-    Asks, Broken, CanClaim, CanWarn, Claimed, GivenUp, Hopeless, IsAnswer, IsSource, IsVerdict, Loaded, Looks, NoRepair,
-    Outdated, Phase, Proposed, Repair, Replayed, Told, Tries, Warned, in_phase
+    Agreed, Asks, Broken, CanAsk, CanClaim, CanKeep, CanPublish, CanWarn, Checks, Claimed, Disputed, GivenUp, Hopeless,
+    IsAnswer, IsKept, IsReview, IsSource, IsVerdict, Kept, Loaded, Looks, NoRepair, Outdated, Passed, Phase, Proposed,
+    Repair, Replayed, Reviews, Told, Unreviewed, Warned, in_phase
 use Rattle.repair_seam.specs as seam
 from Rattle.repair_seam.specs use Happened, Step
 
@@ -31,10 +32,16 @@ pub data Repairs : (world : List Step) → Repair → (oldest version : ℕ) →
   looks : (world : List Step) (repair next : Repair) (oldest version : ℕ) → Repairs world repair oldest version
       → repair.phase ≡ Claimed → Looks repair true next → Repairs world next oldest version
   asks : (world : List Step) (repair next : Repair) (oldest version : ℕ) (is_done : Bool)
-      → Repairs world repair oldest version → repair.phase ≡ Broken → Asks repair is_done next
+      → Repairs world repair oldest version → CanAsk repair → Asks repair is_done next
       → Repairs world next oldest version
-  tries : (world : List Step) (repair next : Repair) (oldest version : ℕ) → Repairs world repair oldest version
-      → repair.phase ≡ Proposed → Tries repair true next → Repairs world next oldest version
+  checks : (world : List Step) (repair next : Repair) (oldest version : ℕ) → Repairs world repair oldest version
+      → repair.phase ≡ Proposed → Checks repair true next → Repairs world next oldest version
+  reviews : (world : List Step) (repair next : Repair) (oldest version : ℕ) → Repairs world repair oldest version
+      → repair.phase ≡ Passed → Reviews repair true next → Repairs world next oldest version
+  publishes : (world : List Step) (repair : Repair) (oldest version : ℕ) → Repairs world repair oldest version
+      → CanPublish repair.phase → Repairs world (in_phase Outdated repair) oldest version
+  keeps : (world : List Step) (repair : Repair) (oldest version : ℕ) → Repairs world repair oldest version
+      → CanKeep repair → Repairs world (in_phase Kept repair) oldest version
   replays : (world : List Step) (repair : Repair) (oldest before version : ℕ) → Repairs world repair oldest before
       → repair.phase ≡ Outdated
       → Repairs (seam.Replayed oldest version ∷ world) (in_phase Replayed repair) oldest version
@@ -42,6 +49,8 @@ pub data Repairs : (world : List Step) → Repair → (oldest version : ℕ) →
       → repair.phase ≡ Replayed → Repairs world (in_phase Told repair) oldest version
   warns : (world : List Step) (repair : Repair) (oldest version : ℕ) → Repairs world repair oldest version
       → CanWarn repair → Repairs world (in_phase Warned repair) oldest version
+  asks_a_person : (world : List Step) (repair : Repair) (oldest version : ℕ) → Repairs world repair oldest version
+      → repair.phase ≡ Kept → Repairs world (in_phase Warned repair) oldest version
   -- It notes why no model can help. The note stays, about the same parsers.
   gives_up : (world : List Step) (repair : Repair) (oldest version : ℕ) → Repairs world repair oldest version
       → repair.phase ≡ Warned → Repairs world (in_phase GivenUp repair) oldest version
@@ -53,6 +62,11 @@ has_claimed Hopeless = true
 has_claimed Outdated = true
 has_claimed Broken = true
 has_claimed Proposed = true
+has_claimed Passed = true
+has_claimed Disputed = true
+has_claimed (Agreed _) = true
+has_claimed Unreviewed = true
+has_claimed Kept = true
 has_claimed NoRepair = true
 has_claimed Replayed = true
 has_claimed Told = true
@@ -66,6 +80,11 @@ has_replayed Hopeless = false
 has_replayed Outdated = false
 has_replayed Broken = false
 has_replayed Proposed = false
+has_replayed Passed = false
+has_replayed Disputed = false
+has_replayed (Agreed _) = false
+has_replayed Unreviewed = false
+has_replayed Kept = false
 has_replayed NoRepair = false
 has_replayed Replayed = true
 has_replayed Told = true
@@ -83,6 +102,68 @@ goes_on : (world : List Step) (phase next : Phase) (oldest version : ℕ) → Is
     → IsBacked world next oldest version
 goes_on world phase next oldest version (claim, replay) did still = (λ _. claim did, λ is. replay (still is))
 
+can_ask_claimed : (repair : Repair) → CanAsk repair → has_claimed repair.phase ≡ true
+unfolding has_claimed
+can_ask_claimed _ (inl is, _) = grind (is)
+can_ask_claimed _ (inr is, _) = grind (is)
+
+can_publish_claimed : (phase : Phase) → CanPublish phase → has_claimed phase ≡ true
+unfolding has_claimed
+can_publish_claimed Loaded wrong = absurd wrong
+can_publish_claimed Claimed _ = refl
+can_publish_claimed Hopeless _ = refl
+can_publish_claimed Outdated _ = refl
+can_publish_claimed Broken _ = refl
+can_publish_claimed Proposed _ = refl
+can_publish_claimed Passed _ = refl
+can_publish_claimed Disputed _ = refl
+can_publish_claimed (Agreed _) _ = refl
+can_publish_claimed Unreviewed _ = refl
+can_publish_claimed Kept _ = refl
+can_publish_claimed NoRepair _ = refl
+can_publish_claimed Replayed _ = refl
+can_publish_claimed Told _ = refl
+can_publish_claimed Warned _ = refl
+can_publish_claimed GivenUp _ = refl
+
+can_keep_claimed : (phase : Phase) (asked : ℕ) → IsKept phase asked → has_claimed phase ≡ true
+unfolding has_claimed
+can_keep_claimed Loaded _ wrong = absurd wrong
+can_keep_claimed Claimed _ _ = refl
+can_keep_claimed Hopeless _ _ = refl
+can_keep_claimed Outdated _ _ = refl
+can_keep_claimed Broken _ _ = refl
+can_keep_claimed Proposed _ _ = refl
+can_keep_claimed Passed _ _ = refl
+can_keep_claimed Disputed _ _ = refl
+can_keep_claimed (Agreed _) _ _ = refl
+can_keep_claimed Unreviewed _ _ = refl
+can_keep_claimed Kept _ _ = refl
+can_keep_claimed NoRepair _ _ = refl
+can_keep_claimed Replayed _ _ = refl
+can_keep_claimed Told _ _ = refl
+can_keep_claimed Warned _ _ = refl
+can_keep_claimed GivenUp _ _ = refl
+
+review_replays_nothing : (phase : Phase) → IsReview (Some phase) → has_replayed phase ≡ true → ⊥
+unfolding has_replayed
+review_replays_nothing Loaded wrong _ = wrong
+review_replays_nothing Claimed wrong _ = wrong
+review_replays_nothing Hopeless wrong _ = wrong
+review_replays_nothing Outdated wrong _ = wrong
+review_replays_nothing Broken wrong _ = wrong
+review_replays_nothing Proposed wrong _ = wrong
+review_replays_nothing Passed wrong _ = wrong
+review_replays_nothing Disputed _ far = grind (far)
+review_replays_nothing (Agreed _) _ far = grind (far)
+review_replays_nothing Unreviewed _ far = grind (far)
+review_replays_nothing Kept wrong _ = wrong
+review_replays_nothing NoRepair wrong _ = wrong
+review_replays_nothing Replayed wrong _ = wrong
+review_replays_nothing Told wrong _ = wrong
+review_replays_nothing Warned wrong _ = wrong
+review_replays_nothing GivenUp wrong _ = wrong
+
 is_backed : (world : List Step) (repair : Repair) (oldest version : ℕ) → Repairs world repair oldest version
     → IsBacked world repair.phase oldest version
 unfolding has_claimed has_replayed
@@ -95,16 +176,29 @@ is_backed _ _ _ _ (looks world repair next oldest version before is (_, found)) 
     goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before) (grind (is))
       (λ far. absurd (elim found
         [ inl it ↦ grind (it, far) | inr (inl it) ↦ grind (it, far) | inr (inr it) ↦ grind (it, far) ]))
-is_backed _ _ _ _ (asks world repair next oldest version false before is after) =
-    goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before) (grind (is))
-      (λ far. absurd (grind (is, after, far)))
-is_backed _ _ _ _ (asks world repair next oldest version true before is (_, answer)) =
-    goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before) (grind (is))
+is_backed _ _ _ _ (asks world repair next oldest version false before can after) =
+    goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before)
+      (can_ask_claimed repair can) (λ far. grind (after, far))
+is_backed _ _ _ _ (asks world repair next oldest version true before can (_, answer)) =
+    goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before)
+      (can_ask_claimed repair can)
       (λ far. absurd (elim answer
         [ inl it ↦ grind (it, far) | inr (inl it) ↦ grind (it, far) | inr (inr it) ↦ grind (it, far) ]))
-is_backed _ _ _ _ (tries world repair next oldest version before is (_, verdict)) =
+is_backed _ _ _ _ (checks world repair next oldest version before is (_, verdict)) =
     goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before) (grind (is))
       (λ far. absurd (elim verdict [ inl it ↦ grind (it, far) | inr it ↦ grind (it, far) ]))
+is_backed _ _ _ _ (reviews world repair next oldest version before is (_, review)) =
+    goes_on world repair.phase next.phase oldest version (is_backed world repair oldest version before) (grind (is))
+      (λ far. absurd (review_replays_nothing next.phase review far))
+is_backed _ _ _ _ (publishes world repair oldest version before can) =
+    goes_on world repair.phase Outdated oldest version (is_backed world repair oldest version before)
+      (can_publish_claimed repair.phase can) (λ wrong. absurd (grind (wrong)))
+is_backed _ _ _ _ (keeps world repair oldest version before can) =
+    goes_on world repair.phase Kept oldest version (is_backed world repair oldest version before)
+      (can_keep_claimed repair.phase repair.asked can) (λ wrong. absurd (grind (wrong)))
+is_backed _ _ _ _ (asks_a_person world repair oldest version before is) =
+    goes_on world repair.phase Warned oldest version (is_backed world repair oldest version before) (grind (is))
+      (λ wrong. absurd (grind (wrong)))
 is_backed _ _ _ _ (replays world repair oldest before version so_far is) =
     (λ _. inr ((is_backed world repair oldest before so_far).0 (grind (is))), λ _. inl refl)
 is_backed _ _ _ _ (tells world repair oldest version before is) =

@@ -84,14 +84,28 @@ impl Pipeline {
         };
     }
 
-    async fn sweep_with(&self, retention: Arc<dyn DecisionProgram<RawRetention>>) -> SweepReport {
-        let sweeper = RawSweeper {
+    fn sweeper(&self, retention: Arc<dyn DecisionProgram<RawRetention>>) -> RawSweeper {
+        RawSweeper {
             kv: self.kv.clone(),
             blobs: self.blobs.clone(),
             clock: self.clock.clone(),
             retention,
+        }
+    }
+
+    async fn sweep_with(&self, retention: Arc<dyn DecisionProgram<RawRetention>>) -> SweepReport {
+        self.sweeper(retention).sweep().await.unwrap()
+    }
+
+    /// How many files a sweep would delete with this setting.
+    async fn preview(&self, scope: SourceScope, raw_ttl: RawTtl) -> u64 {
+        let setting = RawTtlSetting {
+            schema_version: SchemaVersion::try_from(1).unwrap(),
+            scope,
+            raw_ttl,
         };
-        sweeper.sweep().await.unwrap()
+        let sweeper = self.sweeper(Arc::new(UnverifiedRetention));
+        sweeper.preview(&setting).await.unwrap().files
     }
 
     async fn sweep(&self) -> SweepReport {
@@ -257,4 +271,34 @@ async fn an_object_stays_when_a_record_fails_again_during_the_sweep() {
     assert_eq!(pipeline.sweep_with(retention).await, ONE_FAILED);
     assert!(pipeline.exists(&object).await);
     assert_eq!(pipeline.sweep().await, NOTHING);
+}
+
+#[tokio::test]
+async fn a_preview_counts_what_the_setting_would_delete_and_deletes_nothing() {
+    let pipeline = Pipeline::new().await;
+    let syslog = pipeline.stored_object("syslog").await;
+    let cloudtrail = pipeline.stored_object("cloudtrail").await;
+    let unfinished = pipeline.stored_object("cloudtrail").await;
+    for object in [&syslog, &cloudtrail] {
+        pipeline.set_states(object, "p").await;
+    }
+    pipeline.set_ttl(only("syslog"), RawTtl::Forever).await;
+    pipeline.clock.advance_ms(10 * DAY_MS);
+    for (scope, raw_ttl, files) in [
+        (SourceScope::Global, days(10), 1),
+        (SourceScope::Global, days(11), 0),
+        (SourceScope::Global, RawTtl::Forever, 0),
+        (only("syslog"), days(10), 1),
+        (only("cloudtrail"), days(10), 1),
+    ] {
+        assert_eq!(
+            pipeline.preview(scope.clone(), raw_ttl).await,
+            files,
+            "{scope:?}"
+        );
+    }
+    assert_eq!(pipeline.sweep().await, NOTHING);
+    pipeline.set_ttl(SourceScope::Global, days(10)).await;
+    assert_eq!(pipeline.sweep().await, ONE_DELETED);
+    assert!(pipeline.exists(&syslog).await && pipeline.exists(&unfinished).await);
 }

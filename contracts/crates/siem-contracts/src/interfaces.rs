@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::{
-    BlobPath, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest, NonEmptyText,
+    BlobPath, ErrorKind, Id, InterfaceError, Microusd, ModelOutcome, ModelRequest, NonEmptyText,
     QueryEstimate, QueryPage, QueryRequest, QueryStatus, Result, SpendContext, Timestamp,
 };
 
@@ -17,6 +17,11 @@ pub const MAX_MESSAGE_BYTES: usize = 200_000;
 /// Largest KV value. DynamoDB's 400 KB item limit is the tightest of the targets, and the rest
 /// is left for keys and bookkeeping.
 pub const MAX_KV_VALUE_BYTES: usize = 350_000;
+
+/// The limits of DynamoDB, which are the tightest. A key made of text that somebody else chose must stay below
+/// them, see [`kv_keys::text_in_key`](crate::kv_keys::text_in_key).
+pub const MAX_PARTITION_BYTES: usize = 2_048;
+pub const MAX_SORT_BYTES: usize = 1_024;
 
 #[async_trait]
 pub trait BlobStore: Send + Sync {
@@ -96,6 +101,28 @@ pub struct KvKey {
     pub sort: String,
 }
 
+impl KvKey {
+    /// Every adapter checks this, so that a key that one of them refuses fails on all of them.
+    pub fn require_valid(&self) -> Result<()> {
+        let fits = |text: &str, limit: usize| (1..=limit).contains(&text.len());
+        if fits(&self.partition, MAX_PARTITION_BYTES) && fits(&self.sort, MAX_SORT_BYTES) {
+            return Ok(());
+        }
+        Err(InterfaceError::new(
+            ErrorKind::Permanent,
+            "a part of the key is empty or too large",
+        ))
+    }
+}
+
+pub fn require_small_value(value: &str) -> Result<()> {
+    if value.len() > MAX_KV_VALUE_BYTES {
+        let message = "value is too large";
+        return Err(InterfaceError::new(ErrorKind::Permanent, message));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KvRecord {
     pub key: KvKey,
@@ -111,7 +138,8 @@ pub struct KvPage {
 }
 
 /// Every write touches one record. A record is gone at its `expires_at`, even if the database
-/// removes it later. Values over [`MAX_KV_VALUE_BYTES`] are `permanent` errors.
+/// removes it later. Values over [`MAX_KV_VALUE_BYTES`] and keys that are empty or too large are `permanent`
+/// errors.
 #[async_trait]
 pub trait Kv: Send + Sync {
     async fn get(&self, key: &KvKey) -> Result<KvRecord>;

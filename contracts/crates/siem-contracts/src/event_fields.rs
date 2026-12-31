@@ -2,7 +2,8 @@ use serde_json::{Map, Value};
 
 use crate::FieldPath;
 
-const UNMAPPED: &str = "unmapped.";
+/// How a path starts that leads into `unmapped`.
+pub const UNMAPPED: &str = "unmapped.";
 
 /// The texts, numbers and booleans at `field` of an event. A path looks into every item of a list on its
 /// way, so there can be several. `ocsf` and `unmapped` are those of the event.

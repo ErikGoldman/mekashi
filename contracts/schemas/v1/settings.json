@@ -49,6 +49,21 @@
         "raw_ttl": { "$ref": "settings.json#/$defs/RawTtl" }
       }
     },
+    "AutomaticFrom": {
+      "description": "The least confidence of the reviewer with which a parser written by AI goes live without a person. never: a person always decides.",
+      "type": "string",
+      "enum": ["never", "high", "medium", "low"]
+    },
+    "ParserAcceptanceSetting": {
+      "description": "Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.",
+      "type": "object",
+      "required": ["schema_version", "scope", "automatic_from"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/SourceScope" },
+        "automatic_from": { "$ref": "settings.json#/$defs/AutomaticFrom" }
+      }
+    },
     "FieldPath": {
       "description": "Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.",
       "type": "string",
@@ -73,6 +88,118 @@
           "type": "array",
           "items": { "$ref": "settings.json#/$defs/GroupField" }
         }
+      }
+    },
+    "Comparison": {
+      "description": "When two values of an index type are the same. ip: as addresses, and anything else is left out. ignore_case: upper and lower case are the same. exact: every character counts.",
+      "type": "string",
+      "enum": ["ip", "ignore_case", "exact"]
+    },
+    "IndexType": {
+      "description": "A kind of value that people can search for, such as an email address.",
+      "type": "object",
+      "required": ["name", "comparison"],
+      "properties": {
+        "name": { "$ref": "common.json#/$defs/EntityType" },
+        "comparison": { "$ref": "settings.json#/$defs/Comparison" }
+      }
+    },
+    "IndexTypesSetting": {
+      "description": "The kinds of values that people can search for. Each name is there once.",
+      "type": "object",
+      "required": ["schema_version", "index_types"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "index_types": {
+          "type": "array",
+          "items": { "$ref": "settings.json#/$defs/IndexType" }
+        }
+      }
+    },
+    "IndexField": {
+      "description": "One place where events have values of an index type. A type can have several places.",
+      "type": "object",
+      "required": ["field", "index_type"],
+      "properties": {
+        "field": { "$ref": "settings.json#/$defs/FieldPath" },
+        "index_type": { "$ref": "common.json#/$defs/EntityType" }
+      }
+    },
+    "IndexFieldsSetting": {
+      "description": "Where the values are that people can search for. A source has the places of the global list and those of its own.",
+      "type": "object",
+      "required": ["schema_version", "scope", "index_fields"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/SourceScope" },
+        "index_fields": {
+          "type": "array",
+          "items": { "$ref": "settings.json#/$defs/IndexField" }
+        }
+      }
+    },
+    "UnlikelyTime": {
+      "description": "What becomes of a log whose time cannot be right. fail: no parser can read it, so the repair looks at it, and then a person. use_arrival: its events get the time when it arrived, and metadata.original_time has the other one.",
+      "type": "string",
+      "enum": ["fail", "use_arrival"]
+    },
+    "HoursLate": {
+      "description": "At most ten years.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 87600
+    },
+    "MinutesAhead": {
+      "description": "At most a day.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440
+    },
+    "CurrentWithinMinutes": {
+      "description": "At most a week.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10080
+    },
+    "EventTimesSetting": {
+      "description": "How far the time in a log may be from the time when it arrived. Without this setting: 168 hours before, 10 minutes after, and fail. A machine is up to date if its newest log arrives within current_within_minutes, or without this setting within an hour.",
+      "type": "object",
+      "required": ["schema_version", "scope", "max_hours_late", "max_minutes_ahead", "otherwise", "current_within_minutes"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "scope": { "$ref": "settings.json#/$defs/SourceScope" },
+        "max_hours_late": { "$ref": "settings.json#/$defs/HoursLate" },
+        "max_minutes_ahead": { "$ref": "settings.json#/$defs/MinutesAhead" },
+        "otherwise": { "$ref": "settings.json#/$defs/UnlikelyTime" },
+        "current_within_minutes": { "$ref": "settings.json#/$defs/CurrentWithinMinutes" }
+      }
+    },
+    "IndexedPlace": {
+      "description": "An IndexField together with the comparison of its type.",
+      "type": "object",
+      "required": ["field", "index_type", "comparison"],
+      "properties": {
+        "field": { "$ref": "settings.json#/$defs/FieldPath" },
+        "index_type": { "$ref": "common.json#/$defs/EntityType" },
+        "comparison": { "$ref": "settings.json#/$defs/Comparison" }
+      }
+    },
+    "EventSettings": {
+      "description": "All that people have set about the events of one source. It is a part of each parser version, so that one version always makes the same events of a log.",
+      "type": "object",
+      "required": ["group_fields", "indexed_places", "max_hours_late", "max_minutes_ahead", "otherwise"],
+      "properties": {
+        "group_fields": {
+          "type": "array",
+          "items": { "$ref": "settings.json#/$defs/GroupField" }
+        },
+        "indexed_places": {
+          "type": "array",
+          "items": { "$ref": "settings.json#/$defs/IndexedPlace" }
+        },
+        "max_hours_late": { "$ref": "settings.json#/$defs/HoursLate" },
+        "max_minutes_ahead": { "$ref": "settings.json#/$defs/MinutesAhead" },
+        "otherwise": { "$ref": "settings.json#/$defs/UnlikelyTime" }
       }
     },
     "EntityTypeScope": {
@@ -101,16 +228,31 @@
       "minimum": 0,
       "maximum": 2000
     },
+    "WindowHours": {
+      "description": "Length of the window of event time that signals share. At most a year.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8760
+    },
     "GroupingSetting": {
-      "description": "Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.",
+      "description": "How signals are grouped, and the limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.",
       "type": "object",
       "required": ["schema_version", "scope", "window_hours", "keep_severe", "keep_newest"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "scope": { "$ref": "settings.json#/$defs/EntityTypeScope" },
-        "window_hours": { "type": "integer", "minimum": 1 },
+        "window_hours": { "$ref": "settings.json#/$defs/WindowHours" },
         "keep_severe": { "$ref": "settings.json#/$defs/KeepLimit" },
         "keep_newest": { "$ref": "settings.json#/$defs/KeepLimit" }
+      }
+    },
+    "CommonEntity": {
+      "description": "An entity that many people or machines share, such as the address of a gateway. A group of signals about it says less about an attack. It counts as long as the record exists.",
+      "type": "object",
+      "required": ["schema_version", "entity"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "entity": { "$ref": "common.json#/$defs/Entity" }
       }
     },
     "BudgetScope": {
@@ -173,7 +315,7 @@
     "ModelTask": {
       "description": "What a model call is for. Code names a task and never a model.",
       "type": "string",
-      "enum": ["parser_repair", "group_review", "investigate_simple", "investigate_complex", "draft_alert_payload"]
+      "enum": ["parser_repair", "group_review", "investigate_simple", "investigate_complex", "draft_alert_payload", "parser_review"]
     },
     "ModelFeature": {
       "type": "string",
@@ -304,7 +446,7 @@
     },
     "SettingName": {
       "type": "string",
-      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel", "source"]
+      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel", "source", "common_entity", "expected_sender", "parser_acceptance", "detection_rule", "given_up_log", "account", "sign_in_provider", "index_types", "index_fields", "event_times"]
     },
     "SettingChange": {
       "description": "History of one change to a setting. Values are the whole setting record before and after.",

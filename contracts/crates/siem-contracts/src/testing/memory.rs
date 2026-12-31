@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use super::Faults;
 use crate::interfaces::{
-    BlobPage, BlobStore, Clock, Kv, KvKey, KvPage, KvRecord, MAX_KV_VALUE_BYTES, Secrets,
+    BlobPage, BlobStore, Clock, Kv, KvKey, KvPage, KvRecord, Secrets, require_small_value,
 };
 use crate::{BlobPath, ErrorKind, InterfaceError, Result, Timestamp};
 
@@ -164,12 +164,8 @@ impl MemoryKv {
         value: &str,
         expires_at: Option<&Timestamp>,
     ) -> Result<String> {
-        if value.len() > MAX_KV_VALUE_BYTES {
-            return Err(InterfaceError::new(
-                ErrorKind::Permanent,
-                "value is too large",
-            ));
-        }
+        key.require_valid()?;
+        require_small_value(value)?;
         let now = self.clock.now();
         let mut records = self.records.lock().unwrap();
         let current = records
@@ -214,6 +210,7 @@ impl Kv for MemoryKv {
     async fn get(&self, key: &KvKey) -> Result<KvRecord> {
         self.faults
             .around("kv.get", async {
+                key.require_valid()?;
                 self.find(key).ok_or_else(|| {
                     InterfaceError::new(
                         ErrorKind::NotFound,
@@ -278,7 +275,8 @@ impl Kv for MemoryKv {
     async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>> {
         self.faults
             .around("kv.batch_get", async {
-                Ok(keys.iter().map(|key| self.find(key)).collect())
+                let find = |key: &KvKey| key.require_valid().map(|()| self.find(key));
+                keys.iter().map(find).collect()
             })
             .await
     }

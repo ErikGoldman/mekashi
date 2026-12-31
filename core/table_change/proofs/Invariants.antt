@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.table_change.crate.given use
+    are_sound-given, facts-read_each_manifest-given, facts-read_each_snapshot-given, fates-given, is_free-given
+use Rattle.table_change.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+
+abbrev pub is_free {𝓁} : is_free-given {𝓁, _}
+is_free = record {
+  loop-other = λ now. specs.is_other now.snapshot now.other-iterator ≡ specs.is_other now.snapshot now.known.now;
+}
+
+abbrev pub are_sound {𝓁} : are_sound-given {𝓁, _}
+are_sound = record {
+  loop-manifest = λ now. specs.are_sound now.manifest-iterator ≡ specs.are_sound now.manifests.now;
+}
+
+abbrev pub fates {𝓁} : fates-given {𝓁, _}
+fates = record {
+  loop-manifest = λ now. now.fates ++ specs.fates now.manifest-iterator ≡ specs.fates now.manifests.now;
+}
+
+abbrev pub facts-read_each_snapshot {𝓁} : facts-read_each_snapshot-given {𝓁, _}
+facts-read_each_snapshot = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.FitsU64 now.all
+    × (now.bytes.now ≡ all_bytes specs.u64_bytes now.all ++ now.rest.now);
+}
+
+abbrev pub facts-read_each_manifest {𝓁} : facts-read_each_manifest-given {𝓁, _}
+facts-read_each_manifest = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.ManifestFits now.all
+    × (now.bytes.now ≡ all_bytes specs.manifest_bytes now.all ++ now.rest.now);
+}

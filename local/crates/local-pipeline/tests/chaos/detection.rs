@@ -1,10 +1,10 @@
 //! What Detection must have said once everything has come to an end.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use detect::{Arrivals, Rule, StoredEvents};
+use detect::{Arrivals, EventFilter, Rule, StoredEvents, StoredObject};
 use parsers::read_events;
 use serde_json::json;
 use siem_contracts::identity::signal_id;
@@ -54,15 +54,28 @@ fn current(events: Vec<Event>) -> Vec<Event> {
 
 #[async_trait]
 impl StoredEvents for EventsInMemory {
-    async fn of_raw_object(&self, raw_object_id: &Id, _: &TraceId) -> Result<Vec<Event>> {
+    async fn of_raw_objects(
+        &self,
+        raw_objects: &[StoredObject],
+        _: &TraceId,
+    ) -> Result<HashMap<Id, Vec<Event>>> {
         let events = self.all().await?;
-        let own = events
+        let current = current(events.clone());
+        let of_one = |raw_object_id: &Id| {
+            let own = events
+                .iter()
+                .filter(|event| event.raw_object_id == *raw_object_id);
+            let own: HashSet<&Sha256> = own.map(|event| &event.event_id).collect();
+            let current = current.iter();
+            current
+                .filter(|event| own.contains(&event.event_id))
+                .cloned()
+                .collect()
+        };
+        let raw_object_ids: Vec<_> = raw_objects.iter().map(|it| &it.raw_object_id).collect();
+        Ok(raw_object_ids
             .iter()
-            .filter(|event| event.raw_object_id == *raw_object_id);
-        let own: HashSet<Sha256> = own.map(|event| event.event_id.clone()).collect();
-        let current = current(events).into_iter();
-        Ok(current
-            .filter(|event| own.contains(&event.event_id))
+            .map(|id| ((*id).clone(), of_one(id)))
             .collect())
     }
 
@@ -70,6 +83,7 @@ impl StoredEvents for EventsInMemory {
         &self,
         source_id: &SourceId,
         window: &TimeWindow,
+        _: &EventFilter,
         _: &TraceId,
     ) -> Result<Vec<Event>> {
         let current = self.current().await?.into_iter();
@@ -108,7 +122,7 @@ impl Arrivals for EventsInMemory {
     }
 }
 
-/// One of them needs several events, and one alerts people. The weak ones make slow attacks, because all logs are
+/// One needs several events before another kind, one needs several of one kind, and one alerts people. The weak ones make slow attacks, because all logs are
 /// about the same machine.
 pub fn chaos_rules() -> Vec<Rule> {
     let after_failures = json!({
@@ -118,13 +132,23 @@ pub fn chaos_rules() -> Vec<Rule> {
         "after": {
             "at_least": AT_LEAST,
             "match": { "fields": { "class_uid": 3002, "status_id": 2 } },
-            "same": ["user.name"],
+            "same": [["user.name"]],
         },
     });
     let carol = json!({
         "rule_id": "carol", "rule_version": 1, "title": "Carol is here",
         "source_id": "syslog", "severity": "low", "mandatory_alert": true, "window_seconds": 60,
         "match": { "fields": { "user.name": "carol", "status_id": 1 } },
+    });
+    let many_logins = json!({
+        "rule_id": "many_logins", "rule_version": 1, "title": "Many logins",
+        "source_id": "syslog", "severity": "high", "mandatory_alert": false, "window_seconds": 600,
+        "match": { "fields": { "class_uid": 3002 } },
+        "after": {
+            "at_least": AT_LEAST,
+            "match": { "fields": { "class_uid": 3002 } },
+            "same": [["user.name"]],
+        },
     });
     let failed = |user: &str| {
         json!({
@@ -133,7 +157,13 @@ pub fn chaos_rules() -> Vec<Rule> {
             "match": { "fields": { "user.name": user, "status_id": 2 } },
         })
     };
-    let rules = [after_failures, carol, failed("bob"), failed("carol")];
+    let rules = [
+        after_failures,
+        many_logins,
+        carol,
+        failed("bob"),
+        failed("carol"),
+    ];
     let rules = rules.map(|rule| Rule::from_json(&rule.to_string()).unwrap());
     rules.into()
 }
@@ -158,14 +188,28 @@ pub async fn check_detection(world: &World) {
     let alerts = world.journal.alerts.of(AlertKind::MandatoryAlert);
 
     let told = ids(signals.iter().map(|signal| signal.signal_id.as_str()));
-    let missing: Vec<_> = expected.difference(&told).collect();
+    let missing: Vec<_> = expected
+        .iter()
+        .filter(|(signal_id, group)| {
+            !told.contains(*signal_id) && !was_reported_before_a_log_moved(group, &signals, &events)
+        })
+        .collect();
     assert!(missing.is_empty(), "Scoring never heard of {missing:?}");
     let mandatory = signals.iter().filter(|signal| signal.mandatory_alert);
     let mandatory = ids(mandatory.map(|signal| signal.signal_id.as_str()));
     let alerted = ids(alerts.keys().map(String::as_str));
-    assert_eq!(
-        alerted, mandatory,
-        "people did not hear of the mandatory alerts"
+    let missing: Vec<_> = mandatory.difference(&alerted).collect();
+    assert!(missing.is_empty(), "people never heard of {missing:?}");
+    // An alert goes out before anything else. If the detector stops then and the log gets another time, Scoring hears only
+    // of the match with the new time.
+    let unknown: Vec<_> = alerted.difference(&told).collect();
+    let still_there: Vec<_> = unknown
+        .iter()
+        .filter(|id| expected.contains_key(**id))
+        .collect();
+    assert!(
+        still_there.is_empty(),
+        "only people heard of {still_there:?}"
     );
 
     let rows = world.tables.rows(TableName::Signals);
@@ -196,19 +240,60 @@ pub async fn check_detection(world: &World) {
     }
 }
 
+/// The events of a rule that belong together.
+#[derive(Debug)]
+struct Group {
+    rule_id: &'static str,
+    user: &'static str,
+    window: TimeWindow,
+}
+
+/// `core/detection_seam` promises only that each group with a match is reported. If a newer parser takes an event of the
+/// reported match out of the window, those that remain can be another match, and nobody looks at them again.
+fn was_reported_before_a_log_moved(group: &Group, signals: &[Signal], events: &[Event]) -> bool {
+    let is_of_user = |event: &&Event| {
+        event
+            .ocsf
+            .extra
+            .get("user")
+            .is_some_and(|user| user["name"] == group.user)
+    };
+    let of_user: Vec<&Event> = events.iter().filter(|event| is_of_user(event)).collect();
+    let current = |id: &Sha256| of_user.iter().find(|event| event.event_id == *id);
+    let has_moved = |id: &Sha256| {
+        !current(id).is_some_and(|event| {
+            event.event_time >= group.window.start && event.event_time < group.window.end
+        })
+    };
+    signals.iter().any(|signal| {
+        *signal.rule_id == *group.rule_id
+            && signal.window == group.window
+            && signal.event_ids.iter().any(|id| current(id).is_some())
+            && signal.event_ids.iter().any(has_moved)
+    })
+}
+
 fn ids<'a>(ids: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
     ids.map(str::to_owned).collect()
 }
 
 /// The rules once more, written for these logs alone.
-fn expected_signals(events: &[Event]) -> BTreeSet<String> {
+fn expected_signals(events: &[Event]) -> BTreeMap<String, Group> {
     let field = |event: &Event, name: &str| event.ocsf.extra.get(name).cloned().unwrap_or_default();
     let mut logins: Vec<_> = events
         .iter()
         .filter(|event| *event.source_id == *"syslog" && event.ocsf.class_uid == 3002)
         .collect();
     logins.sort_by_key(|event| (&event.event_time, &event.event_id));
-    let mut expected = BTreeSet::new();
+    let mut expected = BTreeMap::new();
+    let mut expect = |rule_id, user, window: &TimeWindow, event_ids: &[Sha256]| {
+        let group = Group {
+            rule_id,
+            user,
+            window: window.clone(),
+        };
+        expected.insert(id_of(rule_id, window, event_ids), group);
+    };
     for user in USERS {
         let own = logins
             .iter()
@@ -220,13 +305,17 @@ fn expected_signals(events: &[Event]) -> BTreeSet<String> {
             windows.entry(window).or_default().push(event);
         }
         for (window, in_window) in windows {
+            if let Some(first) = in_window.get(..=AT_LEAST) {
+                let first: Vec<_> = first.iter().map(|event| event.event_id.clone()).collect();
+                expect("many_logins", user, &window, &first);
+            }
             let mut failed: Vec<Sha256> = Vec::new();
             for event in in_window {
                 if field(event, "status_id") == 2 {
                     failed.push(event.event_id.clone());
                 } else if failed.len() >= AT_LEAST {
                     failed.push(event.event_id.clone());
-                    expected.insert(id_of("after_failures", &window, &failed));
+                    expect("after_failures", user, &window, &failed);
                     break;
                 }
             }
@@ -240,7 +329,7 @@ fn expected_signals(events: &[Event]) -> BTreeSet<String> {
             };
             let window = window_of(event, MINUTE_MS);
             let event_ids = std::slice::from_ref(&event.event_id);
-            expected.insert(id_of(rule_id, &window, event_ids));
+            expect(rule_id, user, &window, event_ids);
         }
     }
     expected

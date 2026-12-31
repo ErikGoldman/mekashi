@@ -1,0 +1,140 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.file_merging.specs use Row, count, is_better, is_like, is_shown
+from Rattle.search_by_day.specs use is_on_another_day, is_outdated, is_read, seen
+
+-- ---- Counting
+
+abbrev both : (one other : Row → Bool) → Row → Bool
+both one other row = one row && other row
+
+count_seen : (is_seen is_meant : Row → Bool) (rows : List Row)
+    → count is_meant (seen is_seen rows) ≡ count (both is_meant is_seen) rows
+count_seen is_seen is_meant [] = refl
+count_seen is_seen is_meant (row ∷ rest) = grind (count_seen is_seen is_meant rest)
+
+-- Two counts are the same if they agree about every row that the table can have.
+same_count : (never one other : Row → Bool) (rows : List Row) → count never rows ≡ 0
+    → ((row : Row) → never row ≡ false → one row ≡ other row) → count one rows ≡ count other rows
+same_count never one other [] none same = refl
+same_count never one other (row ∷ rest) none same =
+    let row_is_not : never row ≡ false = grind (none) in
+    let rest_has_none : count never rest ≡ 0 = grind (none) in
+    grind (same row row_is_not, same_count never one other rest rest_has_none same)
+
+none_of_them : (is_meant also : Row → Bool) (rows : List Row) → count is_meant rows ≡ 0
+    → count (both is_meant also) rows ≡ 0
+none_of_them is_meant also [] none = refl
+none_of_them is_meant also (row ∷ rest) none =
+    let rest_has_none : count is_meant rest ≡ 0 = grind (none) in
+    grind (none, none_of_them is_meant also rest rest_has_none)
+
+-- ---- Copies that are alike are the same
+
+alike : (row other : Row) → is_like row other ≡ true → other ≡ row
+alike row other like =
+    let event : other.event ≡ row.event = grind (like) in
+    let raw_file : other.raw_file ≡ row.raw_file = grind (like) in
+    let parser : other.parser ≡ row.parser = grind (like) in
+    λ i. record { event = event i; raw_file = raw_file i; parser = parser i; }
+
+count_like : (row : Row) (is_seen : Row → Bool) (rows : List Row)
+    → count (both (is_like row) is_seen) rows ≡ cond (is_seen row) (count (is_like row) rows) 0
+count_like row is_seen [] = grind
+count_like row is_seen (other ∷ rest) = by_like (count_like row is_seen rest) (is_like row other) refl
+  where
+    by_like : count (both (is_like row) is_seen) rest ≡ cond (is_seen row) (count (is_like row) rest) 0
+        → (it : Bool) → is_like row other ≡ it
+        → count (both (is_like row) is_seen) (other ∷ rest)
+          ≡ cond (is_seen row) (count (is_like row) (other ∷ rest)) 0
+    by_like others false unlike = grind (unlike, others)
+    by_like others true like = grind (like, ap is_seen (alike row other like), others)
+
+-- ---- The answers
+
+-- If the event has copies on one day only, then so has every better copy, and none of them is in the list.
+better_is_read : (day : Row → ℕ) (is_wanted : ℕ → Bool) (table : List Row) (row other : Row)
+    → is_wanted (day row) ≡ true → count (is_on_another_day day row) table ≡ 0
+    → is_on_another_day day row other ≡ false → is_better row other ≡ true
+    → is_read day is_wanted (is_outdated day table) other ≡ true
+better_is_read day is_wanted table row other wanted one_day here better =
+    let event : other.event ≡ row.event = grind (better) in
+    let same_day : day other ≡ day row = grind (here, event) in
+    let others_too : count (is_on_another_day day other) table ≡ count (is_on_another_day day row) table =
+          same_count (λ _. false) _ _ table (never_any table) (λ it _. grind (event, same_day)) in
+    grind (ap is_wanted same_day, wanted, others_too, one_day)
+  where
+    never_any : (rows : List Row) → count (λ _. false) rows ≡ 0
+    never_any [] = refl
+    never_any (_ ∷ rest) = grind (never_any rest)
+
+-- A query of some days finds exactly those events of these days that a query of everything finds.
+pub it_finds_the_same : (day : Row → ℕ) (is_wanted : ℕ → Bool) (table : List Row) (row : Row)
+    → is_shown row (seen (is_read day is_wanted (is_outdated day table)) table)
+      ≡ (is_wanted (day row) && is_shown row table)
+it_finds_the_same day is_wanted table row = by_better (count (is_better row) table) refl
+  where
+    read : Row → Bool
+    read = is_read day is_wanted (is_outdated day table)
+    likes : count (is_like row) (seen read table) ≡ cond (read row) (count (is_like row) table) 0
+    likes = count_seen read (is_like row) table ∙ count_like row read table
+    betters : count (is_better row) (seen read table) ≡ count (both (is_better row) read) table
+    betters = count_seen read (is_better row) table
+    by_others : (others : ℕ) → count (is_on_another_day day row) table ≡ others → (wanted : Bool)
+        → is_wanted (day row) ≡ wanted → 0 < count (is_better row) table
+        → is_shown row (seen read table) ≡ (is_wanted (day row) && is_shown row table)
+    by_others others is_others false unwanted some = grind (likes, unwanted)
+    by_others (suc others) is_others true wanted some = grind (likes, some, is_others)
+    by_others zero one_day true wanted some =
+        let all_read : count (both (is_better row) read) table ≡ count (is_better row) table =
+              same_count (is_on_another_day day row) _ _ table one_day (λ other here.
+                by_one other here (is_better row other) refl) in
+        grind (likes, betters, all_read, some)
+      where
+        by_one : (other : Row) → is_on_another_day day row other ≡ false → (it : Bool) → is_better row other ≡ it
+            → both (is_better row) read other ≡ is_better row other
+        by_one other here false isnt = grind (isnt)
+        by_one other here true is = grind (is, better_is_read day is_wanted table row other wanted one_day here is)
+    by_better : (better : ℕ) → count (is_better row) table ≡ better
+        → is_shown row (seen read table) ≡ (is_wanted (day row) && is_shown row table)
+    by_better zero none = grind (likes, betters, none_of_them (is_better row) read table none, none)
+    by_better (suc better) some = by_others _ refl _ refl (grind (some))
+
+-- Even an old list never hides the last copy that was there when the list was made.
+pub only_hidden_copies_are_listed : (day : Row → ℕ) (table : List Row) (row : Row)
+    → is_outdated day table row ≡ true → is_shown row table ≡ false
+only_hidden_copies_are_listed day table row outdated = grind (outdated)
+
+-- And for an event whose copies are all on one day, no list is needed. That is almost every event.
+pub no_list_is_needed_for_one_day : (day : Row → ℕ) (is_wanted : ℕ → Bool) (is_listed : Row → Bool) (table : List Row)
+    (row : Row) → is_wanted (day row) ≡ true → count (is_on_another_day day row) table ≡ 0
+    → ((copy : Row) → copy.event ≡ row.event → is_listed copy ≡ false)
+    → is_shown row (seen (is_read day is_wanted is_listed) table) ≡ is_shown row table
+no_list_is_needed_for_one_day day is_wanted is_listed table row wanted one_day unlisted =
+    let read : Row → Bool = is_read day is_wanted is_listed in
+    let agree : (is_meant : Row → Bool) → ((copy : Row) → is_meant copy ≡ true → copy.event ≡ row.event)
+          → count is_meant (seen read table) ≡ count is_meant table =
+          λ is_meant of_event. count_seen read is_meant table
+            ∙ same_count (is_on_another_day day row) _ _ table one_day (λ copy here.
+                by_one is_meant of_event copy here (is_meant copy) refl) in
+    grind (agree (is_like row) (λ copy like. grind (like)), agree (is_better row) (λ copy better. grind (better)))
+  where
+    by_one : (is_meant : Row → Bool) → ((copy : Row) → is_meant copy ≡ true → copy.event ≡ row.event)
+        → (copy : Row) → is_on_another_day day row copy ≡ false → (it : Bool) → is_meant copy ≡ it
+        → both is_meant (is_read day is_wanted is_listed) copy ≡ is_meant copy
+    by_one is_meant of_event copy here false isnt = grind (isnt)
+    by_one is_meant of_event copy here true is =
+        let event : copy.event ≡ row.event = of_event copy is in
+        let same_day : day copy ≡ day row = grind (here, event) in
+        grind (is, ap is_wanted same_day, wanted, unlisted copy event)

@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use siem_contracts::decisions::DraftReport;
-use siem_contracts::{Confidence, NonEmptyText};
+
+use siem_contracts::{Confidence, InvalidTime, NonEmptyText, TimeWindow, Timestamp};
 
 /// What a model wants, as it wrote it.
 #[derive(Clone, Debug, Deserialize)]
@@ -16,6 +17,25 @@ pub(crate) enum NextStep {
 pub(crate) struct WantedQuery {
     pub purpose: String,
     pub sql: NonEmptyText,
+    /// Only events with this value count.
+    pub value: Option<String>,
+    /// Only events of this time count. A model must name one, because a query about all time reads every file.
+    pub period: Option<Period>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Period {
+    start: String,
+    end: String,
+}
+
+impl Period {
+    pub fn window(&self) -> Result<TimeWindow, InvalidTime> {
+        Ok(TimeWindow {
+            start: Timestamp::read(&self.start)?,
+            end: Timestamp::read(&self.end)?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -50,9 +70,15 @@ pub(crate) fn read_next_step(mut output: Map<String, Value>) -> Option<NextStep>
 
 /// The last answer is of no use unless it is a report.
 pub(crate) fn schema(can_go_deeper: bool, is_last: bool) -> Map<String, Value> {
+    let time = json!({ "type": "string" });
     let query = step(
         "query",
-        json!({ "purpose": { "type": "string" }, "sql": { "type": "string" } }),
+        json!({
+            "purpose": { "type": "string" },
+            "sql": { "type": "string" },
+            "value": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+            "period": object(json!({ "start": time, "end": time })),
+        }),
     );
     let go_deeper = step("go_deeper", json!({ "reason": { "type": "string" } }));
     let claim = object(json!({

@@ -1,0 +1,109 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+pub from Rattle.merge_choice.types use
+    Run, facts-Facts as Facts, facts-File as File, facts-Limits as Limits
+
+-- ---- Which files are merged
+
+abbrev pub empty : Run
+empty = record { start = 0; count = 0; bytes = 0; partition = 0; }
+
+abbrev pub fits : Limits → Run → File → Bool
+fits limits run file =
+    ltb 0 run.count && eqb file.partition run.partition && ltb file.bytes limits.small_bytes
+    && leb run.bytes limits.most_bytes && leb file.bytes (limits.most_bytes - run.bytes)
+
+abbrev pub begin : Limits → (index : ℕ) → File → Run
+begin limits index file =
+    cond (ltb file.bytes limits.small_bytes && leb file.bytes limits.most_bytes)
+      (record { start = index; count = 1; bytes = file.bytes; partition = file.partition; }) empty
+
+abbrev pub longer : Run → File → Run
+longer run file = record {
+  start = run.start;
+  count = run.count + 1;
+  bytes = run.bytes + file.bytes;
+  partition = run.partition;
+}
+
+-- `run` ends just before the file with the number `index`, which is the first of the files that are left.
+abbrev pub choose_after : Limits → Run → (index : ℕ) → List File → Run
+choose_after limits run _ [] = cond (leb limits.least_files run.count) run empty
+choose_after limits run index (file ∷ rest) =
+    cond (fits limits run file) (choose_after limits (longer run file) (index + 1) rest)
+      (cond (leb limits.least_files run.count) run
+        (choose_after limits (begin limits index file) (index + 1) rest))
+
+abbrev pub choose : Limits → List File → Run
+choose limits files = choose_after limits empty 0 files
+
+-- ---- The bytes of a request
+
+abbrev pub limits_bytes : Limits → List ℕ
+limits_bytes limits =
+    little_endian 8 limits.small_bytes ++ (little_endian 8 limits.most_bytes ++ little_endian 4 limits.least_files)
+
+abbrev pub LimitsFit : Limits → Type 0
+LimitsFit limits =
+    (limits.small_bytes < 2 ^ 64) × (limits.most_bytes < 2 ^ 64) × (limits.least_files < 2 ^ 32)
+
+abbrev pub file_bytes : File → List ℕ
+file_bytes file = little_endian 4 file.partition ++ little_endian 8 file.bytes
+
+abbrev pub FileFits : File → Type 0
+FileFits file = (file.partition < 2 ^ 32) × (file.bytes < 2 ^ 64)
+
+abbrev pub files_bytes : List File → List ℕ
+files_bytes files = little_endian 4 (length files) ++ all_bytes file_bytes files
+
+abbrev pub FilesFit : List File → Type 0
+FilesFit files = (length files < 2 ^ 32) × All FileFits files
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts = limits_bytes facts.limits ++ files_bytes facts.files
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = LimitsFit facts.limits × FilesFit facts.files
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub run_bytes : Run → List ℕ
+run_bytes run = little_endian 4 run.start ++ little_endian 4 run.count
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts it = it ≡ run_bytes (choose facts.limits facts.files)
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFiles : List ℕ → Option (List File) → Type 0
+ReadsFiles bytes (Some files) = FilesFit files × (bytes ≡ files_bytes files)
+ReadsFiles bytes None = (files : List File) → FilesFit files → bytes ≢ files_bytes files
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

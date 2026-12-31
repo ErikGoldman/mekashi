@@ -361,6 +361,177 @@ fn case_status() -> Vec<KnownAnswer> {
     ]
 }
 
+fn session_check() -> Vec<KnownAnswer> {
+    const MINUTE: u64 = 60 * 1000;
+    let session = |started_at, last_used, generation| {
+        Some(SessionFacts {
+            started_at,
+            last_used,
+            generation,
+        })
+    };
+    let account = |is_enabled, generation| {
+        Some(AccountFacts {
+            is_enabled,
+            generation,
+        })
+    };
+    let case = |name, session, account, now, decision| {
+        let facts = RequestFacts {
+            session,
+            account,
+            provider: None,
+            is_change: false,
+            is_from_our_page: false,
+            needs_admin: false,
+            is_admin: false,
+            now,
+        };
+        known::<SessionCheck>(name, facts, decision)
+    };
+    let change = |name, session, is_from_our_page, decision| {
+        let facts = RequestFacts {
+            session,
+            account: account(true, 0),
+            provider: None,
+            is_change: true,
+            is_from_our_page,
+            needs_admin: false,
+            is_admin: false,
+            now: 0,
+        };
+        known::<SessionCheck>(name, facts, decision)
+    };
+    // The session is used all the time.
+    let from_provider = |name, lets_in, minutes, is_silent, is_change, decision| {
+        let now = minutes * MINUTE;
+        let facts = RequestFacts {
+            session: session(0, now, 0),
+            account: account(true, 0),
+            provider: Some(ProviderFacts {
+                lets_in,
+                confirmed_at: 0,
+                is_silent,
+            }),
+            is_change,
+            is_from_our_page: false,
+            needs_admin: false,
+            is_admin: false,
+            now,
+        };
+        known::<SessionCheck>(name, facts, decision)
+    };
+    let for_admins = |name, is_admin, decision| {
+        let facts = RequestFacts {
+            session: session(0, 0, 0),
+            account: account(true, 0),
+            provider: None,
+            is_change: true,
+            is_from_our_page: true,
+            needs_admin: true,
+            is_admin,
+            now: 0,
+        };
+        known::<SessionCheck>(name, facts, decision)
+    };
+    use RequestDecision::{AdminsOnly, AskProvider, ForeignPage, Pass, PassAndNote, SignIn};
+    let new = || session(0, 0, 0);
+    let enabled = || account(true, 0);
+    vec![
+        for_admins("an admin", true, Pass),
+        for_admins("somebody else", false, AdminsOnly),
+        from_provider("just confirmed", true, 59, false, false, Pass),
+        from_provider("to confirm", true, 60, false, false, AskProvider),
+        from_provider(
+            "to confirm after long",
+            true,
+            130,
+            false,
+            false,
+            AskProvider,
+        ),
+        from_provider("a silent provider", true, 129, true, false, Pass),
+        from_provider("silent for too long", true, 130, true, false, SignIn),
+        from_provider("not let in any more", false, 0, false, false, SignIn),
+        from_provider("not let in, and silent", false, 0, true, false, SignIn),
+        from_provider(
+            "another page, unconfirmed",
+            true,
+            15,
+            false,
+            true,
+            ForeignPage,
+        ),
+        case("a new session", new(), enabled(), 0, Pass),
+        case("no session", None, enabled(), 0, SignIn),
+        case("no account", new(), None, 0, SignIn),
+        case("disabled", new(), account(false, 0), 0, SignIn),
+        case("ended", new(), account(true, 1), 0, SignIn),
+        case(
+            "a number from later",
+            session(0, 0, 2),
+            account(true, 1),
+            0,
+            SignIn,
+        ),
+        case("just noted", new(), enabled(), 5 * MINUTE - 1, Pass),
+        case(
+            "noted a while ago",
+            new(),
+            enabled(),
+            5 * MINUTE,
+            PassAndNote,
+        ),
+        case(
+            "almost unused for too long",
+            new(),
+            enabled(),
+            60 * MINUTE - 1,
+            PassAndNote,
+        ),
+        case("unused for too long", new(), enabled(), 60 * MINUTE, SignIn),
+        case(
+            "almost too old",
+            session(0, 720 * MINUTE - 1, 0),
+            enabled(),
+            720 * MINUTE - 1,
+            Pass,
+        ),
+        case(
+            "too old, although it is used",
+            session(0, 720 * MINUTE, 0),
+            enabled(),
+            720 * MINUTE,
+            SignIn,
+        ),
+        case("the clock went back", session(9, 9, 0), enabled(), 5, Pass),
+        change("a change from our page", new(), true, Pass),
+        change("a change from another page", new(), false, ForeignPage),
+        change("a change without a session", None, true, SignIn),
+        change("another page without a session", None, false, SignIn),
+    ]
+}
+
+fn one_time_code() -> Vec<KnownAnswer> {
+    let case = |name, now, is_used, is_right, decision| {
+        let facts = CodeFacts {
+            now,
+            expires_at: 10,
+            is_used,
+            is_right,
+        };
+        known::<OneTimeCode>(name, facts, decision)
+    };
+    use CodeDecision::{Refuse, Use};
+    vec![
+        case("a good code", 9, false, true, Use),
+        case("too late", 10, false, true, Refuse),
+        case("used before", 9, true, true, Refuse),
+        case("somebody else has it", 9, false, false, Refuse),
+        case("everything is wrong", 11, true, false, Refuse),
+    ]
+}
+
 fn parser_promotion() -> Vec<KnownAnswer> {
     let case = |name, last_promotion_seq, required: &[&str], results: &[(&str, bool)], decision| {
         let facts = PromotionFacts {
@@ -677,6 +848,175 @@ fn query_route() -> Vec<KnownAnswer> {
     ]
 }
 
+fn table_change() -> Vec<KnownAnswer> {
+    use ChangeDecision::{Conflict, Damaged, NumberIsTaken, Write};
+    use ManifestFate::{Drop, Keep, Rewrite};
+    let manifest = |(live, leaving)| ManifestFacts { live, leaving };
+    let facts = |manifests: &[(u32, u32)]| ChangeFacts {
+        base: 7,
+        head: 7,
+        new_snapshot: 9,
+        last_sequence: 2,
+        last_updated: 100,
+        now: 200,
+        known_metadata_files: 3,
+        snapshots: vec![5, 7],
+        manifests: manifests.iter().copied().map(manifest).collect(),
+    };
+    let plan = |time, forgotten, manifests: &[ManifestFate]| {
+        Write(SnapshotPlan {
+            sequence: 3,
+            time,
+            forgotten,
+            manifests: manifests.to_vec(),
+        })
+    };
+    let empty = ChangeFacts {
+        base: 0,
+        head: 0,
+        last_sequence: 0,
+        snapshots: Vec::new(),
+        ..facts(&[])
+    };
+    let first = Write(SnapshotPlan {
+        sequence: 1,
+        time: 200,
+        forgotten: 0,
+        manifests: Vec::new(),
+    });
+    let with = |change: fn(&mut ChangeFacts)| {
+        let mut facts = facts(&[]);
+        change(&mut facts);
+        facts
+    };
+    let case = known::<TableChange>;
+    vec![
+        case("the first snapshot", empty, first),
+        case(
+            "each manifest has its fate",
+            facts(&[(3, 0), (0, 0), (3, 1), (2, 2)]),
+            plan(200, 0, &[Keep, Drop, Rewrite, Rewrite]),
+        ),
+        case("somebody else was faster", with(|it| it.base = 5), Conflict),
+        case(
+            "the number is taken",
+            with(|it| it.new_snapshot = 5),
+            NumberIsTaken,
+        ),
+        case(
+            "0 is no number",
+            with(|it| it.new_snapshot = 0),
+            NumberIsTaken,
+        ),
+        case(
+            "a number that Iceberg cannot write",
+            with(|it| it.new_snapshot = 1 << 63),
+            NumberIsTaken,
+        ),
+        case("more files leave than there are", facts(&[(1, 2)]), Damaged),
+        case(
+            "the last sequence number",
+            with(|it| it.last_sequence = (1 << 63) - 1),
+            Damaged,
+        ),
+        case(
+            "the clock went back",
+            with(|it| it.now = 50),
+            plan(100, 0, &[]),
+        ),
+        case(
+            "21 older metadata files",
+            with(|it| it.known_metadata_files = 21),
+            plan(200, 1, &[]),
+        ),
+    ]
+}
+
+fn row_search() -> Vec<KnownAnswer> {
+    let bounds = |lowest: &str, highest: &str| KeyBounds {
+        are_known: true,
+        lowest: lowest.into(),
+        highest: highest.into(),
+    };
+    let unknown = KeyBounds {
+        are_known: false,
+        ..bounds("", "")
+    };
+    let case = |name, wanted: &[&str], files: &[KeyBounds], reads: &[bool]| {
+        let facts = SearchFacts {
+            wanted: wanted.iter().map(|text| (*text).into()).collect(),
+            files: files.to_vec(),
+        };
+        let reads = reads.to_vec();
+        known::<RowSearch>(name, facts, SearchDecision { reads })
+    };
+    let files = [
+        bounds("a", "c"),
+        bounds("ca", "cz"),
+        bounds("c", "c"),
+        bounds("d", "e"),
+        unknown,
+    ];
+    vec![
+        case("no file", &["a"], &[], &[]),
+        case("nothing is wanted", &[], &files, &[false; 5]),
+        case(
+            "a bound is inside",
+            &["c"],
+            &files,
+            &[true, false, true, false, true],
+        ),
+        case(
+            "one of several",
+            &["zz", "cab"],
+            &files,
+            &[false, true, false, false, true],
+        ),
+        case(
+            "letters beyond ASCII",
+            &["\u{e9}"],
+            &[bounds("a", "z"), bounds("a", "\u{10ffff}")],
+            &[false, true],
+        ),
+    ]
+}
+
+fn merge_choice() -> Vec<KnownAnswer> {
+    let case = |name, files: &[(u32, u64)], (start, count)| {
+        let files = files.iter().copied();
+        let facts = MergeFacts {
+            small_bytes: 10,
+            most_bytes: 20,
+            least_files: 3,
+            files: files
+                .map(|(partition, bytes)| MergeCandidate { partition, bytes })
+                .collect(),
+        };
+        known::<MergeChoice>(name, facts, MergeDecision { start, count })
+    };
+    vec![
+        case("no file", &[], (0, 0)),
+        case("too few files", &[(1, 1), (1, 1)], (0, 0)),
+        case("just enough", &[(1, 1), (1, 1), (1, 1)], (0, 3)),
+        case(
+            "partitions stay apart",
+            &[(1, 1), (1, 1), (2, 1), (2, 2), (2, 3), (3, 1)],
+            (2, 3),
+        ),
+        case(
+            "a large file ends a run",
+            &[(1, 1), (1, 2), (1, 3), (1, 10)],
+            (0, 3),
+        ),
+        case(
+            "no more than fits into the memory",
+            &[(1, 5), (1, 6), (1, 9), (1, 9)],
+            (0, 3),
+        ),
+        case("too large together", &[(1, 9), (1, 9), (1, 9)], (0, 0)),
+    ]
+}
+
 fn slow_attack() -> Vec<KnownAnswer> {
     use SlowAttackDecision::{Found, Nothing, Tell};
     let enough = SlowAttackFacts {
@@ -753,6 +1093,29 @@ fn slow_attack() -> Vec<KnownAnswer> {
             },
             Nothing,
         ),
+    ]
+}
+
+fn lateness_check() -> Vec<KnownAnswer> {
+    use LatenessDecision::{CatchesUp, FallsBehind, IsCurrent, SameGap, TooEarly, Varies};
+    let case = |name, gaps: &[u64], decision| {
+        let facts = LatenessFacts {
+            limit: 60,
+            least_hours: 3,
+            step: 10,
+            gaps: gaps.to_vec(),
+        };
+        known::<LatenessCheck>(name, facts, decision)
+    };
+    vec![
+        case("nothing was sent", &[], IsCurrent),
+        case("it was current once", &[500, 59, 500], IsCurrent),
+        case("just late in each hour", &[60, 60, 60], SameGap),
+        case("late in too few hours", &[500, 500], TooEarly),
+        case("a clock that is wrong", &[120, 129, 111, 120], SameGap),
+        case("it sends too slowly", &[100, 105, 110], FallsBehind),
+        case("it was offline and catches up", &[900, 600, 890], CatchesUp),
+        case("it sends in batches", &[100, 300, 109], Varies),
     ]
 }
 
@@ -1121,13 +1484,19 @@ fn known_answers_match_the_shared_file() {
         raw_retention(),
         record_marking(),
         case_status(),
+        session_check(),
+        one_time_code(),
         parser_promotion(),
         model_selection(),
         inbox_cleanup(),
         silence_check(),
         slow_attack(),
         volume_check(),
+        lateness_check(),
         query_route(),
+        table_change(),
+        row_search(),
+        merge_choice(),
         commit_trace(),
         ingest_trace(),
     ]

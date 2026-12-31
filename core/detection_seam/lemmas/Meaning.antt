@@ -22,7 +22,7 @@ from Rattle.detection_seam.specs use
     Version,
     active, any_holds, at_storage, before, candidate_now, candidate_of, has_number, holds, is_held_by, is_in_group,
     is_on, is_there, kinds, next, now, start
-from Rattle.detecting.specs use first_match, is_mandatory_at, match_at, match_in
+from Rattle.detecting.specs use completes, count_of, first_match, is_mandatory_at, match_at, match_in
 from Rattle.detecting.specs.Lemmas.Meaning use Did, Effect, IsHandedOn, PeopleTold, ScoringTold, StorageTold
 
 -- ---- The promise
@@ -372,33 +372,28 @@ more_still_match is_seen past at_least others more first second (entry ∷ rest)
         → first_match at_least more second (kinds is_seen rest) ≢ None
     Goal : Type 0
     Goal = first_match at_least more second (kinds is_seen (entry ∷ rest)) ≢ None
-    both : is_there past entry ≡ true → is_seen entry ≡ true → (completes is_enough was_enough : Bool)
-        → eqb entry.kind 1 ≡ completes → leb at_least more ≡ is_enough → leb at_least others ≡ was_enough
-        → InRest → Goal
-    both is was true true _ completes enough _ _ = λ none. grind (was, completes, enough, none)
-    both is was true false true _ enough few _ = absurd (grind (enough, few, above))
-    both is was true false false completes enough few in_rest = λ none.
-        in_rest others more (first + 1) (second + 1) above (λ no. some (grind (is, completes, few, no)))
-          (grind (was, completes, enough, none))
-    both is was false _ _ completes _ _ in_rest = λ none.
-        in_rest (others + 1) (more + 1) (first + 1) (second + 1) (omega above)
-          (λ no. some (grind (is, completes, no))) (grind (was, completes, none))
-    only_then : is_there past entry ≡ false → is_seen entry ≡ true → (completes is_enough : Bool)
-        → eqb entry.kind 1 ≡ completes → leb at_least more ≡ is_enough → InRest → Goal
-    only_then is was true true completes enough _ = λ none. grind (was, completes, enough, none)
-    only_then is was true false completes enough in_rest = λ none.
-        in_rest others more first (second + 1) above (λ no. some (grind (is, no)))
-          (grind (was, completes, enough, none))
-    only_then is was false _ completes _ in_rest = λ none.
-        in_rest others (more + 1) first (second + 1) (omega above) (λ no. some (grind (is, no)))
-          (grind (was, completes, none))
+    is_match : Bool
+    is_match = completes entry.kind && leb at_least more
+    was_match : Bool
+    was_match = completes entry.kind && leb at_least others
+    both : is_there past entry ≡ true → is_seen entry ≡ true → (is_now was_then : Bool) → is_match ≡ is_now
+        → was_match ≡ was_then → InRest → Goal
+    both is was true _ matches _ _ = λ none. grind (was, matches, none)
+    both is was false true no_match matched _ = absurd (grind (no_match, matched, above))
+    both is was false false no_match none_before in_rest = λ none.
+        in_rest (others + count_of entry.kind) (more + count_of entry.kind) (first + 1) (second + 1) (omega above)
+          (λ no. some (grind (is, none_before, no))) (grind (was, no_match, none))
+    only_then : is_there past entry ≡ false → is_seen entry ≡ true → (is_now : Bool) → is_match ≡ is_now → InRest
+        → Goal
+    only_then is was true matches _ = λ none. grind (was, matches, none)
+    only_then is was false no_match in_rest = λ none.
+        in_rest others (more + count_of entry.kind) first (second + 1) (omega above) (λ no. some (grind (is, no)))
+          (grind (was, no_match, none))
     by_entry : (is_now : Bool) → is_there past entry ≡ is_now → (was_then : Bool) → is_seen entry ≡ was_then
         → InRest → Goal
-    by_entry true is false was _ =
-        absurd (grind (was, is_kept is))
-    by_entry true is true was in_rest =
-        both is was (eqb entry.kind 1) (leb at_least more) (leb at_least others) refl refl refl in_rest
-    by_entry false is true was in_rest = only_then is was (eqb entry.kind 1) (leb at_least more) refl refl in_rest
+    by_entry true is false was _ = absurd (grind (was, is_kept is))
+    by_entry true is true was in_rest = both is was is_match was_match refl refl in_rest
+    by_entry false is true was in_rest = only_then is was is_match refl in_rest
     by_entry false is false was in_rest = λ none.
         in_rest others more first second above (λ no. some (grind (is, no))) (grind (was, none))
 

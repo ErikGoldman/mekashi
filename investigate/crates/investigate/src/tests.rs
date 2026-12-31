@@ -14,14 +14,15 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Kv, KvKey, ModelGateway, Queue};
+use siem_contracts::settings::save_record;
 use siem_contracts::testing::{
     FakeBudget, FakeQueryEngine, FaultTiming, Faulty, ManualClock, MemoryBlobStore, MemoryKv,
     MemoryQueue,
 };
 use siem_contracts::{
-    Alert, AlertKind, CaseChange, CaseHistory, CaseRequest, ErrorKind, Id, InterfaceError,
-    Microusd, ModelOutcome, ModelRequest, ModelTask, QueryEstimate, Report, ReportStatus, Result,
-    Severity, Timestamp, Verdict,
+    Alert, AlertKind, CaseChange, CaseHistory, CaseRequest, ErrorKind, Id, IndexTypesSetting,
+    InterfaceError, Microusd, ModelOutcome, ModelRequest, ModelTask, QueryEstimate, Report,
+    ReportStatus, Result, Severity, Timestamp, Verdict, kv_keys,
 };
 
 use crate::case_spending::CaseSpending;
@@ -103,13 +104,17 @@ impl ModelGateway for Script {
 
 fn completed(next: Value, cost: u64) -> ModelOutcome {
     ModelOutcome::Completed {
+        model_id: "planned".parse().unwrap(),
         output: serde_json::from_value(json!({ "next": next })).unwrap(),
         cost_microusd: Microusd(cost),
     }
 }
 
 fn wants_query(sql: &str) -> Value {
-    json!({ "action": "query", "purpose": "to see more", "sql": sql })
+    json!({
+        "action": "query", "purpose": "to see more", "sql": sql, "value": null,
+        "period": { "start": "2026-01-15T00:00:00Z", "end": "2026-01-16T00:00:00Z" },
+    })
 }
 
 /// The results that support the root cause and one piece of evidence.
@@ -184,6 +189,16 @@ impl World {
     }
 
     /// Asks for an investigation, and lets the wait for more signals pass.
+    async fn index_addresses(&self) {
+        let setting: IndexTypesSetting = serde_json::from_value(json!({
+            "schema_version": 1, "index_types": [{ "name": "ip", "comparison": "ip" }],
+        }))
+        .unwrap();
+        save_record(&*self.kv, &kv_keys::index_types(), &setting)
+            .await
+            .unwrap();
+    }
+
     async fn ask(&self, request: &CaseRequest) {
         self.plan_first_query(request);
         let body = serde_json::to_string(request).unwrap();
@@ -440,6 +455,69 @@ async fn a_query_that_fails_or_takes_too_long_is_explained() {
     assert_eq!(world.report(&case).await.status, ReportStatus::Inconclusive);
     // Nobody knows what the cancelled query cost, so the most counts.
     assert_eq!(world.spent(&case).await, 4 * 1_000 + 100 + 100_000);
+}
+
+/// The report says what each query looked for, because the SQL alone does not.
+#[tokio::test]
+async fn a_query_looks_for_a_value_in_a_period() {
+    let world = World::new();
+    let case = case(1, &[1]);
+    world.plan_query("SELECT 1", 50);
+    world.index_addresses().await;
+    let mut about_address = wants_query("SELECT 1");
+    about_address["value"] = json!("203.0.113.7");
+    world.model.plan([about_address, reports(Some(&[1]), &[1])]);
+    world.ask(&case).await;
+    world.investigate().await;
+    let cause = world.report(&case).await.root_cause.unwrap();
+    let query = &cause.queries[0];
+    let address = json!({ "type": "ip", "value": "203.0.113.7" });
+    assert!(json!(query.having).as_array().unwrap().contains(&address));
+    let window = query.window.as_ref().unwrap();
+    assert_eq!(window.start.as_str(), "2026-01-15T00:00:00.000Z");
+}
+
+#[tokio::test]
+async fn a_query_without_a_real_period_or_value_does_not_run() {
+    for (field, wrong, reason) in [
+        (
+            "value",
+            json!("web-1"),
+            "nothing in the index can have this value",
+        ),
+        (
+            "period",
+            json!({ "start": "yesterday", "end": "today" }),
+            "the period needs two times",
+        ),
+    ] {
+        let world = World::new();
+        let case = case(1, &[1]);
+        world.plan_query("SELECT 1", 50);
+        world.index_addresses().await;
+        let mut refused = wants_query("SELECT 1");
+        refused[field] = wrong;
+        world.model.plan([refused, reports(None, &[0])]);
+        world.ask(&case).await;
+        world.investigate().await;
+        let shown = &world.model.asked()[1].input.untrusted;
+        assert!(shown[2].content.contains(reason), "{}", shown[2].content);
+        // Only the two questions and the first query cost something.
+        assert_eq!(world.spent(&case).await, 2 * 1_000 + 100);
+    }
+}
+
+#[tokio::test]
+async fn a_query_without_a_period_is_an_unreadable_answer() {
+    let world = World::new();
+    let case = case(1, &[1]);
+    let mut endless = wants_query("SELECT 1");
+    endless["period"] = Value::Null;
+    world.model.plan([endless, reports(None, &[0])]);
+    world.ask(&case).await;
+    world.investigate().await;
+    let asked = world.model.asked();
+    assert!(asked[1].input.instructions.contains("could not be read"));
 }
 
 #[tokio::test]

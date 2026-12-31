@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.95"
+iceberg-tables = { path = "../../../storage/crates/iceberg" }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 siem-contracts = { path = "../../../contracts/crates/siem-contracts" }
 tokio = { version = "1.55.1", features = ["rt"] }

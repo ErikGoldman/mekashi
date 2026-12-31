@@ -10,6 +10,7 @@
     "parser_id": "google_workspace-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T11:00:00.101Z",
+    "received_at": "2026-01-15T11:31:00.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -37,6 +38,20 @@
       }
     },
     "entities": [
+      {
+        "type": "ip",
+        "value": "192.0.2.44"
+      },
+      {
+        "type": "user",
+        "value": "bob@example.com"
+      }
+    ],
+    "indexed_values": [
+      {
+        "type": "email",
+        "value": "bob@example.com"
+      },
       {
         "type": "ip",
         "value": "192.0.2.44"
@@ -75,6 +90,7 @@
     "parser_id": "google_workspace-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T11:30:12.500Z",
+    "received_at": "2026-01-15T11:31:00.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -111,6 +127,20 @@
         "value": "bob@example.com"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "email",
+        "value": "bob@example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.77"
+      },
+      {
+        "type": "user",
+        "value": "bob@example.com"
+      }
+    ],
     "unmapped": {
       "type": "login",
       "name": "login_failure",
@@ -137,6 +167,7 @@
     "parser_id": "google_workspace-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T11:31:40.007Z",
+    "received_at": "2026-01-15T11:32:00.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -164,6 +195,20 @@
       }
     },
     "entities": [
+      {
+        "type": "ip",
+        "value": "203.0.113.77"
+      },
+      {
+        "type": "user",
+        "value": "bob@example.com"
+      }
+    ],
+    "indexed_values": [
+      {
+        "type": "email",
+        "value": "bob@example.com"
+      },
       {
         "type": "ip",
         "value": "203.0.113.77"

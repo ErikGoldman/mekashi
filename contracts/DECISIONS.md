@@ -10,7 +10,7 @@ Approved by the project owner on 2026-12-28. This replaces the spec's language s
 | --- | --- |
 | Rattle | Every decision that needs no I/O and no foreign library |
 | Rust | Everything that touches a queue, a store, a model or the network, including the console API |
-| Python | A worker process inside Storage: Iceberg commits, SQL translation and running queries |
+| Python | A worker process inside Storage: SQL translation and running queries |
 | TypeScript | The console's browser code |
 
 - **Only Rust has the portable interfaces and fakes.** Python and TypeScript get record types and
@@ -43,6 +43,7 @@ depth) were dropped.
 | V34 (new) | Closing cases | J | A closed case has a verdict of somebody who saw all its signals |
 | V36 (new) | Slow attacks | I | Many weak signals about one entity give one signal a week at most, and none is forgotten |
 | V37 (new) | Volume check | I | A source that suddenly sends far fewer or far more logs gives one signal a day at most, and a quiet weekend gives none |
+| V43 (new) | Machines that are never up to date | I | A machine whose newest log is always old is flagged, and one that was offline and catches up is not |
 | V35 (new) | Parser repair | G | No log is forgotten that a parser could not read, and no parser goes live unchecked |
 | V16 (now in V29) | Math score | J | The score stays between 0 and 100, and never overflows |
 
@@ -55,7 +56,7 @@ These cannot be in Rattle:
 | --- | --- |
 | Cloud adapters, HTTPS endpoints, model calls | They need cloud SDKs. A foreign function's contract is an unproved axiom, and one false axiom voids every guarantee |
 | Parser runtime | VRL is a Rust library |
-| Iceberg, SQL translation, DuckDB | Python and C++ libraries |
+| SQL translation, DuckDB | Python and C++ libraries |
 | Browser code | Rattle builds only x86-64 Linux programs |
 
 This raises the stakes of the spec's warning. Rattle is an unmaintained research preview that says not
@@ -83,6 +84,7 @@ passes. The spec's own come first, because gates 2 to 4 depend on them.
 | `ParserTest`, and versions of `ActiveParser` | A parser must pass every older test, and people must be able to go back. Neither had a record |
 | `CostLogEntry` | `cost_log` is written by E, stored by H and read by L. Its `cost_id` names one payment, so that a repeated message adds no second row |
 | `SettingChange` and the setting records | L writes them, and F, G, J and E read them |
+| `CommonEntity` | People mark what many share, and the page lists it. The spec only says that it carries less weight |
 | `Source` | F checks the credential of every request, and L creates it. It holds digests, so no stage can read a credential back |
 | `RawObjectStatus` | V2 needs the state of every record before it allows a delete, and no record held it. It lives in the KV store, because Parsers update it. `promotion_seq` says which parser the states are about, so that a late result of an older one changes nothing |
 | `source_id`, `raw_object_path` and `record_states` in `ParsedBatch` | Storage sends the message back to Parsers once the events are stored. These fields say what to mark, without another look at the files |
@@ -93,8 +95,18 @@ passes. The spec's own come first, because gates 2 to 4 depend on them.
 
 `StageStat.skipped` was added for invariant I6, and `StageStat.stat_id` so that a retry is not counted
 twice. `value_index` has no row schema because only Storage
-reads and writes it. `QueryRequest.about` names the entity that a query is about, because Storage cannot find that out
-from the statement.
+reads and writes it. `QueryRequest.having` names the values that a query is about, and `window` its range of time, because Storage cannot find
+them out from the statement. `event_times` in `ParsedBatch` and `BatchCommitted` says when the events of a raw file happened, so
+that the detector reads only their days.
+
+## Changes of settings
+
+- **Whoever changes a setting does it through `SettingEditor`**, which notes who, when, the old value and the new one. It covers
+  budgets, time to live, group fields, grouping, common entities, models, task assignments, alert channels and watched senders. Detection rules and
+  parsers have versions of their own.
+- **The note is written before the change**, so that no change goes unnoticed. After a crash between the two, a note can remain of a
+  change that did not happen.
+- **To remove a setting is to let it expire now**, because the key-value interface has no delete.
 
 ## Counts and trends
 
@@ -135,6 +147,15 @@ Any stage puts an `Alert` on a queue. Console reads it and posts it to every ena
 - **TODO (v2): routing.** Version 1 sends every alert to every enabled channel. Version 2 should let
   a channel choose alerts, for example by kind and severity.
 
+## Search and times
+
+- **An index type is a name and a way to compare**, such as `email` without upper and lower case. People can add types, and
+  a type can have several fields in one source. Fields for all sources and those of one source add up.
+- **`entities` and `indexed_values` are two lists.** The first decides which signals belong together, and a value too many
+  there joins attacks that have nothing to do with each other. The second only helps to find events, so more is better.
+- **An event has `received_at`.** The time in a log can be wrong or late, and both the check of times and the search for late
+  machines compare the two.
+
 ## Other choices
 
 - **Timestamps** are text with exactly three decimals and a Z. Text order equals time order, and
@@ -145,3 +166,5 @@ Any stage puts an `Alert` on a queue. Console reads it and posts it to every ena
 - **SDK directories** include `budget/adapters` and `storage/adapters`, because the spec gives E the
   model adapters and H the Athena and BigQuery engines.
 - **`Budget`** is an interface of its own, so E can replace the fake without touching the gateways.
+- **KV keys have the size limits of DynamoDB on every target.** Names from logs go through `text_in_key`, which replaces a very
+  long one by its digest. Otherwise an attacker with a long user name could stop the work on their own signals.

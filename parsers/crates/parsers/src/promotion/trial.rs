@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use siem_contracts::RawObjectRef;
 use siem_contracts::batch::run_stage;
 use siem_contracts::decisions::{
     ParseOutput, Parsing, ParsingCall, ParsingReply, Services, StageProgram,
 };
 use siem_contracts::interfaces::{BlobStore, Message};
 use siem_contracts::raw_object::RawRecord;
-use siem_contracts::{GroupField, RawObjectRef};
 
 use super::comparison::Comparison;
 use crate::parse_services::{ServiceError, load_raw_file, parse_object};
@@ -20,7 +20,6 @@ struct Trial<'a> {
     raw_files: &'a [RawObjectRef],
     old: Arc<ParserVersion>,
     new: Arc<ParserVersion>,
-    group_fields: Vec<GroupField>,
     current: Option<&'a RawObjectRef>,
     comparison: Comparison,
 }
@@ -31,16 +30,16 @@ pub(super) async fn try_on_raw_files(
     blobs: &dyn BlobStore,
     raw_files: &[RawObjectRef],
     (old, new): (Arc<ParserVersion>, Arc<ParserVersion>),
-    group_fields: Vec<GroupField>,
+    new_program: &str,
 ) -> (bool, Comparison) {
+    let comparison = Comparison::with(new_program);
     let mut trial = Trial {
         blobs,
         raw_files,
         old,
         new,
-        group_fields,
         current: None,
-        comparison: Comparison::default(),
+        comparison,
     };
     let messages: Vec<Message> = raw_files.iter().map(first_delivery).collect();
     let disposition = run_stage(program, &mut trial, &messages).await;
@@ -89,16 +88,10 @@ impl Trial<'_> {
     async fn parse(&mut self, records: Vec<RawRecord>) -> Result<ParsingReply, ServiceError> {
         let reference = self.current.ok_or(ServiceError::Unknown)?.clone();
         let read_by = |version: &Arc<ParserVersion>| {
-            let group_fields = self.group_fields.clone();
-            parse_object(
-                records.clone(),
-                reference.clone(),
-                version.clone(),
-                group_fields,
-            )
+            parse_object(records.clone(), reference.clone(), version.clone())
         };
         let (before, after) = (read_by(&self.old).await?, read_by(&self.new).await?);
-        self.comparison.add(&before, &after);
+        self.comparison.add(&records, &before, &after);
         Ok(ParsingReply::Output(ParseOutput::from(&after)))
     }
 }

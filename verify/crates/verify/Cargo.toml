@@ -8,17 +8,22 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-parsers = { path = "../../../parsers/crates/parsers" }
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-
-[dev-dependencies]
 async-trait = "0.1.95"
 axum = "0.8.9"
 decision-programs = { path = "../../../core/crates/decision-programs" }
+pipeline = { path = "../../../deploy/crates/pipeline" }
 local-pipeline = { path = "../../../local/crates/local-pipeline" }
 model-gateway = { path = "../../../budget/crates/model-gateway" }
-siem-contracts = { path = "../../../contracts/crates/siem-contracts" }
+parsers = { path = "../../../parsers/crates/parsers" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
+sign-in = { path = "../../../console/crates/sign-in", features = ["testing"] }
 tempfile = "3.27.0"
-tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1.55.1", features = ["rt", "sync"] }
 tower = { version = "0.5.3", features = ["util"] }
+
+[dev-dependencies]
+local-adapters = { path = "../../../adapters/crates/local-adapters" }
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time"] }
+ureq = "3.6.1"

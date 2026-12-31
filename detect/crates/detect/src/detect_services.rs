@@ -10,20 +10,20 @@ use siem_contracts::{
 
 use crate::Detector;
 use crate::candidates::{Candidate, find_candidates};
+use crate::look::{Look, LookError, Named};
 use crate::signals::{alert, entity_rows, signal, version_1};
 
 /// Carries out what the program asks for while it handles one batch. Every step can be repeated.
 pub(crate) struct DetectServices<'a> {
     detector: &'a Detector,
     messages: &'a [Message],
+    look: Look<'a>,
     current: Option<Current>,
 }
 
 /// What is there because of the message that was loaded last.
 struct Current {
-    committed: BatchCommitted,
-    /// Of the raw object that the message names.
-    events: Vec<Event>,
+    named: Named,
     candidates: Vec<Candidate>,
     /// The signals that Scoring knows of.
     found: HashSet<Sha256>,
@@ -31,8 +31,8 @@ struct Current {
 
 #[derive(Debug, thiserror::Error)]
 enum ServiceError {
-    #[error("the message does not name committed events: {0}")]
-    NotCommitted(#[source] serde_json::Error),
+    #[error(transparent)]
+    Look(#[from] LookError),
     #[error(transparent)]
     Interface(#[from] InterfaceError),
     #[error("the program asked for a message, a candidate or an event that does not exist")]
@@ -52,7 +52,7 @@ impl Services<Detecting> for DetectServices<'_> {
         result.unwrap_or_else(|error| {
             tracing::warn!(%error, "a step of detection failed");
             match error {
-                ServiceError::NotCommitted(_) => DetectingReply::Unusable,
+                ServiceError::Look(LookError::NotCommitted(_)) => DetectingReply::Unusable,
                 _ => DetectingReply::NotDone,
             }
         })
@@ -68,6 +68,7 @@ impl<'a> DetectServices<'a> {
         Self {
             detector,
             messages,
+            look: Look::new(detector, messages),
             current: None,
         }
     }
@@ -75,21 +76,16 @@ impl<'a> DetectServices<'a> {
     async fn load(&mut self, index: u32) -> Result<DetectingReply, ServiceError> {
         self.current = None;
         let message = self.messages.get(index as usize);
-        let message = message.ok_or(ServiceError::Unknown)?;
-        let committed: BatchCommitted =
-            serde_json::from_str(&message.body).map_err(ServiceError::NotCommitted)?;
-        let Detector { events, rules, .. } = self.detector;
-        let trace_id = &committed.trace_id;
-        let new = events
-            .of_raw_object(&committed.raw_object_id, trace_id)
+        let named = self
+            .look
+            .named(message.ok_or(ServiceError::Unknown)?)
             .await?;
-        // The proof in `core/detection_seam` needs the rules to be read after the first query.
-        let rules = rules.active().await?;
-        let candidates = find_candidates(&rules, &new, &**events, trace_id).await?;
+        let windows = self.look.windows().await?;
+        let trace_id = &named.committed.trace_id;
+        let candidates = find_candidates(windows, &named.events, trace_id).await?;
         let questions = candidates.iter().map(Candidate::question).collect();
         self.current = Some(Current {
-            committed,
-            events: new,
+            named,
             candidates,
             found: HashSet::new(),
         });
@@ -137,7 +133,7 @@ impl Current {
         let candidate = self.candidates.get(candidate as usize);
         let candidate = candidate.ok_or(ServiceError::Unknown)?;
         let last = usize::try_from(last).map_err(|_| ServiceError::Unknown)?;
-        let signal = signal(candidate, last, self.committed.is_replay);
+        let signal = signal(candidate, last, self.named.committed.is_replay);
         Ok((candidate, signal.ok_or(ServiceError::Unknown)?))
     }
 
@@ -148,16 +144,17 @@ impl Current {
             snapshot_id,
             trace_id,
             ..
-        } = &self.committed;
+        } = &self.named.committed;
+        let events = &self.named.events;
         let id = format!("{}-{}", raw_object_id.as_str(), snapshot_id.as_str());
         Some(StageStat {
             schema_version: version_1(),
             trace_id: trace_id.clone(),
             stat_id: Id::try_from(id).expect("an ID, a hyphen and a number"),
             stage: Stage::Detect,
-            source_id: self.events.first()?.source_id.clone(),
-            window: window_with_all(&self.events)?,
-            records_in: self.events.len() as u64,
+            source_id: events.first()?.source_id.clone(),
+            window: window_with_all(events)?,
+            records_in: events.len() as u64,
             records_out: self.found.len() as u64,
             failures: 0,
             skipped: 0,

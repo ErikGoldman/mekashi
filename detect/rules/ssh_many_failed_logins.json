@@ -1,0 +1,25 @@
+{
+  "rule_id": "ssh_many_failed_logins",
+  "rule_version": 1,
+  "title": "One address failed to log in to a machine over SSH ten times",
+  "source_id": "syslog",
+  "severity": "low",
+  "mandatory_alert": false,
+  "window_seconds": 3600,
+  "match": {
+    "fields": {
+      "class_uid": 3002,
+      "status_id": 2
+    }
+  },
+  "after": {
+    "at_least": 9,
+    "match": {
+      "fields": {
+        "class_uid": 3002,
+        "status_id": 2
+      }
+    },
+    "same": [["src_endpoint.ip"], ["device.hostname"]]
+  }
+}

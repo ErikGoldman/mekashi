@@ -1,0 +1,106 @@
+//! V38. Decides whether a request of a browser may do what it asks for. `specs/Lib.antt` has the rule, and
+//! `lemmas/Ended.antt` what follows from it for a session that was ended.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, Provider, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+const SIGN_IN: u8 = 0;
+const FOREIGN_PAGE: u8 = 1;
+const ASK_PROVIDER: u8 = 2;
+const ADMINS_ONLY: u8 = 3;
+const PASS: u8 = 4;
+const PASS_AND_NOTE: u8 = 5;
+
+const MINUTE_MS: u64 = 60 * 1000;
+const LONGEST_MS: u64 = 12 * 60 * MINUTE_MS;
+const LONGEST_UNUSED_MS: u64 = 60 * MINUTE_MS;
+const ASK_AFTER_MS: u64 = 60 * MINUTE_MS;
+const LONGEST_UNCONFIRMED_MS: u64 = 130 * MINUTE_MS;
+const NOTE_AFTER_MS: u64 = 5 * MINUTE_MS;
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            reply.push(decide(facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+fn decide(facts: Facts) -> u8
+    ensures { result ≡ specs.decide facts }
+{
+    let (Some(session), Some(account)) = (facts.session, facts.account) else {
+        return SIGN_IN;
+    };
+    let age = facts.now.saturating_sub(session.started_at);
+    let unused = facts.now.saturating_sub(session.last_used);
+    let is_in_time = age < LONGEST_MS && unused < LONGEST_UNUSED_MS;
+    if !account.is_enabled || session.generation != account.generation || !is_in_time {
+        return SIGN_IN;
+    }
+    if !is_let_in(facts.now, facts.provider) {
+        return SIGN_IN;
+    }
+    if facts.is_change && !facts.is_from_our_page {
+        return FOREIGN_PAGE;
+    }
+    if must_ask(facts.now, facts.provider) {
+        return ASK_PROVIDER;
+    }
+    if facts.needs_admin && !facts.is_admin {
+        return ADMINS_ONLY;
+    }
+    if unused < NOTE_AFTER_MS { PASS } else { PASS_AND_NOTE }
+}
+
+fn is_let_in(now: u64, provider: Option<Provider>) -> bool
+    ensures { result ≡ specs.is_let_in now provider }
+{
+    match provider {
+        None => true,
+        Some(provider) => {
+            let is_in_time = now.saturating_sub(provider.confirmed_at) < LONGEST_UNCONFIRMED_MS;
+            provider.lets_in && (!provider.is_silent || is_in_time)
+        }
+    }
+}
+
+fn must_ask(now: u64, provider: Option<Provider>) -> bool
+    ensures { result ≡ specs.must_ask now provider }
+{
+    match provider {
+        None => false,
+        Some(provider) => {
+            let is_fresh = now.saturating_sub(provider.confirmed_at) < ASK_AFTER_MS;
+            !provider.is_silent && !is_fresh
+        }
+    }
+}

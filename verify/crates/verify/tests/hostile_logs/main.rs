@@ -199,11 +199,9 @@ fn dismissed_groups_stay_visible(overview: &Value) {
 
 async fn the_parser_is_still_the_old_one(world: &World) {
     let parsers = world.get("/api/parsers/syslog").await;
-    assert_eq!(
-        parsers["versions"].as_array().unwrap().len(),
-        1,
-        "{parsers}"
-    );
+    let versions = parsers["versions"].as_array().unwrap().iter();
+    let programs = versions.filter(|version| version["only_settings_changed"] != true);
+    assert_eq!(programs.count(), 1, "{parsers}");
     assert!(!parsers["unread"].is_null(), "{parsers}");
 }
 

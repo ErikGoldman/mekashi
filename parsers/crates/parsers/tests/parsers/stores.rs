@@ -13,8 +13,8 @@ use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Mes
 use siem_contracts::raw_object::{RawRecord, compress};
 use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, pack};
 use siem_contracts::{
-    ActiveParser, EnvelopeHeader, Event, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus,
-    StageStat, Timestamp, kv_keys,
+    ActiveParser, EnvelopeHeader, Event, IndexTypesSetting, ParseFailure, ParsedBatch,
+    RawObjectRef, RawObjectStatus, StageStat, Timestamp, kv_keys,
 };
 
 use crate::sandbox::sandbox;
@@ -22,6 +22,8 @@ use crate::sandbox::sandbox;
 pub const TIME_LIMIT: Duration = Duration::from_secs(20);
 
 pub struct Stores {
+    /// That of the KV store.
+    pub clock: Arc<ManualClock>,
     pub kv: Arc<MemoryKv>,
     pub blobs: Arc<MemoryBlobStore>,
     pub announced: Arc<MemoryQueue>,
@@ -65,18 +67,35 @@ pub fn record(source_id: &str, record_id: &str, body: &[u8]) -> RawRecord {
     }
 }
 
+/// Those that every source has as long as nobody changes the golden ones.
+fn golden_settings() -> serde_json::Value {
+    let group_fields: serde_json::Value = golden_json("group_fields.json");
+    let types: IndexTypesSetting = golden_json("index_types.json");
+    let mut index_fields: serde_json::Value = golden_json("index_fields.json");
+    for place in index_fields["index_fields"].as_array_mut().unwrap() {
+        let mut named = types.index_types.iter();
+        let type_ = named.find(|it| place["index_type"] == it.name.as_str());
+        place["comparison"] = serde_json::json!(type_.unwrap().comparison);
+    }
+    serde_json::json!({
+        "group_fields": group_fields["group_fields"], "indexed_places": index_fields["index_fields"],
+        "max_hours_late": 168, "max_minutes_ahead": 10, "otherwise": "fail",
+    })
+}
+
 impl Stores {
-    /// Has the golden group fields and no parser.
+    /// Has the golden settings and no parser.
     pub async fn new() -> Self {
         let start = Timestamp::try_from("2026-01-15T00:00:00.000Z").unwrap();
         let clock = Arc::new(ManualClock::starting_at(&start));
-        let kv = Arc::new(MemoryKv::new(clock));
+        let kv = Arc::new(MemoryKv::new(clock.clone()));
         let blobs = Arc::new(MemoryBlobStore::default());
         let (parsed, stats) = (
             Arc::new(MemoryQueue::default()),
             Arc::new(MemoryQueue::default()),
         );
         let stores = Self {
+            clock,
             worker: ParseWorker {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
@@ -96,9 +115,16 @@ impl Stores {
             parsed,
             stats,
         };
-        let group_fields = String::from_utf8(golden("group_fields.json")).unwrap();
-        let global = kv_keys::group_fields(&siem_contracts::SourceScope::Global);
-        stores.write(&global, &group_fields).await;
+        let global = siem_contracts::SourceScope::Global;
+        for (key, file) in [
+            (kv_keys::group_fields(&global), "group_fields.json"),
+            (kv_keys::index_types(), "index_types.json"),
+            (kv_keys::index_fields(&global), "index_fields.json"),
+        ] {
+            stores
+                .write(&key, &String::from_utf8(golden(file)).unwrap())
+                .await;
+        }
         stores
     }
 
@@ -121,6 +147,7 @@ impl Stores {
             "parser_id": format!("{source_id}-parser"),
             "promotion_seq": promotion_seq,
             "program": program,
+            "settings": golden_settings(),
         }))
         .unwrap();
         let key = kv_keys::active_parser(&parser.source_id);

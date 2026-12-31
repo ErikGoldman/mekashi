@@ -10,8 +10,8 @@ use siem_contracts::decisions::{
 };
 use siem_contracts::interfaces::{BlobStore, Kv, Queue};
 use siem_contracts::settings::find_with_version;
-use siem_contracts::testing::FaultTiming;
-use siem_contracts::{ErrorKind, RawObjectRef, RawObjectStatus, Timestamp, kv_keys};
+use siem_contracts::testing::{FaultTiming, test_editor};
+use siem_contracts::{ErrorKind, RawObjectRef, RawObjectStatus, SystemClock, Timestamp, kv_keys};
 
 use crate::stores::{Stores, record};
 
@@ -62,7 +62,7 @@ impl Marking {
             record_index,
             promotion_seq,
         };
-        let given_up = give_up(&*self.stores.kv, &record).await;
+        let given_up = give_up(&test_editor(&*self.stores.kv, &SystemClock), &record).await;
         given_up.map_err(|error| error.kind)
     }
 

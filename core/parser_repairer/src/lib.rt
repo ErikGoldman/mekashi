@@ -8,8 +8,8 @@ mod calls;
 mod outside;
 
 use outside::{
-    Batch, MAX_QUESTIONS, Phase, Repair, ask, claim, close, finish_batch, give_up, load, look, receive_batch, replay,
-    set_aside, tell, try_out, warn,
+    Batch, MAX_QUESTIONS, Phase, Repair, ask, ask_a_person, check, claim, close, finish_batch, give_up, keep, load, look,
+    publish, receive_batch, replay, review, set_aside, tell, warn,
 };
 use stages::destinations;
 
@@ -56,31 +56,53 @@ fn is_up_to_date(repair: &mut Repair) -> bool
     }
     if matches!(repair.phase(), Phase::Broken) {
         find_repair(repair);
+        settle(repair);
     }
-    if matches!(repair.phase(), Phase::Outdated) {
-        return replay(repair) && tell(repair);
-    }
-    let is_over = matches!(repair.phase(), Phase::Broken) && repair.asked() == MAX_QUESTIONS;
-    if (is_over || matches!(repair.phase(), Phase::NoRepair)) && warn(repair) {
-        give_up(repair);
-    }
-    false
+    matches!(repair.phase(), Phase::Outdated) && replay(repair) && tell(repair)
 }
 
-/// Goes on until a proposal passes all checks, or until the model or the patience is at its end. If a step fails, the
-/// source is tried again later.
+/// The author and the reviewer go back and forth until they agree, or until the model or the patience is at its end. If a
+/// step fails, the source is tried again later.
 #[partial]
 #[unconfined]
 fn find_repair(repair: &mut Repair)
     requires { (repair.old.phase ≡ specs.Broken) × (repair.old.asked ≡ 0) }
     ensures { specs.Searches repair.new }
 {
-    while repair.asked() < MAX_QUESTIONS && matches!(repair.phase(), Phase::Broken) {
+    while repair.asked() < MAX_QUESTIONS && matches!(repair.phase(), Phase::Broken | Phase::Disputed) {
         if !ask(repair) {
             return;
         }
-        if matches!(repair.phase(), Phase::Proposed) && !try_out(repair) {
+        if matches!(repair.phase(), Phase::Proposed) && !check(repair) {
             return;
         }
+        if matches!(repair.phase(), Phase::Passed) && !review(repair) {
+            return;
+        }
+    }
+}
+
+/// Decides what becomes of the last proposal. Without one that can be used, a person has to change the parser.
+#[partial]
+#[unconfined]
+fn settle(repair: &mut Repair)
+    requires { specs.Searches repair.old }
+{
+    if let Phase::Agreed(review) = repair.phase() {
+        if review.needed <= review.confidence {
+            publish(repair);
+            return;
+        }
+    }
+    let is_over = repair.asked() == MAX_QUESTIONS;
+    let is_told = match repair.phase() {
+        Phase::Agreed(_) | Phase::Unreviewed => keep(repair) && ask_a_person(repair),
+        Phase::Disputed if is_over => keep(repair) && ask_a_person(repair),
+        Phase::NoRepair => warn(repair),
+        Phase::Broken if is_over => warn(repair),
+        _ => false,
+    };
+    if is_told {
+        give_up(repair);
     }
 }

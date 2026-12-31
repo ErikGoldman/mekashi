@@ -1,5 +1,5 @@
 //! Kills the real programs while senders use them: sometimes all of them, and sometimes only the
-//! Python worker. Nothing that was accepted may be lost (invariant I1), and every record must end in
+//! programs that they start. Nothing that was accepted may be lost (invariant I1), and every record must end in
 //! a table, as an event or a failure. All records are syslog, so those that go to the CloudTrail
 //! source fail.
 //!
@@ -18,12 +18,13 @@ use std::time::{Duration, Instant};
 
 use decision_programs::built_programs;
 use local_pipeline::{
-    Inspector, LOCAL_CREDENTIAL, LocalPipeline, LocalStage, PipelineSettings, model_providers,
-    parser_sandbox,
+    Inspector, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers,
 };
+use pipeline::{Stage, parser_sandbox};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Kv, QueryEngine};
 use siem_contracts::{QueryStatus, RawObjectRef, RawObjectStatus, kv_keys};
+use sign_in::PageAddress;
 
 const KILLS: u64 = 8;
 const SENDERS: usize = 6;
@@ -130,7 +131,7 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
             let senders: Vec<_> = (0..SENDERS)
                 .map(|_| scope.spawn(|| send_until_killed(&address, &next)))
                 .collect();
-            // Long enough for some commits. The Python worker needs about a second to start.
+            // Long enough for some commits: the first answers take about a second.
             thread::sleep(Duration::from_millis(900 + 210 * (kill % 7)));
             if kill % 2 == 0 {
                 program.kill_children();
@@ -146,6 +147,7 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
 
     let settings = PipelineSettings {
         data: folder.path().to_owned(),
+        page: PageAddress::new("http://127.0.0.1:4600").unwrap(),
         batch_interval: Duration::ZERO,
         wait_for_more: Duration::ZERO,
         storage_worker: storage_worker(),
@@ -187,7 +189,7 @@ async fn finish(pipeline: &LocalPipeline) {
     loop {
         pipeline.step().await.unwrap();
         let mut unfinished = 0;
-        for stage in LocalStage::ALL {
+        for stage in Stage::ALL {
             let queue = stage.input(&pipeline.queues);
             let counts = queue.counts().await.unwrap();
             assert_eq!(counts.dead_letter, 0, "{}", queue.name);

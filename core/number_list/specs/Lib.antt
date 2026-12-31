@@ -1,0 +1,30 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, all_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+
+abbrev pub number_bytes : ℕ → List ℕ
+number_bytes number = little_endian 8 number
+
+abbrev pub NumberFits : ℕ → Type 0
+NumberFits number = number < 2 ^ 64
+
+abbrev pub numbers_bytes : List ℕ → List ℕ
+numbers_bytes numbers = little_endian 4 (length numbers) ++ all_bytes number_bytes numbers
+
+abbrev pub NumbersFit : List ℕ → Type 0
+NumbersFit numbers = (length numbers < 2 ^ 32) × All NumberFits numbers

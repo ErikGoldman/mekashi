@@ -59,6 +59,7 @@ pub(crate) fn question(
         output_schema: answer_schema(),
         max_output_tokens: MAX_OUTPUT_TOKENS.try_into().expect("it is not zero"),
         max_cost_microusd: ONE_DOLLAR,
+        not_by: None,
     }
 }
 

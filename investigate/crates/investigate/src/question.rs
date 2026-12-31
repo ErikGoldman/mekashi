@@ -16,7 +16,10 @@ became this case. Find out what happened, and whether it is an attack, a mistake
 
 Each of your answers is one step:
 - query: read the tables with one SELECT statement in DuckDB's dialect. Say what you want to learn from it. You see \
-its result before your next step. Always limit the rows, and filter by event_time if you can.
+its result before your next step. Always limit the rows. events_current has only the events of the period, from its \
+start up to its end, both like 2026-01-15T10:00:00Z. Keep it as short as you can, because a long one is slow. If you \
+look for one thing, such as an email address, an IP address, a hostname or a file hash, write it as value. Then \
+events_current has only the events with it, and that is much faster than a condition in SQL. Otherwise value is null.
 - go_deeper: let a stronger model continue. Do this if the case is hard to understand.
 - report: end the investigation.
 
@@ -32,7 +35,8 @@ const ABOUT_COLUMNS: &str = "\
 All times are TIMESTAMPTZ in UTC. ocsf and unmapped are JSON as text, so read them with json_extract_string(ocsf, \
 '$.actor.user.name'). ocsf follows the Open Cybersecurity Schema Framework, and unmapped has the fields of the log \
 that it has no place for. entities is a list of {type, value}. To find the events of an entity, use \
-list_contains(list_transform(entities, lambda e: e.value), 'alice'). The event_ids of a signal name its events.";
+list_contains(list_transform(entities, lambda e: e.value), 'alice'). indexed_values has in the same form what value \
+can find. The event_ids of a signal name its events.";
 
 /// Most of it is room for the reasoning.
 const MAX_OUTPUT_TOKENS: u64 = 8_000;
@@ -92,6 +96,7 @@ pub(crate) fn question(
         output_schema: schema(progress.can_go_deeper, progress.is_last),
         max_output_tokens: MAX_OUTPUT_TOKENS.try_into().expect("it is not zero"),
         max_cost_microusd,
+        not_by: None,
     }
 }
 
@@ -119,6 +124,9 @@ pub(crate) fn first_query(case: &CaseRequest) -> WantedQuery {
     WantedQuery {
         purpose: "See the signals of the case".to_owned(),
         sql: sql.parse().expect("it is not empty"),
+        // It reads no events.
+        value: None,
+        period: None,
     }
 }
 

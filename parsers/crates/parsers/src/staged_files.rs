@@ -15,7 +15,7 @@ use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use siem_contracts::{Entity, Event, ParseFailure};
+use siem_contracts::{Entity, Event, ParseFailure, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StagedFileError {
@@ -28,10 +28,6 @@ pub enum StagedFileError {
 }
 
 pub fn write_events(events: &[Event]) -> Result<Vec<u8>, StagedFileError> {
-    let times = events.iter().map(|event| {
-        let time = event.event_time.unix_ms();
-        time.expect("the runtime made it from a real time")
-    });
     write(vec![
         (
             "schema_version",
@@ -51,12 +47,14 @@ pub fn write_events(events: &[Event]) -> Result<Vec<u8>, StagedFileError> {
             "promotion_seq",
             integers(events, |event| to_i64(event.promotion_seq)),
         ),
-        (
-            "event_time",
-            Arc::new(TimestampMillisecondArray::from_iter_values(times).with_timezone("UTC")),
-        ),
+        ("event_time", times(events, |event| &event.event_time)),
+        ("received_at", times(events, |event| &event.received_at)),
         ("ocsf", texts(events, |event| to_json(&event.ocsf))),
-        ("entities", entity_lists(events)),
+        ("entities", entity_lists(events, |event| &event.entities)),
+        (
+            "indexed_values",
+            entity_lists(events, |event| &event.indexed_values),
+        ),
         ("unmapped", texts(events, |event| to_json(&event.unmapped))),
     ])
 }
@@ -97,6 +95,10 @@ pub fn write_failures(failures: &[ParseFailure]) -> Result<Vec<u8>, StagedFileEr
         ),
         ("error", texts(failures, |failure| failure.error.as_str())),
         (
+            "machine",
+            texts(failures, |failure| failure.machine.as_str()),
+        ),
+        (
             "state",
             texts(failures, |failure| failure.state.to_string()),
         ),
@@ -136,8 +138,17 @@ fn texts<'a, R, T: AsRef<str>>(rows: &'a [R], value: impl Fn(&'a R) -> T) -> Arr
     Arc::new(StringArray::from_iter_values(rows.iter().map(value)))
 }
 
-fn entity_lists(events: &[Event]) -> ArrayRef {
-    let entities: Vec<&Entity> = events.iter().flat_map(|event| &event.entities).collect();
+fn times<R>(rows: &[R], value: impl Fn(&R) -> &Timestamp) -> ArrayRef {
+    let unix_ms = |row| {
+        let time = value(row).unix_ms();
+        time.expect("a clock or the runtime made it from a real time")
+    };
+    let times = TimestampMillisecondArray::from_iter_values(rows.iter().map(unix_ms));
+    Arc::new(times.with_timezone("UTC"))
+}
+
+fn entity_lists(events: &[Event], list: impl Fn(&Event) -> &Vec<Entity>) -> ArrayRef {
+    let entities: Vec<&Entity> = events.iter().flat_map(&list).collect();
     let types = StringArray::from_iter_values(entities.iter().map(|entity| entity.type_.as_str()));
     let values = StringArray::from_iter_values(entities.iter().map(|entity| entity.value.as_str()));
     let fields = Fields::from(vec![
@@ -147,7 +158,7 @@ fn entity_lists(events: &[Event]) -> ArrayRef {
     let item = Field::new("item", DataType::Struct(fields.clone()), false);
     Arc::new(ListArray::new(
         Arc::new(item),
-        OffsetBuffer::from_lengths(events.iter().map(|event| event.entities.len())),
+        OffsetBuffer::from_lengths(events.iter().map(|event| list(event).len())),
         Arc::new(StructArray::new(
             fields,
             vec![Arc::new(types), Arc::new(values)],
@@ -185,7 +196,7 @@ fn cell(name: &str, column: &ArrayRef, row: usize) -> Result<Value, StagedFileEr
         DataType::Int64 => json!(column.as_primitive::<Int64Type>().value(row)),
         DataType::Timestamp(..) => {
             let unix_ms = column.as_primitive::<TimestampMillisecondType>().value(row);
-            json!(siem_contracts::Timestamp::from_unix_ms(unix_ms).ok())
+            json!(Timestamp::from_unix_ms(unix_ms).ok())
         }
         DataType::List(_) => {
             let entities = column.as_list::<i32>().value(row);

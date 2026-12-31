@@ -13,7 +13,7 @@ use siem_contracts::{
     SupportedClaim, TraceId,
 };
 
-use super::{HOUR_MS, WAIT_MS, World, case, completed, sent, verdict};
+use super::{HOUR_MS, WAIT_MS, World, case, completed, sent, verdict, wants_query};
 use crate::results::QueryResult;
 use crate::{CASE_LIMIT, CaseIntake, Investigator, waiting_case_ids};
 
@@ -55,7 +55,7 @@ impl ModelGateway for RandomModel {
             (0..count).map(|_| random.u32(0..6)).collect::<Vec<_>>()
         };
         let next = match random.u32(0..8) {
-            0..=2 => json!({ "action": "query", "purpose": "", "sql": "SELECT 1" }),
+            0..=2 => wants_query("SELECT 1"),
             3 => json!({ "action": "go_deeper", "reason": "" }),
             4..=5 => {
                 let cause = random

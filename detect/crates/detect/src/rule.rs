@@ -10,14 +10,16 @@ use siem_contracts::{
 use crate::condition::Condition;
 use crate::fields::Fields;
 
-const STARTER_RULES: [&str; 7] = [
+const STARTER_RULES: [&str; 9] = [
     include_str!("../../../rules/aws_cloudtrail_stopped.json"),
     include_str!("../../../rules/aws_root_login_without_mfa.json"),
     include_str!("../../../rules/aws_access_key_created.json"),
     include_str!("../../../rules/aws_account_details_read.json"),
     include_str!("../../../rules/aws_console_login_failed.json"),
     include_str!("../../../rules/google_suspicious_login.json"),
+    include_str!("../../../rules/google_many_failed_logins.json"),
     include_str!("../../../rules/ssh_login_after_failures.json"),
+    include_str!("../../../rules/ssh_many_failed_logins.json"),
 ];
 
 /// What to look for in the events of one source.
@@ -39,7 +41,8 @@ pub struct Rule {
     pub after: Option<Earlier>,
 }
 
-/// What has to happen in the same window before the event that completes a match.
+/// What has to happen in the same window before the event that completes a match. If both conditions are the same,
+/// the rule looks for many events of one kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Earlier {
@@ -47,8 +50,8 @@ pub struct Earlier {
     #[serde(rename = "match")]
     pub counts: Condition,
     /// Events with different values here have nothing to do with each other, and neither has one without a
-    /// value.
-    pub same: Vec<FieldPath>,
+    /// value. Each has all places where the parser can put the value.
+    pub same: Vec<Vec<FieldPath>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -85,18 +88,23 @@ impl Rule {
 
     /// Whether the event completes a match, if enough others came before it.
     pub fn is_completed_by(&self, event: &Event) -> bool {
-        self.role_of(&Fields::of(event)) == Some(EventRole::Completes)
+        let role = self.role_of(&Fields::of(event));
+        role.is_some_and(EventRole::completes)
     }
 
     /// None if the event has nothing to do with the rule.
     pub(crate) fn role_of(&self, fields: &Fields) -> Option<EventRole> {
         if fields.event.source_id != self.source_id {
-            None
-        } else if self.completes.is_met_by(fields) {
-            Some(EventRole::Completes)
-        } else {
-            let counts = &self.after.as_ref()?.counts;
-            counts.is_met_by(fields).then_some(EventRole::Counts)
+            return None;
+        }
+        let completes = self.completes.is_met_by(fields);
+        let after = self.after.as_ref();
+        let counts = after.is_some_and(|after| after.counts.is_met_by(fields));
+        match (completes, counts) {
+            (true, true) => Some(EventRole::CompletesAndCounts),
+            (true, false) => Some(EventRole::Completes),
+            (false, true) => Some(EventRole::Counts),
+            (false, false) => None,
         }
     }
 
@@ -118,12 +126,9 @@ impl Rule {
 impl Earlier {
     /// None if one of the fields has no value.
     pub(crate) fn group_of(&self, fields: &Fields) -> Option<Group> {
-        let values = |field| {
-            let values: Vec<String> = fields
-                .values_at(field)
-                .into_iter()
-                .map(Value::to_string)
-                .collect();
+        let values = |places: &Vec<FieldPath>| {
+            let values = places.iter().flat_map(|place| fields.values_at(place));
+            let values: Vec<String> = values.map(Value::to_string).collect();
             (!values.is_empty()).then_some(values)
         };
         self.same.iter().map(values).collect()

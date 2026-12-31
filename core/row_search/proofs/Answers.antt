@@ -1,0 +1,97 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleOwnership.References use RefValue
+from Rattle.messages.specs use All, Splits, SplitsText, text_bytes
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more, same_text
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+from Rattle.row_search.crate.needs use
+    facts-read_bounds-returns-in_err-highest-goal, facts-read_bounds-returns-then-are_known-gt1-goal,
+    facts-read_each_file-loop-_i-preserved-goal, facts-read_each_file-returns-in_err-file-goal,
+    facts-read_facts-returns-in_err-files-goal, facts-read_facts-returns-then-len-gt0-goal,
+    facts-read_names-loop-_i-preserved-goal, facts-read_names-returns-in_err-name-goal
+from Rattle.row_search.crate.proofs.Bytes use bounds_show_end, files_show_end, name_shows_end, wanted_shows_end
+from Rattle.row_search.specs use
+    BoundsFit, FilesFit, NameFits, ReadsOne, WantedFit, bounds_bytes, files_bytes, name_bytes, wanted_bytes
+
+pub facts-read_names-loop-_i-preserved {𝓁} : facts-read_names-loop-_i-preserved-goal {𝓁}
+facts-read_names-loop-_i-preserved known =
+    let read = subst (SplitsText _) known.in_ok-name.is known.split_text-name.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more name_bytes NameFits name_shows_end _ _ _ _ _ before.1 read.0 before.2 read.1 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub facts-read_names-returns-in_err-name {𝓁} : facts-read_names-returns-in_err-name-goal {𝓁}
+facts-read_names-returns-in_err-name known =
+    let none = subst (SplitsText _) known.in_err-name.is known.split_text-name.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left name_bytes NameFits name_shows_end _ _ _ _ before.1 (grind (before.0, known.loop-_i-test.is)) before.2
+      (λ name rest fits same. none name.now rest fits same)
+
+pub facts-read_each_file-loop-_i-preserved {𝓁} : facts-read_each_file-loop-_i-preserved-goal {𝓁}
+facts-read_each_file-loop-_i-preserved known =
+    let read = subst (ReadsOne bounds_bytes BoundsFit _) known.in_ok-file.is known.read_bounds-file.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more bounds_bytes BoundsFit bounds_show_end _ _ _ _ _ before.1 read.0 before.2 read.1 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub facts-read_each_file-returns-in_err-file {𝓁} : facts-read_each_file-returns-in_err-file-goal {𝓁}
+facts-read_each_file-returns-in_err-file known =
+    let none = subst (ReadsOne bounds_bytes BoundsFit _) known.in_err-file.is known.read_bounds-file.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left bounds_bytes BoundsFit bounds_show_end _ _ _ _ before.1 (grind (before.0, known.loop-_i-test.is)) before.2
+      none
+
+pub facts-read_bounds-returns-in_err-highest {𝓁} : facts-read_bounds-returns-in_err-highest-goal {𝓁}
+facts-read_bounds-returns-in_err-highest known file rest fits same =
+    let first = subst (Splits 1 _) known.in_ok-are_known.is known.split_u8-are_known.ensures.value in
+    let lowest = subst (SplitsText _) known.in_ok-lowest.is known.split_text-lowest.ensures.value in
+    let none = subst (SplitsText _) known.in_err-highest.is known.split_text-highest.ensures.value in
+    let after = same_text known.in_ok-lowest.field-0.0.now file.lowest.now known.in_ok-lowest.field-0.1.now
+          (text_bytes file.highest.now ++ rest) lowest.0 fits.0
+          (grind (first.1.0, lowest.1, same, append_assoc)) in
+    none file.highest.now rest fits.1 after.1
+
+pub facts-read_bounds-returns-then-are_known-gt1 {𝓁} : facts-read_bounds-returns-then-are_known-gt1-goal {𝓁}
+facts-read_bounds-returns-then-are_known-gt1 known file rest fits same =
+    let first = subst (Splits 1 _) known.in_ok-are_known.is known.split_u8-are_known.ensures.value in
+    by_flag file.are_known (grind (first.1.0, first.1.1, same)) known.if-are_known-gt1.is
+  where
+    by_flag : (are_known : Bool) → known.in_ok-are_known.field-0.0 ≡ cond are_known 1 0
+        → 1 < known.in_ok-are_known.field-0.0 → ⊥
+    by_flag true is more = absurd (grind (is, more))
+    by_flag false is more = absurd (grind (is, more))
+
+pub facts-read_facts-returns-in_err-files {𝓁} : facts-read_facts-returns-in_err-files-goal {𝓁}
+facts-read_facts-returns-in_err-files known facts valid same =
+    let wanted = subst (ReadsOne wanted_bytes WantedFit _) known.in_ok-wanted.is known.read_wanted-wanted.ensures.value in
+    let none = subst (ReadsOne files_bytes FilesFit _) known.in_err-files.is known.read_files-files.ensures.value in
+    let after = wanted_shows_end _ facts.wanted _ _ wanted.0 valid.0 (sym wanted.1 ∙ same) in
+    none facts.files [] valid.1 (grind (after.1, append-nil))
+
+pub facts-read_facts-returns-then-len-gt0 {𝓁} : facts-read_facts-returns-then-len-gt0-goal {𝓁}
+facts-read_facts-returns-then-len-gt0 known facts valid same =
+    let wanted = subst (ReadsOne wanted_bytes WantedFit _) known.in_ok-wanted.is known.read_wanted-wanted.ensures.value in
+    let files = subst (ReadsOne files_bytes FilesFit _) known.in_ok-files.is known.read_files-files.ensures.value in
+    let after = wanted_shows_end _ facts.wanted _ _ wanted.0 valid.0 (sym wanted.1 ∙ same) in
+    let left = files_show_end _ facts.files _ [] files.0 valid.1 (sym files.1 ∙ after.1 ∙ sym (append-nil _)) in
+    absurd (grind (left.1, known.if-len-gt0.is, known.len.ensures.value))

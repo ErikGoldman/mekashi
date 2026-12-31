@@ -10,7 +10,21 @@
       "parser_id": "syslog-parser",
       "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "error": "no timestamp",
-      "state": "open"
+      "state": "open",
+      "machine": ""
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "raw_object_id": "raw-1",
+      "record_index": 1,
+      "record_id": "rec-2",
+      "source_id": "syslog",
+      "parser_id": "syslog-parser",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "error": "unlikely time",
+      "state": "open",
+      "machine": "web-1"
     }
   ],
   "invalid": [
@@ -26,7 +40,8 @@
         "parser_id": "syslog-parser",
         "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "error": "no timestamp",
-        "state": "ignored"
+        "state": "ignored",
+        "machine": ""
       }
     },
     {
@@ -41,7 +56,8 @@
         "parser_id": "syslog-parser",
         "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "error": "",
-        "state": "open"
+        "state": "open",
+        "machine": ""
       }
     }
   ]

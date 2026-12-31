@@ -5,6 +5,7 @@
 - **A group is an entity in a window of event time.** Windows start at a multiple of their length, which is 24 hours
   unless the setting says otherwise. An attack across midnight gives two groups. They have one case if they
   share a signal.
+- **A window is at most a year long.** The spec has no limit, and without one a typing error would put everything into one group.
 - **A signal keeps its groups.** They are written down before anything is counted. If the user changes the window, a
   repeated message still counts in the old groups.
 - **A group remembers only some of its signals**, by default the 250 most severe and the 250 newest ones. Before it
@@ -24,8 +25,7 @@
 - **The model sees rules, times, severities, counts and entities, and no logs.** It sees at most 50 signals, the most
   severe first. All of that is marked as untrusted, because an attacker chooses names. One question costs at most $1.
 - **A paid question without an answer is not repeated** until the group changes. The group stays visible as not reviewed.
-- **A common entity counts half**, such as the shared address of a gateway. A person marks it with a record in the
-  key-value store.
+- **A common entity counts half**, such as the shared address of a gateway. A person marks it on the page.
 - **A person's verdict closes a case, and new signals open it again.** The proved program `core/case_status` decides that. The
   verdict names how many changes the person saw. If the case has changed since, the verdict is kept and closes nothing.
 - **Any of the four verdicts closes a case**, also "undetermined". The history has them all, and the case has the newest.

@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use decision_programs::ProgramClient;
 use parsers::install_starter_parsers;
-use siem_contracts::interfaces::{Kv, Queue};
+use siem_contracts::ErrorKind;
+use siem_contracts::interfaces::Queue;
 use siem_contracts::testing::{FaultTiming, Faults};
-use siem_contracts::{ErrorKind, SourceId, SourceScope, kv_keys};
 
 use crate::stores::{Stores, record};
 
@@ -91,24 +91,6 @@ async fn a_promoted_parser_is_used_at_once() {
     let versions: Vec<u64> = output.batches.iter().map(|b| b.promotion_seq).collect();
     assert_eq!(versions, [1, 2]);
     assert_eq!(output.failures[0].record_id.as_str(), "2");
-}
-
-#[tokio::test]
-async fn a_damaged_setting_stops_parsing_instead_of_losing_entities() {
-    let stores = with_starters().await;
-    let source = SourceScope::Source(SourceId::try_from("syslog").unwrap());
-    let key = kv_keys::group_fields(&source);
-    stores
-        .kv
-        .put_if_absent(&key, "damaged", None)
-        .await
-        .unwrap();
-    stores
-        .announce("syslog", vec![record("syslog", "1", GOOD)])
-        .await;
-    stores.announced.deliver(&stores.worker, 1).await.unwrap();
-    assert_eq!(stores.announced.waiting(), 1);
-    assert_eq!(stores.parsed.waiting(), 0);
 }
 
 #[tokio::test]

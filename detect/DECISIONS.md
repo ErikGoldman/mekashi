@@ -7,12 +7,17 @@
   before it in the same window. There is no code in a rule, so an AI can write one safely later.
 - **A Sigma rule is translated when a person saves it.** The original text is kept beside it, so that it can be changed.
 - **A Sigma rule is taken over as a whole or refused** with the reason. One that lost a part would look for something else
-  without telling anybody. Regular expressions, address ranges, words anywhere in a log, counts and time frames are refused.
+  without telling anybody. Regular expressions, address ranges, words anywhere in a log and the old way to count are refused. Of the
+  correlations, only `event_count` with a lower limit is taken over, because our rules can say nothing else.
 - **`sigma/` says where the fields of a log are in our events**, one file for each kind of log. A field that the parser does
   not know keeps its name under `unmapped`. If a starter parser changes, its file must change too, and a test compares them.
-- **Each detector message reads the rules anew**, after the events of its raw file. The proof needs this order.
+- **Each batch reads the rules anew**, after the events of all its raw files and before any window. The proof needs this
+  order. `src/look.rs` keeps it, and reads all raw files at once, and each window once for the whole batch.
 - **A changed rule gets the next version, and no rule can be deleted**, only switched off. Otherwise a version could mean two
   things, and the ID of a signal would too.
+- **A trial runs the detector's proved program**, with services that only note what it finds. So a trial cannot differ from
+  what happens later, and nothing in Rust says a second time what a match is.
+- **A counting rule looks at one day at most**, because a trial does.
 - **A rule with more than 100 matches in the last 24 hours is not saved.** Each match is a signal, and too many would hide the
   others. The number is a first guess.
 - **No rules of others come with this**, because the public collection has a licence of its own.
@@ -26,7 +31,11 @@
   that nobody stored, if a late event changes the match between two tries.
 - **Mandatory alerts go out first**, for all matches of the message.
 - **A person lists who should send logs**, as an `ExpectedSender`: a machine, or any log of a source. The spec leaves
-  open which inventory comes first. An import can write the same records later.
+  open which inventory comes first, so the import takes what each of them can export: a list of names. A program that reads
+  a certain inventory can call `import_inventory` with the same list.
+- **An import retires nobody.** It says who is watched and not in the list. A list can be incomplete, and an attacker could
+  take a machine out of it. It also never resets how long a machine has been silent.
+- **One bad line refuses the whole list**, because a table with other columns would give wrong names.
 - **Silence is measured by arrival**, and not by the time in a log, because the clock of a machine can be wrong. The
   arrival comes from Ingest's count of the raw file that has the log.
 - **A silence is stored before its signal is sent.** Its two times are part of the signal's ID, so a check that is
@@ -39,3 +48,18 @@
   it. A stronger one would start an investigation each week for everybody who often forgets a password.
 - **It names no events**, because it is about signals. The local page says how many there were.
 - **A signal names at most 1,000 events**, the newest ones before the match. It does not say if there were more.
+- **The query leaves out events that no rule can use** (`event_filter.rs`). Otherwise one failed login makes the detector read
+  every log line of that hour. The filter only says what surely cannot match: a missing field, a list, a wildcard, "not" and
+  "exists" all let an event through, and the rules look at it again. A test compares both with the real query engine.
+- **The new events of a batch are read with up to four queries side by side**, three raw files in each. One query after the other
+  could not follow a busy source.
+- **A machine is never up to date if even its newest log is old in every hour** in which it sends something. One current hour
+  is enough to leave it alone, so a machine that was offline is not reported once it has caught up. V43 decides.
+- **The gaps also say what is likely wrong**: a gap that never changes is a clock or a time zone, one that grows is a machine
+  that writes faster than it sends, and one that changes is a machine that collects logs and sends them later.
+- **This is an alert of low severity and no signal.** Nobody attacked. But rules can be blind there, so people must know. One
+  source gives at most one alert in 24 hours, because one mistake often makes many machines late. The alert only says how
+  many there are, and the page names them.
+- **If the source is late as a whole, its machines are not listed.** There is one thing to repair.
+- **The time in the log counts, even if the event has the time of arrival.** Otherwise every machine of such a source would
+  look current.

@@ -13,18 +13,37 @@ use siem_contracts::{AlertKind, RawObjectRef, RawObjectStatus, SourceId, kv_keys
 use crate::promotion::{USELESS, versions_of};
 use crate::{MINUTE_MS, SOURCES, World, source};
 
-const MAX_QUESTIONS: usize = 3;
+/// To the author. The reviewer gets at most as many.
+const MAX_QUESTIONS: usize = 4;
 
 pub fn is_about_a_parser(question: &Question) -> bool {
     question.output_schema["properties"].get("answer").is_some()
+}
+
+pub fn is_a_parser_review(question: &Question) -> bool {
+    question.output_schema["properties"].get("review").is_some()
+}
+
+/// Of a model that is as moody as the author. The same question has the same answer.
+pub fn opinion(question: &Question) -> Value {
+    let review = match choice(question, 6) {
+        0 => json!({ "action": "something else" }),
+        1 | 2 => json!({ "action": "object", "objections": ["I do not like it"] }),
+        3 => json!({ "action": "agree", "confidence": "low", "remarks": "" }),
+        _ => json!({ "action": "agree", "confidence": "high", "remarks": "" }),
+    };
+    json!({ "review": review })
+}
+
+fn choice(question: &Question, choices: u8) -> u8 {
+    sha256(question.data.as_bytes()).as_bytes()[0] % choices
 }
 
 /// Does everything that a real model could do, also what it should not. The same question has the same answer.
 pub fn proposed_parser(question: &Question) -> Value {
     let syslog = STARTER_PARSERS.iter().find(|it| it.source_id == "syslog");
     let good = format!("# Repaired\n{}", syslog.unwrap().program);
-    let choice = sha256(question.data.as_bytes()).as_bytes()[0] % 8;
-    let answer = match choice {
+    let answer = match choice(question, 8) {
         0 => json!({ "action": "give_up", "reason": "it is no log" }),
         1 => json!({ "action": "something else" }),
         2 => proposal("this does not compile", "1.3.0"),
@@ -40,7 +59,7 @@ fn proposal(program: &str, version: &str) -> Value {
         let field = json!({ "event": 0, "path": "ocsf.metadata.version", "value": version });
         json!({ "sample": sample, "events": 1, "fields": [field] })
     });
-    json!({ "action": "propose", "program": program, "expectations": expectations })
+    json!({ "action": "propose", "program": program, "expectations": expectations, "answer_to_reviewer": "" })
 }
 
 async fn unread_logs(world: &World, source_id: &SourceId) -> Option<(UnreadLogs, SourceCondition)> {
@@ -76,12 +95,17 @@ pub async fn check_repairs(world: &World) {
             None => assert!(!has_unread, "the unread logs of {name} are forgotten"),
             Some((unread, _)) => {
                 assert!(unread.causes.iter().all(|cause| cause.given_up.is_some()));
-                assert!(heard(format!("Some logs of {name} cannot be read")));
+                let cannot = heard(format!("Some logs of {name} cannot be read"))
+                    || heard(format!(
+                        "Some logs of {name} have a time that cannot be right"
+                    ));
+                let waits = heard(format!("A new parser for {name} waits for you"));
+                assert!(cannot || waits, "nobody knows that {name} needs a person");
             }
         }
         let versions = versions_of(&*world.kv, &source_id).await;
         if versions.iter().any(|it| it.written_by_ai == Some(true)) {
-            assert!(heard(format!("{name} has a new parser")));
+            assert!(heard(format!("{name} has a new version of its parser")));
             let tests = parser_tests(&*world.kv, &source_id).await.unwrap();
             assert!(!tests.is_empty(), "a repair of {name} kept no test");
         }

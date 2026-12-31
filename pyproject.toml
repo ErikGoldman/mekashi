@@ -31,7 +31,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
+exclude = ["^target/"]
 
 [[tool.mypy.overrides]]
-module = ["pyarrow.*"]
+module = ["boto3.*", "pyarrow.*"]
 ignore_missing_imports = true

@@ -27,5 +27,5 @@
 
 | Missing | Waits for |
 | --- | --- |
-| Examples with known answers, to compare models | A person who knows the right answers |
+| Scores of a real model for the 50 incidents in `verify` | A person who agrees to their root causes, a key and a budget |
 | Fast queries over months of events | The value index (H) |

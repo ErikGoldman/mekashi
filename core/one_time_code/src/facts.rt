@@ -1,0 +1,33 @@
+use messages::split_u64;
+
+/// The question. `CodeFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub now: u64,
+    pub expires_at: u64,
+    pub is_used: bool,
+    pub is_right: bool,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (now, bytes) = split_u64(bytes)?;
+    let (expires_at, bytes) = split_u64(bytes)?;
+    let (is_used, bytes) = read_flag(bytes)?;
+    let (is_right, bytes) = read_flag(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { now, expires_at, is_used, is_right })
+}
+
+fn read_flag(bytes: &[u8]) -> Option<(bool, &[u8])>
+    ensures { specs.ReadsOne specs.flag_bytes specs.AnyFlag bytes.now result }
+{
+    let (flag, rest) = bytes.split_first()?;
+    if *flag > 1 {
+        return None;
+    }
+    Some((*flag == 1, rest))
+}

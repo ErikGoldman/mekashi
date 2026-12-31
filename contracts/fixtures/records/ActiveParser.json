@@ -5,7 +5,25 @@
       "source_id": "syslog",
       "parser_id": "syslog-parser",
       "promotion_seq": 1,
-      "program": "[]"
+      "program": "[]",
+      "settings": {
+        "group_fields": [
+          {
+            "field": "src_endpoint.ip",
+            "entity_type": "ip"
+          }
+        ],
+        "indexed_places": [
+          {
+            "field": "src_endpoint.ip",
+            "index_type": "ip",
+            "comparison": "ip"
+          }
+        ],
+        "max_hours_late": 168,
+        "max_minutes_ahead": 10,
+        "otherwise": "fail"
+      }
     },
     {
       "schema_version": 1,
@@ -14,7 +32,27 @@
       "promotion_seq": 4,
       "program": "[]",
       "promoted_at": "2026-01-15T10:00:00.000Z",
-      "restores": 2
+      "promoted_by": "alex",
+      "restores": 2,
+      "settings": {
+        "group_fields": [
+          {
+            "field": "src_endpoint.ip",
+            "entity_type": "ip"
+          }
+        ],
+        "indexed_places": [
+          {
+            "field": "src_endpoint.ip",
+            "index_type": "ip",
+            "comparison": "ip"
+          }
+        ],
+        "max_hours_late": 168,
+        "max_minutes_ahead": 10,
+        "otherwise": "fail"
+      },
+      "only_settings_changed": true
     },
     {
       "schema_version": 1,
@@ -22,7 +60,25 @@
       "parser_id": "syslog-parser",
       "promotion_seq": 2,
       "program": "[]",
-      "written_by_ai": true
+      "written_by_ai": true,
+      "settings": {
+        "group_fields": [
+          {
+            "field": "src_endpoint.ip",
+            "entity_type": "ip"
+          }
+        ],
+        "indexed_places": [
+          {
+            "field": "src_endpoint.ip",
+            "index_type": "ip",
+            "comparison": "ip"
+          }
+        ],
+        "max_hours_late": 168,
+        "max_minutes_ahead": 10,
+        "otherwise": "fail"
+      }
     }
   ],
   "invalid": [
@@ -33,7 +89,25 @@
         "source_id": "syslog",
         "parser_id": "syslog-parser",
         "promotion_seq": 1,
-        "program": ""
+        "program": "",
+        "settings": {
+          "group_fields": [
+            {
+              "field": "src_endpoint.ip",
+              "entity_type": "ip"
+            }
+          ],
+          "indexed_places": [
+            {
+              "field": "src_endpoint.ip",
+              "index_type": "ip",
+              "comparison": "ip"
+            }
+          ],
+          "max_hours_late": 168,
+          "max_minutes_ahead": 10,
+          "otherwise": "fail"
+        }
       }
     },
     {
@@ -43,7 +117,25 @@
         "source_id": "syslog",
         "parser_id": "syslog-parser",
         "promotion_seq": 0,
-        "program": "[]"
+        "program": "[]",
+        "settings": {
+          "group_fields": [
+            {
+              "field": "src_endpoint.ip",
+              "entity_type": "ip"
+            }
+          ],
+          "indexed_places": [
+            {
+              "field": "src_endpoint.ip",
+              "index_type": "ip",
+              "comparison": "ip"
+            }
+          ],
+          "max_hours_late": 168,
+          "max_minutes_ahead": 10,
+          "otherwise": "fail"
+        }
       }
     },
     {
@@ -54,7 +146,35 @@
         "parser_id": "syslog-parser",
         "promotion_seq": 2,
         "program": "[]",
-        "restores": 0
+        "restores": 0,
+        "settings": {
+          "group_fields": [
+            {
+              "field": "src_endpoint.ip",
+              "entity_type": "ip"
+            }
+          ],
+          "indexed_places": [
+            {
+              "field": "src_endpoint.ip",
+              "index_type": "ip",
+              "comparison": "ip"
+            }
+          ],
+          "max_hours_late": 168,
+          "max_minutes_ahead": 10,
+          "otherwise": "fail"
+        }
+      }
+    },
+    {
+      "why": "no settings",
+      "value": {
+        "schema_version": 1,
+        "source_id": "syslog",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 1,
+        "program": "[]"
       }
     }
   ]

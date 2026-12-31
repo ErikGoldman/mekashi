@@ -1,0 +1,27 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_list
+from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
+from Rattle.number_list.specs use NumberFits, NumbersFit, number_bytes, numbers_bytes
+
+pub number_shows_end : ShowsEnd number_bytes NumberFits
+number_shows_end a b r s fit_a fit_b same = same_u64 a b r s fit_a fit_b same
+
+-- The bytes of a list tell where it ends, so a question has one meaning.
+pub same_numbers : (a b r s : List ℕ) → NumbersFit a → NumbersFit b → numbers_bytes a ++ r ≡ numbers_bytes b ++ s
+    → (a ≡ b) × (r ≡ s)
+same_numbers a b r s fit_a fit_b same =
+    let count = same_u32 (length a) (length b) _ _ fit_a.0 fit_b.0
+          (grind (same, append_assoc)) in
+    same_list number_bytes NumberFits number_shows_end a b r s fit_a.1 fit_b.1 count.0 count.1

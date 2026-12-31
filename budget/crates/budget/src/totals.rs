@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use siem_contracts::decisions::SpendTotals;
 use siem_contracts::interfaces::{Kv, KvKey};
-use siem_contracts::settings::{all_records, find_record, find_with_version, save_record};
-use siem_contracts::{BudgetScope, BudgetSetting, Result, kv_keys};
+use siem_contracts::settings::{all_records, find_record, find_with_version};
+use siem_contracts::{BudgetScope, BudgetSetting, Result, SettingEditor, SettingName, kv_keys};
 
 const TOTALS: &str = "spent";
 
@@ -54,8 +54,9 @@ pub async fn budgets(kv: &dyn Kv) -> Result<Vec<BudgetStatus>> {
 }
 
 /// The last one to save wins. It counts from the next cost on.
-pub async fn save_budget(kv: &dyn Kv, setting: &BudgetSetting) -> Result<()> {
-    save_record(kv, &kv_keys::budget(&setting.scope), setting).await
+pub async fn save_budget(editor: &SettingEditor<'_>, setting: &BudgetSetting) -> Result<()> {
+    let key = kv_keys::budget(&setting.scope);
+    editor.save(SettingName::Budget, &key, setting).await
 }
 
 pub(crate) async fn read_setting(

@@ -1,5 +1,6 @@
 use findings::{Finding, read_finding};
-use messages::{split_u32, split_u64};
+use messages::split_u64;
+use number_list::split_numbers;
 
 /// The question. `VolumeFacts` in the Rust crate `siem-contracts` describes the fields.
 #[derive(Drop)]
@@ -31,27 +32,7 @@ pub fn read_facts(bytes: &[u8]) -> Option<Facts>
 fn read_past(bytes: &[u8]) -> Option<(Vec<u64>, Option<Finding>)>
     ensures { specs.ReadsPast bytes.now result }
 {
-    let (count, bytes) = split_u32(bytes)?;
-    let (usual, bytes) = read_counts(count, bytes)?;
+    let (usual, bytes) = split_numbers(bytes)?;
     let finding = read_finding(bytes)?;
     Some((usual, finding))
-}
-
-fn read_counts(count: u32, bytes: &[u8]) -> Option<(Vec<u64>, &[u8])>
-    ensures { specs.ReadsList specs.number_bytes specs.NumberFits count bytes.now result }
-{
-    let mut all = Vec::new();
-    let mut rest = bytes;
-    for _i in 0..count {
-        let (number, after) = read_number(rest)?;
-        all.push(number);
-        rest = after;
-    }
-    Some((all, rest))
-}
-
-fn read_number(bytes: &[u8]) -> Option<(u64, &[u8])>
-    ensures { specs.ReadsOne specs.number_bytes specs.NumberFits bytes.now result }
-{
-    split_u64(bytes)
 }

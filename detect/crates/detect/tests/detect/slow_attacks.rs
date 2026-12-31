@@ -135,6 +135,16 @@ async fn enough_weak_signals_raise_one_signal_that_everybody_gets() {
     assert_eq!(rows[0].entity_value.as_str(), "enough");
 }
 
+/// Whoever attacks can choose the name in the log.
+#[tokio::test]
+async fn a_very_long_name_hides_nobody() {
+    let long = "x".repeat(5_000);
+    let world = World::with(&[suspect(&long, 5, 3), suspect("other", 5, 3)]);
+    world.look_every_day(2).await;
+    let signals: Vec<Signal> = sent(&world.signals).await;
+    assert_eq!(about(&signals), ["other", &long]);
+}
+
 #[tokio::test]
 async fn an_entity_raises_at_most_one_signal_a_week() {
     let world = World::with(&[suspect("a", 5, 3), suspect("b", 9, 9)]);

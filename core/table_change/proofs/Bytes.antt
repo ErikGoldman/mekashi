@@ -1,0 +1,53 @@
+-- The bytes of a question can be taken apart in only one way.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_list
+from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.table_change.specs use
+    Facts, FitsU64, IsRequest, Manifest, ManifestFits, ManifestsFit, Numbers, NumbersFit, SnapshotsFit, facts_bytes,
+    manifest_bytes, manifests_bytes, numbers_bytes, numbers_of, snapshots_bytes, u64_bytes
+
+pub snapshot_shows_end : ShowsEnd u64_bytes FitsU64
+snapshot_shows_end a b r s fit_a fit_b same = same_u64 a b r s fit_a fit_b same
+
+pub manifest_shows_end : ShowsEnd manifest_bytes ManifestFits
+manifest_shows_end a b r s fit_a fit_b same = grind (fit_a, fit_b, same, append_assoc)
+
+pub numbers_show_end : ShowsEnd numbers_bytes NumbersFit
+numbers_show_end a b r s fit_a fit_b same = grind (fit_a, fit_b, same, append_assoc)
+
+pub snapshots_show_end : ShowsEnd snapshots_bytes SnapshotsFit
+snapshots_show_end a b r s fit_a fit_b same =
+    let count = same_u32 (length a) (length b) (all_bytes u64_bytes a ++ r) (all_bytes u64_bytes b ++ s) fit_a.0 fit_b.0
+          (grind (same, append_assoc)) in
+    same_list u64_bytes FitsU64 snapshot_shows_end a b r s fit_a.1 fit_b.1 count.0 count.1
+
+pub manifests_show_end : ShowsEnd manifests_bytes ManifestsFit
+manifests_show_end a b r s fit_a fit_b same =
+    let count = same_u32 (length a) (length b) (all_bytes manifest_bytes a ++ r) (all_bytes manifest_bytes b ++ s)
+          fit_a.0 fit_b.0 (grind (same, append_assoc)) in
+    same_list manifest_bytes ManifestFits manifest_shows_end a b r s fit_a.1 fit_b.1 count.0 count.1
+
+-- A message has one meaning. So `IsRight` cannot allow both of two answers.
+pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)
+    → IsRequest message first a → IsRequest message second b → (first ≡ second) × (a ≡ b)
+same_facts _ first second a b left right =
+    let id = same_u64 first second (facts_bytes a) (facts_bytes b) left.0 right.0 (grind (left.2, right.2)) in
+    let numbers = numbers_show_end (numbers_of a) (numbers_of b) _ _ left.1.0 right.1.0 id.1 in
+    let snapshots = snapshots_show_end a.snapshots b.snapshots _ _ left.1.1 right.1.1 numbers.1 in
+    let manifests = manifests_show_end a.manifests b.manifests [] [] left.1.2 right.1.2
+          (grind (snapshots.1, append-nil)) in
+    (id.0, grind (numbers.0, snapshots.0, manifests.0))

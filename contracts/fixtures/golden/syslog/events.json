@@ -10,6 +10,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:01.000Z",
+    "received_at": "2026-01-15T12:00:31.000Z",
     "ocsf": {
       "category_uid": 0,
       "class_uid": 0,
@@ -34,6 +35,12 @@
         "value": "web-1.example.com"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      }
+    ],
     "unmapped": {
       "facility": 9,
       "severity": 6,
@@ -52,6 +59,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:10.050Z",
+    "received_at": "2026-01-15T12:00:31.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -92,6 +100,20 @@
         "value": "deploy"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
     "unmapped": {
       "facility": 4,
       "severity": 6,
@@ -110,6 +132,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:14.150Z",
+    "received_at": "2026-01-15T12:00:31.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -150,6 +173,20 @@
         "value": "deploy"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
     "unmapped": {
       "facility": 4,
       "severity": 6,
@@ -168,6 +205,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:18.250Z",
+    "received_at": "2026-01-15T12:00:31.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -208,6 +246,20 @@
         "value": "deploy"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
     "unmapped": {
       "facility": 4,
       "severity": 6,
@@ -226,6 +278,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:22.350Z",
+    "received_at": "2026-01-15T12:00:31.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -266,6 +319,20 @@
         "value": "deploy"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
     "unmapped": {
       "facility": 4,
       "severity": 6,
@@ -284,6 +351,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:26.450Z",
+    "received_at": "2026-01-15T12:00:31.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -324,6 +392,20 @@
         "value": "deploy"
       }
     ],
+    "indexed_values": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
     "unmapped": {
       "facility": 4,
       "severity": 6,
@@ -342,6 +424,7 @@
     "parser_id": "syslog-parser",
     "promotion_seq": 1,
     "event_time": "2026-01-15T12:00:42.900Z",
+    "received_at": "2026-01-15T12:00:44.000Z",
     "ocsf": {
       "category_uid": 3,
       "class_uid": 3002,
@@ -369,6 +452,20 @@
       }
     },
     "entities": [
+      {
+        "type": "hostname",
+        "value": "web-1.example.com"
+      },
+      {
+        "type": "ip",
+        "value": "203.0.113.200"
+      },
+      {
+        "type": "user",
+        "value": "deploy"
+      }
+    ],
+    "indexed_values": [
       {
         "type": "hostname",
         "value": "web-1.example.com"

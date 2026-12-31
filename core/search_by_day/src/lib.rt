@@ -1,0 +1,5 @@
+//! What a query finds that reads only the files of some days. `specs/Lib.antt` says what it reads, and `lemmas/` proves
+//! that it finds the same as one that reads everything. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

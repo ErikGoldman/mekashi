@@ -1,12 +1,15 @@
 //! Sigma is a common format for detection rules (https://sigmahq.io). A rule is taken over as a whole or not at all, because
 //! one that lost a part would look for something else without telling anybody.
 
+mod correlation;
 mod expression;
 mod log_source;
 
 use std::collections::BTreeMap;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use siem_contracts::identity::sha256;
 use siem_contracts::{Id, NonEmptyText, Severity};
@@ -14,12 +17,14 @@ use siem_contracts::{Id, NonEmptyText, Severity};
 use crate::Rule;
 use crate::condition::{Condition, Test};
 use crate::pattern::Pattern;
+use correlation::{Counting, read_counting};
 use expression::Expression;
 use log_source::{LogSource, LogSourceName};
 
 const MAX_BYTES: usize = 64_000;
-/// Each event that matches is a signal of its own, so the window only has to be the same each time.
-const WINDOW_SECONDS: u32 = 60;
+/// Of a rule that counts nothing. Each event that matches is a signal of its own, so the window only has to be the
+/// same each time.
+const WINDOW_SECONDS: NonZeroU32 = NonZeroU32::new(60).expect("it is not zero");
 
 #[derive(Debug, thiserror::Error)]
 pub enum NotImported {
@@ -39,11 +44,18 @@ pub enum NotImported {
 
 type Result<T> = std::result::Result<T, NotImported>;
 
+/// What the outermost part of a rule says about all of it.
 #[derive(Deserialize)]
-struct SigmaRule {
+struct Heading {
     title: NonEmptyText,
     id: Option<Id>,
     level: Option<Severity>,
+}
+
+#[derive(Deserialize)]
+struct Search {
+    id: Option<String>,
+    name: Option<String>,
     logsource: LogSourceName,
     detection: Map<String, Value>,
 }
@@ -53,26 +65,61 @@ pub fn read_sigma_rule(text: &str) -> Result<Rule> {
     if text.len() > MAX_BYTES {
         return Err(NotImported::TooLarge);
     }
-    let sigma: SigmaRule =
-        serde_saphyr::from_str(text).map_err(|error| NotImported::Form(error.to_string()))?;
-    let log_source = LogSource::named(&sigma.logsource)?;
-    let id = match &sigma.id {
+    let documents: Vec<Value> = serde_saphyr::from_multiple(text).map_err(wrong_form)?;
+    let is_correlation = |document: &Value| document.get("correlation").is_some();
+    let (mut correlations, mut searches): (Vec<_>, Vec<_>) =
+        documents.into_iter().partition(is_correlation);
+    match (correlations.pop(), searches.pop()) {
+        _ if !correlations.is_empty() || !searches.is_empty() => {
+            Err(not_supported("several rules at once"))
+        }
+        (_, None) => Err(NotImported::Form("it says nothing to look for".to_owned())),
+        (correlation, Some(search)) => read_rule(correlation, search),
+    }
+}
+
+fn read_rule(correlation: Option<Value>, search: Value) -> Result<Rule> {
+    let outermost = correlation.as_ref().unwrap_or(&search);
+    let Heading { title, id, level } = read(outermost.clone())?;
+    let search: Search = read(search)?;
+    let source = LogSource::named(&search.logsource)?;
+    let severity = level.ok_or(NotImported::NoLevel)?;
+    let completes = read_detection(search.detection.clone(), &source)?;
+    let counting = correlation
+        .map(|document| read_counting(document, &search, completes.clone(), &source))
+        .transpose()?;
+    let (window_seconds, after) = match counting {
+        Some(Counting {
+            window_seconds,
+            after,
+        }) => (window_seconds, Some(after)),
+        None => (WINDOW_SECONDS, None),
+    };
+    let id = match &id {
         Some(id) => id.to_string(),
-        None => sha256(sigma.title.as_bytes()).as_str()[..32].to_owned(),
+        None => sha256(title.as_bytes()).as_str()[..32].to_owned(),
     };
     Ok(Rule {
         rule_id: format!("sigma_{id}")
             .parse()
             .map_err(|_| NotImported::Form("its ID is too long".to_owned()))?,
-        rule_version: 1.try_into().expect("it is not zero"),
-        severity: sigma.level.ok_or(NotImported::NoLevel)?,
-        completes: read_detection(sigma.detection, &log_source)?,
-        source_id: log_source.source_id,
-        title: sigma.title,
+        rule_version: NonZeroU64::MIN,
+        title,
+        source_id: source.source_id,
+        severity,
         mandatory_alert: false,
-        window_seconds: WINDOW_SECONDS.try_into().expect("it is not zero"),
-        after: None,
+        window_seconds,
+        completes,
+        after,
     })
+}
+
+fn read<T: DeserializeOwned>(document: Value) -> Result<T> {
+    serde_json::from_value(document).map_err(wrong_form)
+}
+
+fn wrong_form(error: impl std::fmt::Display) -> NotImported {
+    NotImported::Form(error.to_string())
 }
 
 fn read_detection(mut detection: Map<String, Value>, source: &LogSource) -> Result<Condition> {

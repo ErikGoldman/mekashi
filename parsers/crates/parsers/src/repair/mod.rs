@@ -1,9 +1,10 @@
-//! Repairs parsers. When a parser cannot read some logs, a model proposes another one, and it goes live only if it
-//! passes the checks that every parser must pass.
+//! Repairs parsers. When a parser cannot read some logs, a model proposes another one. If it passes the checks that every
+//! parser must pass, a second model reviews it. Then it goes live, or it waits for a person.
 
 mod proposal;
 mod question;
 mod repair_services;
+mod review;
 mod unread;
 
 use std::sync::Arc;

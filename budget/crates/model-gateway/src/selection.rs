@@ -45,5 +45,6 @@ pub fn task(task: ModelTask) -> Task {
         ModelTask::InvestigateSimple => Task::InvestigateSimple,
         ModelTask::InvestigateComplex => Task::InvestigateComplex,
         ModelTask::DraftAlertPayload => Task::DraftAlertPayload,
+        ModelTask::ParserReview => Task::ParserReview,
     }
 }

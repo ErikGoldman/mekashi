@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use siem_contracts::decisions::{self, EventRole};
 use siem_contracts::{Event, Result, TimeWindow, TraceId};
 
-use crate::StoredEvents;
 use crate::fields::Fields;
+use crate::look::Windows;
 use crate::rule::{Earlier, Group, Rule};
 
 /// Events that belong together for one rule, with at least one new event among them.
@@ -27,25 +27,46 @@ impl Candidate {
 
 /// What the rules have to look at because of new events. A retry finds the same if no other event came.
 pub(crate) async fn find_candidates(
-    rules: &[Rule],
+    windows: &mut Windows<'_>,
     new: &[Event],
-    stored: &dyn StoredEvents,
     trace_id: &TraceId,
 ) -> Result<Vec<Candidate>> {
     let new: Vec<_> = new.iter().map(|event| (Fields::of(event), event)).collect();
     let mut candidates = Vec::new();
-    for rule in rules {
+    for rule in &windows.rules.clone() {
         let Some(after) = &rule.after else {
             candidates.extend(single_events(rule, &new));
             continue;
         };
         for (window, groups) in changed_groups(rule, after, &new) {
             let source_id = &rule.source_id;
-            let events = stored.in_window(source_id, &window, trace_id).await?;
-            candidates.extend(events_of_groups(rule, after, &window, groups, &events));
+            let events = windows.events_in(source_id, &window, trace_id).await?;
+            candidates.extend(events_of_groups(rule, after, &window, groups, events));
         }
     }
     Ok(candidates)
+}
+
+/// What a rule finds in these events alone.
+pub(crate) fn candidates_among(rule: &Rule, events: &[Event]) -> Vec<Candidate> {
+    let fields: Vec<_> = events
+        .iter()
+        .map(|event| (Fields::of(event), event))
+        .collect();
+    let Some(after) = &rule.after else {
+        return single_events(rule, &fields);
+    };
+    let mut by_window: BTreeMap<TimeWindow, Vec<Event>> = BTreeMap::new();
+    for event in events {
+        if let Some(window) = rule.window_of(&event.event_time) {
+            by_window.entry(window).or_default().push(event.clone());
+        }
+    }
+    let changed = changed_groups(rule, after, &fields).into_iter();
+    let candidates = changed.flat_map(|(window, groups)| {
+        events_of_groups(rule, after, &window, groups, &by_window[&window])
+    });
+    candidates.collect()
 }
 
 fn single_events(rule: &Rule, new: &[(Fields, &Event)]) -> Vec<Candidate> {

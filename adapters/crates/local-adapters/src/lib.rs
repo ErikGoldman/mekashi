@@ -1,15 +1,15 @@
 //! The portable interfaces on one machine: blobs are files, and everything else is in one SQLite
-//! database. Every write survives a killed process.
+//! database, except the list of the Iceberg tables. Every write survives a killed process.
 
 mod blobs;
-mod clock;
+mod catalog;
 mod database;
 mod kv;
 mod queue;
 mod secrets;
 
 pub use blobs::LocalBlobStore;
-pub use clock::SystemClock;
+pub use catalog::tables_in;
 pub use database::LocalDatabase;
 pub use kv::LocalKv;
 pub use queue::{LocalQueue, MessageState, QueueCounts, QueueSettings, StoredMessage};

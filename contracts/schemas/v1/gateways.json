@@ -75,6 +75,10 @@
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "gateways.json#/$defs/Microusd"
+        },
+        "not_by": {
+          "description": "The model_id of a model that may not answer, because it wrote what this call reviews.",
+          "$ref": "common.json#/$defs/NonEmptyText"
         }
       }
     },
@@ -84,9 +88,13 @@
         {
           "title": "ModelCompleted",
           "type": "object",
-          "required": ["outcome", "output", "cost_microusd"],
+          "required": ["outcome", "model_id", "output", "cost_microusd"],
           "properties": {
             "outcome": { "type": "string", "const": "completed" },
+            "model_id": {
+              "description": "What the provider calls the model that answered.",
+              "$ref": "common.json#/$defs/NonEmptyText"
+            },
             "output": {
               "type": "object",
               "additionalProperties": true
@@ -126,9 +134,14 @@
           "description": "One read-only statement in DuckDB's dialect. Storage translates it for the large engines.",
           "$ref": "common.json#/$defs/NonEmptyText"
         },
-        "about": {
-          "description": "If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.",
-          "$ref": "common.json#/$defs/Entity"
+        "having": {
+          "description": "If it is not empty, `events_current` and `stored_events` have only the events with at least one of these among their `indexed_values`. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the value in it, the older event is there.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "window": {
+          "description": "If it is there, `events_current` and `stored_events` have only the events whose `event_time` is in it. The query then reads only the files of these days. If a newer parser found a time on another day in a record, the older event is there until the next search for such copies.",
+          "$ref": "common.json#/$defs/TimeWindow"
         },
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",

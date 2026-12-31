@@ -1,0 +1,72 @@
+use messages::{split_u32, split_u64};
+
+/// The question. `MergeFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts {
+    pub limits: Limits,
+    pub files: Vec<File>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub small_bytes: u64,
+    pub most_bytes: u64,
+    pub least_files: u32,
+}
+
+/// The files of one partition have the same number.
+#[derive(Clone, Copy)]
+pub struct File {
+    pub partition: u32,
+    pub bytes: u64,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (limits, bytes) = read_limits(bytes)?;
+    let files = read_files(bytes)?;
+    Some(Facts { limits, files })
+}
+
+fn read_limits(bytes: &[u8]) -> Option<(Limits, &[u8])>
+    ensures { specs.ReadsOne specs.limits_bytes specs.LimitsFit bytes.now result }
+{
+    let (small_bytes, bytes) = split_u64(bytes)?;
+    let (most_bytes, bytes) = split_u64(bytes)?;
+    let (least_files, bytes) = split_u32(bytes)?;
+    Some((Limits { small_bytes, most_bytes, least_files }, bytes))
+}
+
+/// The last part of the question.
+fn read_files(bytes: &[u8]) -> Option<Vec<File>>
+    ensures { specs.ReadsFiles bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    let (files, rest) = read_each_file(count, bytes)?;
+    if rest.len() > 0 {
+        return None;
+    }
+    Some(files)
+}
+
+fn read_each_file(count: u32, bytes: &[u8]) -> Option<(Vec<File>, &[u8])>
+    ensures { specs.ReadsList specs.file_bytes specs.FileFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (file, after) = read_file(rest)?;
+        all.push(file);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_file(bytes: &[u8]) -> Option<(File, &[u8])>
+    ensures { specs.ReadsOne specs.file_bytes specs.FileFits bytes.now result }
+{
+    let (partition, bytes) = split_u32(bytes)?;
+    let (size, bytes) = split_u64(bytes)?;
+    Some((File { partition, bytes: size }, bytes))
+}

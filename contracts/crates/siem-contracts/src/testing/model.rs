@@ -83,6 +83,7 @@ impl FakeModelGateway {
         let PlannedOutput { output, cost } = self.next_output(request)?;
         record_or_raise_alarm(&*self.budget, &request.context, cost).await;
         Ok(ModelOutcome::Completed {
+            model_id: "planned".parse().expect("not empty"),
             output,
             cost_microusd: cost,
         })

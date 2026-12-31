@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.volume_check.crate.given use facts-read_counts-given, is_far_above_all-given, is_far_below_all-given
+from Rattle.volume_check.crate.given use is_far_above_all-given, is_far_below_all-given
 use Rattle.volume_check.specs as specs
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -16,13 +16,6 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.messages.specs use All, all_bytes
-
-abbrev pub facts-read_counts {𝓁} : facts-read_counts-given {𝓁, _}
-facts-read_counts = record {
-  loop-_i = λ now. (length now.all ≡ now._i) × All specs.NumberFits now.all
-    × (now.bytes.now ≡ all_bytes specs.number_bytes now.all ++ now.rest.now);
-}
 
 abbrev pub is_far_below_all {𝓁} : is_far_below_all-given {𝓁, _}
 is_far_below_all = record {

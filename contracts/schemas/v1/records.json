@@ -97,13 +97,13 @@
     "ActiveParser": {
       "description": "The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.",
       "type": "object",
-      "required": ["schema_version", "source_id", "parser_id", "promotion_seq", "program"],
+      "required": ["schema_version", "source_id", "parser_id", "promotion_seq", "program", "settings"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "source_id": { "$ref": "common.json#/$defs/SourceId" },
         "parser_id": { "$ref": "common.json#/$defs/Id" },
         "promotion_seq": {
-          "description": "Increases with every parser promotion or rollback, and starts at 1.",
+          "description": "Increases with every parser promotion, rollback or change of its settings, and starts at 1.",
           "type": "integer",
           "minimum": 1
         },
@@ -115,15 +115,72 @@
           "description": "Absent for a parser that came with the installation.",
           "$ref": "common.json#/$defs/Timestamp"
         },
+        "promoted_by": {
+          "description": "The person who promoted it, accepted it or went back to it. Absent if no person did.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
         "restores": {
           "description": "After a rollback, the promotion_seq of the older version that is active again.",
           "type": "integer",
           "minimum": 1
         },
+        "settings": { "$ref": "settings.json#/$defs/EventSettings" },
+        "only_settings_changed": {
+          "description": "True if the program is that of the version before.",
+          "type": "boolean"
+        },
         "written_by_ai": {
           "description": "True if a model wrote the program to repair the one before it.",
           "type": "boolean"
         }
+      }
+    },
+    "ParserReview": {
+      "description": "What another model than the author said about a parser in the end.",
+      "type": "object",
+      "required": ["agrees", "confidence", "remarks"],
+      "properties": {
+        "agrees": {
+          "description": "False if it still objected when the author had no more tries. The confidence is low then.",
+          "type": "boolean"
+        },
+        "confidence": { "$ref": "common.json#/$defs/Confidence" },
+        "remarks": {
+          "description": "It can repeat parts of a log.",
+          "type": "string"
+        }
+      }
+    },
+    "ParserProposal": {
+      "description": "A parser written by AI that passed all checks and waits for a person. Written by Parsers, and shown by Console.",
+      "type": "object",
+      "required": ["schema_version", "trace_id", "source_id", "fingerprint", "replaces_seq", "program", "new_tests", "proposed_at"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "trace_id": { "$ref": "common.json#/$defs/TraceId" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "fingerprint": {
+          "description": "That of the failure which it repairs.",
+          "$ref": "common.json#/$defs/Sha256"
+        },
+        "replaces_seq": {
+          "description": "The promotion_seq of the parser that it was made from. Once another one is active, nobody can accept it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "program": {
+          "description": "Source code in VRL.",
+          "$ref": "common.json#/$defs/NonEmptyText"
+        },
+        "new_tests": {
+          "type": "array",
+          "items": { "$ref": "records.json#/$defs/ParserTest" }
+        },
+        "review": {
+          "description": "Absent if no other model could review it.",
+          "$ref": "records.json#/$defs/ParserReview"
+        },
+        "proposed_at": { "$ref": "common.json#/$defs/Timestamp" }
       }
     },
     "ParserTest": {
@@ -182,6 +239,10 @@
           "description": "What this parser made of each record: p if it gave events, or else w.",
           "$ref": "common.json#/$defs/RecordStates"
         },
+        "event_times": {
+          "description": "From the first event to right after the last one. Absent if there are no events.",
+          "$ref": "common.json#/$defs/TimeWindow"
+        },
         "is_replay": {
           "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
           "type": "boolean"
@@ -196,7 +257,7 @@
     "ParseFailure": {
       "description": "One record the parser could not turn into events. Written by Parsers.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "raw_object_id", "record_index", "record_id", "source_id", "parser_id", "fingerprint", "error", "state"],
+      "required": ["schema_version", "trace_id", "raw_object_id", "record_index", "record_id", "source_id", "parser_id", "fingerprint", "error", "machine", "state"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -214,6 +275,10 @@
           "$ref": "common.json#/$defs/Sha256"
         },
         "error": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "machine": {
+          "description": "The device.hostname of the first event that was refused, in lowercase. Empty if the parser gave no events or none with a hostname.",
+          "type": "string"
+        },
         "state": { "$ref": "records.json#/$defs/ParseFailureState" }
       }
     },
@@ -259,7 +324,7 @@
     "Event": {
       "description": "One normalized event, and one row of the events table. Written by Parsers.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "event_id", "record_id", "position", "raw_object_id", "source_id", "parser_id", "promotion_seq", "event_time", "ocsf", "entities", "unmapped"],
+      "required": ["schema_version", "trace_id", "event_id", "record_id", "position", "raw_object_id", "source_id", "parser_id", "promotion_seq", "event_time", "received_at", "ocsf", "entities", "indexed_values", "unmapped"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -275,9 +340,18 @@
         "parser_id": { "$ref": "common.json#/$defs/Id" },
         "promotion_seq": { "type": "integer", "minimum": 0 },
         "event_time": { "$ref": "common.json#/$defs/Timestamp" },
+        "received_at": {
+          "description": "When the log arrived.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
         "ocsf": { "$ref": "records.json#/$defs/OcsfFields" },
         "entities": {
           "description": "Values of the source's group fields, without duplicates, sorted by type and then value.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "indexed_values": {
+          "description": "Values that people can search for, without duplicates, sorted by type and then value. IndexFieldsSetting says where they come from.",
           "type": "array",
           "items": { "$ref": "common.json#/$defs/Entity" }
         },
@@ -303,6 +377,10 @@
         "table": { "$ref": "tables.json#/$defs/TableName" },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
         "snapshot_id": { "$ref": "records.json#/$defs/SnapshotId" },
+        "event_times": {
+          "description": "The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.",
+          "$ref": "common.json#/$defs/TimeWindow"
+        },
         "is_replay": { "type": "boolean" }
       }
     },
@@ -377,6 +455,15 @@
         "result_path": {
           "description": "Saved result of the query, under reports/.",
           "$ref": "common.json#/$defs/BlobPath"
+        },
+        "having": {
+          "description": "The query saw only events with at least one of these values. Empty or absent if it saw all.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "window": {
+          "description": "The query saw only events of this time. Absent if it saw all.",
+          "$ref": "common.json#/$defs/TimeWindow"
         }
       }
     },
@@ -442,7 +529,7 @@
     },
     "AlertKind": {
       "type": "string",
-      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready", "parser_repair"]
+      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready", "parser_repair", "late_senders"]
     },
     "Alert": {
       "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",

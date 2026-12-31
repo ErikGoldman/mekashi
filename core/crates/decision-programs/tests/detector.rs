@@ -33,14 +33,11 @@ struct Told {
 
 /// The place of the first event that has enough others before it, found in another way than the program does.
 fn first_match(candidate: &Candidate) -> Option<u64> {
-    let completes = |place: &usize| candidate.events[*place] == EventRole::Completes;
+    let completes = |place: &usize| candidate.events[*place].completes();
     let has_enough = |place: &usize| {
         let before = &candidate.events[..*place];
-        before
-            .iter()
-            .filter(|role| **role == EventRole::Counts)
-            .count()
-            >= candidate.at_least as usize
+        let count = before.iter().filter(|role| role.counts()).count();
+        count >= candidate.at_least as usize
     };
     let mut places = (0..candidate.events.len()).filter(completes);
     places.find(has_enough).map(|place| place as u64)
@@ -130,6 +127,7 @@ impl Services<Detecting> for Service {
 fn random_candidate(random: &mut fastrand::Rng) -> Candidate {
     let role = |random: &mut fastrand::Rng| match random.u32(0..4) {
         0 => EventRole::Completes,
+        1 => EventRole::CompletesAndCounts,
         _ => EventRole::Counts,
     };
     Candidate {

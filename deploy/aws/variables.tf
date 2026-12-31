@@ -1,0 +1,46 @@
+variable "name" {
+  description = "Stands in the name of everything that is created. Lower-case letters, digits and hyphens."
+  type        = string
+  default     = "siem"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}$", var.name))
+    error_message = "Use 2 to 21 lower-case letters, digits and hyphens, and begin with a letter."
+  }
+}
+
+variable "region" {
+  description = "An account can have one installation in each region, because the Glue database is always called `siem`."
+  type        = string
+}
+
+variable "image" {
+  description = "The container image in the registry of this account and region, with its digest."
+  type        = string
+
+  validation {
+    condition     = strcontains(var.image, "@sha256:")
+    error_message = "Name the image by its digest, so that everybody runs what was tested."
+  }
+}
+
+variable "certificate_arn" {
+  description = "The certificate for the address that senders use, in the same region."
+  type        = string
+}
+
+variable "allowed_senders" {
+  description = "The addresses that may send logs. Each sender needs a credential too."
+  type        = list(string)
+}
+
+variable "operator_emails" {
+  description = "Who hears about dead letters and late work. AWS asks each address to confirm."
+  type        = list(string)
+}
+
+variable "delete_data_on_destroy" {
+  description = "Without it, `destroy` stops as long as there are logs."
+  type        = bool
+  default     = false
+}

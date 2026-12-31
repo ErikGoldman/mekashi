@@ -1,0 +1,146 @@
+-- What holds for the files that are merged.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All
+from Rattle.merge_choice.specs use File, Limits, Run, begin, choose, choose_after, empty, fits, longer
+
+abbrev pub bytes_of : List File → ℕ
+bytes_of [] = 0
+bytes_of (file ∷ rest) = file.bytes + bytes_of rest
+
+abbrev pub IsSmallIn : Limits → (partition : ℕ) → File → Type 0
+IsSmallIn limits partition file = (file.partition ≡ partition) × (file.bytes < limits.small_bytes)
+
+-- The run is some neighbours in the list. All are small files of one partition, and together they are not too large.
+abbrev pub IsIn : Limits → List File → Run → Type 0
+IsIn limits files run =
+    (before : List File) × (chosen : List File) × (after : List File)
+    × (files ≡ before ++ (chosen ++ after)) × (length chosen ≡ run.count) × (length before ≡ run.start)
+    × All (IsSmallIn limits run.partition) chosen × (bytes_of chosen ≤ limits.most_bytes)
+
+-- The same for a run that ends where `rest` begins.
+abbrev EndsBefore : Limits → List File → (rest : List File) → Run → Type 0
+EndsBefore limits files rest run =
+    (before : List File) × (chosen : List File)
+    × (files ≡ before ++ (chosen ++ rest)) × (length chosen ≡ run.count) × (length before ≡ run.start)
+    × All (IsSmallIn limits run.partition) chosen × (bytes_of chosen ≡ run.bytes) × (run.bytes ≤ limits.most_bytes)
+
+-- An empty run may start anywhere, so nothing is known of its place.
+abbrev MayEndBefore : Limits → List File → (rest : List File) → Run → Type 0
+MayEndBefore limits files rest run = (run ≡ empty) ⊎ EndsBefore limits files rest run
+
+both_small : (limits : Limits) (partition : ℕ) (one : List File) (file : File) → All (IsSmallIn limits partition) one
+    → IsSmallIn limits partition file → All (IsSmallIn limits partition) (one ++ [ file ])
+both_small limits partition [] file _ small = (small, tt)
+both_small limits partition (first ∷ rest) file (it, others) small = (it, both_small limits partition rest file others small)
+
+bytes_of_both : (one other : List File) → bytes_of (one ++ other) ≡ bytes_of one + bytes_of other
+bytes_of_both [] other = omega
+bytes_of_both (first ∷ rest) other = grind (bytes_of_both rest other)
+
+is_in : (limits : Limits) (files rest : List File) (run : Run) → MayEndBefore limits files rest run → IsIn limits files run
+is_in limits files rest run (inl same) =
+    subst (IsIn limits files) (sym same) ([], [], files, refl, refl, refl, tt, grind)
+is_in limits files rest run (inr (before, chosen, same, count, start, small, bytes, few)) =
+    (before, chosen, rest, same, count, start, small, grind (bytes, few))
+
+begins_well : (limits : Limits) (files seen : List File) (file : File) (rest : List File)
+    → files ≡ seen ++ (file ∷ rest) → MayEndBefore limits files rest (begin limits (length seen) file)
+begins_well limits files seen file rest same = by_size _ refl
+  where
+    is_good : Bool
+    is_good = ltb file.bytes limits.small_bytes && leb file.bytes limits.most_bytes
+    by_size : (good : Bool) → is_good ≡ good → MayEndBefore limits files rest (begin limits (length seen) file)
+    by_size true is = inr (subst (EndsBefore limits files rest) (sym begun)
+        (seen, [ file ], same, refl, refl, ((refl, grind (is)), tt), grind, grind (is)))
+      where
+        begun : begin limits (length seen) file
+            ≡ record { start = length seen; count = 1; bytes = file.bytes; partition = file.partition; }
+        begun = grind (is)
+    by_size false is = inl (grind (is))
+
+goes_on_well : (limits : Limits) (files : List File) (run : Run) (file : File) (rest : List File)
+    → MayEndBefore limits files (file ∷ rest) run → fits limits run file ≡ true
+    → MayEndBefore limits files rest (longer run file)
+goes_on_well limits files run file rest (inl same) fit = absurd (grind (same, fit))
+goes_on_well limits files run file rest (inr (before, chosen, same, count, start, small, bytes, few)) fit =
+    inr (before, chosen ++ [ file ], same ∙ ap (λ it. before ++ it) (sym (append_assoc chosen [ file ] rest)),
+      grind (count, lengths), start, both_small limits run.partition chosen file small (grind (fit), grind (fit)),
+      grind (bytes, bytes_of_both chosen [ file ]), grind (fit, few))
+
+all_seen : (seen : List File) (file : File) → length (seen ++ [ file ]) ≡ length seen + 1
+all_seen seen file = grind (lengths)
+
+after_some : (limits : Limits) (files seen rest : List File) (run : Run) → files ≡ seen ++ rest
+    → MayEndBefore limits files rest run → IsIn limits files (choose_after limits run (length seen) rest)
+after_some limits files seen [] run same ends = by_count _ refl
+  where
+    by_count : (enough : Bool) → leb limits.least_files run.count ≡ enough
+        → IsIn limits files (cond enough run empty)
+    by_count true _ = is_in limits files [] run ends
+    by_count false _ = is_in limits files [] empty (inl refl)
+after_some limits files seen (file ∷ rest) run same ends =
+    by_fit (λ run ends. subst (λ index. IsIn limits files (choose_after limits run index rest)) (all_seen seen file)
+        (after_some limits files (seen ++ [ file ]) rest run (same ∙ sym (append_assoc seen [ file ] rest)) ends))
+      _ refl
+  where
+    GoesOn : Type 0
+    GoesOn = (run : Run) → MayEndBefore limits files rest run
+        → IsIn limits files (choose_after limits run (length seen + 1) rest)
+    by_count : GoesOn → (enough : Bool) → leb limits.least_files run.count ≡ enough
+        → IsIn limits files (cond enough run (choose_after limits (begin limits (length seen) file) (length seen + 1) rest))
+    by_count _ true _ = is_in limits files (file ∷ rest) run ends
+    by_count next false _ = next (begin limits (length seen) file) (begins_well limits files seen file rest same)
+    by_fit : GoesOn → (fit : Bool) → fits limits run file ≡ fit
+        → IsIn limits files (cond fit (choose_after limits (longer run file) (length seen + 1) rest)
+            (cond (leb limits.least_files run.count) run
+              (choose_after limits (begin limits (length seen) file) (length seen + 1) rest)))
+    by_fit next true is = next (longer run file) (goes_on_well limits files run file rest ends is)
+    by_fit next false _ = by_count next _ refl
+
+-- V42. What is merged is in one partition, small, and not too much for the memory. It is one piece of the list, so no
+-- file is taken twice.
+pub only_small_neighbours_are_merged : (limits : Limits) (files : List File) → IsIn limits files (choose limits files)
+only_small_neighbours_are_merged limits files = after_some limits files [] files empty refl (inl refl)
+
+long_enough : (limits : Limits) (run : Run) (index : ℕ) (files : List File)
+    → (choose_after limits run index files ≡ empty) ⊎ (limits.least_files ≤ (choose_after limits run index files).count)
+long_enough limits run index [] = by_count _ refl
+  where
+    by_count : (enough : Bool) → leb limits.least_files run.count ≡ enough
+        → (cond enough run empty ≡ empty) ⊎ (limits.least_files ≤ (cond enough run empty).count)
+    by_count true is = inr (grind (is))
+    by_count false _ = inl refl
+long_enough limits run index (file ∷ rest) =
+    by_fit (λ run. long_enough limits run (index + 1) rest) (fits limits run file)
+  where
+    next : Run → Run
+    next run = choose_after limits run (index + 1) rest
+    begun : Run
+    begun = begin limits index file
+    IsLong : Run → Type 0
+    IsLong it = (it ≡ empty) ⊎ (limits.least_files ≤ it.count)
+    by_count : IsLong (next begun) → (enough : Bool) → leb limits.least_files run.count ≡ enough
+        → IsLong (cond enough run (next begun))
+    by_count _ true is = inr (grind (is))
+    by_count later false _ = later
+    by_fit : ((run : Run) → IsLong (next run)) → (fit : Bool)
+        → IsLong (cond fit (next (longer run file)) (cond (leb limits.least_files run.count) run (next begun)))
+    by_fit later true = later (longer run file)
+    by_fit later false = by_count (later begun) _ refl
+
+-- A few files are left alone, because each merge writes their rows again.
+pub few_files_are_left_alone : (limits : Limits) (files : List File)
+    → (choose limits files ≡ empty) ⊎ (limits.least_files ≤ (choose limits files).count)
+few_files_are_left_alone limits files = long_enough limits empty 0 files

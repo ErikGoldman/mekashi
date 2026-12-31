@@ -1,12 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use detect::{Detector, Rule, RuleBook, StoredEvents, starter_rules};
+use detect::{Detector, EventFilter, Rule, RuleBook, StoredEvents, StoredObject, starter_rules};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use siem_contracts::decisions::Detecting;
 use siem_contracts::interfaces::{Disposition, Handler, Message};
 use siem_contracts::testing::{FaultTiming, Faulty, ManualClock, MemoryKv, MemoryQueue};
 use siem_contracts::{
@@ -32,27 +33,58 @@ pub fn golden_cloudtrail() -> Vec<Event> {
     read(golden!("cloudtrail/events.json"))
 }
 
+pub fn detecting_program() -> Arc<ProgramClient<Detecting>> {
+    Arc::new(ProgramClient::of_stage(
+        &built_programs(),
+        Duration::from_secs(20),
+    ))
+}
+
 /// The table as a list.
 #[derive(Default)]
-pub struct Events(Mutex<Vec<Event>>);
+pub struct Events {
+    stored: Mutex<Vec<Event>>,
+    /// What was read, in this order.
+    reads: Mutex<Vec<String>>,
+}
+
+fn in_one_line(ids: &[Id]) -> String {
+    let ids: Vec<&str> = ids.iter().map(|id| id.as_str()).collect();
+    ids.join(" ")
+}
 
 #[async_trait]
 impl StoredEvents for Events {
-    async fn of_raw_object(&self, raw_object_id: &Id, _: &TraceId) -> Result<Vec<Event>> {
-        let events = self.0.lock().unwrap();
-        let own = events
-            .iter()
-            .filter(|event| event.raw_object_id == *raw_object_id);
-        Ok(own.cloned().collect())
+    async fn of_raw_objects(
+        &self,
+        raw_objects: &[StoredObject],
+        _: &TraceId,
+    ) -> Result<HashMap<Id, Vec<Event>>> {
+        let raw_object_ids = raw_objects.iter().map(|it| it.raw_object_id.clone());
+        let raw_object_ids: Vec<Id> = raw_object_ids.collect();
+        self.reads
+            .lock()
+            .unwrap()
+            .push(in_one_line(&raw_object_ids));
+        let mut by_raw_object = HashMap::<Id, Vec<Event>>::new();
+        for event in self.stored.lock().unwrap().iter() {
+            if raw_object_ids.contains(&event.raw_object_id) {
+                let own = by_raw_object.entry(event.raw_object_id.clone());
+                own.or_default().push(event.clone());
+            }
+        }
+        Ok(by_raw_object)
     }
 
     async fn in_window(
         &self,
         source_id: &SourceId,
         window: &TimeWindow,
+        _: &EventFilter,
         _: &TraceId,
     ) -> Result<Vec<Event>> {
-        let events = self.0.lock().unwrap();
+        self.reads.lock().unwrap().push(window.start.to_string());
+        let events = self.stored.lock().unwrap();
         let inside = events.iter().filter(|event| {
             event.source_id == *source_id
                 && (&window.start..&window.end).contains(&&event.event_time)
@@ -92,10 +124,7 @@ impl Detection {
             entity_rows: entity_rows.clone(),
             stats: stats.clone(),
             clock,
-            program: Arc::new(ProgramClient::of_stage(
-                &built_programs(),
-                Duration::from_secs(20),
-            )),
+            program: detecting_program(),
         };
         Self {
             events,
@@ -114,19 +143,23 @@ impl Detection {
     }
 
     pub fn commit(&self, events: Vec<Event>) {
-        self.events.inner().0.lock().unwrap().extend(events);
+        self.events.inner().stored.lock().unwrap().extend(events);
     }
 
     pub async fn detect(&self, raw_object_id: &str) -> Disposition {
-        self.handle(json!({
+        self.handle(Self::committed(raw_object_id)).await
+    }
+
+    fn committed(raw_object_id: &str) -> Value {
+        json!({
             "schema_version": 1,
             "trace_id": "0123456789abcdef0123456789abcdef",
             "table": "events",
             "raw_object_id": raw_object_id,
             "snapshot_id": "7",
+            "event_times": { "start": "2026-01-15T00:00:00.000Z", "end": "2026-01-16T00:00:00.000Z" },
             "is_replay": false,
-        }))
-        .await
+        })
     }
 
     async fn handle(&self, body: Value) -> Disposition {
@@ -254,6 +287,21 @@ async fn a_match_across_raw_objects_is_found_by_whichever_comes_last() {
     }
 }
 
+/// Other rules can need the same events, and would hide that one gets too few.
+#[tokio::test]
+async fn a_rule_finds_the_same_when_it_is_the_only_one() {
+    let mut rules = starter_rules();
+    rules.retain(|rule| rule.rule_id.as_str() == "ssh_login_after_failures");
+    let detection = Detection::with_rules(rules);
+    let mut events = failures(0..5, "alice");
+    events.push(login(9, "alice", true));
+    detection.commit(events.clone());
+    detection.detect(&events[5].raw_object_id).await;
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].event_ids.len(), 6);
+}
+
 #[tokio::test]
 async fn too_few_failures_or_those_of_others_are_no_match() {
     let detection = Detection::new();
@@ -268,6 +316,74 @@ async fn too_few_failures_or_those_of_others_are_no_match() {
     detection.commit(events);
     assert_eq!(detection.detect(&raw_object_id).await.succeeded, ["m"]);
     assert_eq!(sent::<Signal>(&detection.signals).await.len(), 0);
+}
+
+/// However many more there are, and whichever raw object comes last.
+#[tokio::test]
+async fn many_events_of_one_kind_are_one_signal() {
+    let users = ["alice", "bob", "carol"];
+    let failures: Vec<Event> = (0..13)
+        .map(|second| login(second, users[second as usize % users.len()], false))
+        .collect();
+    for (count, expected) in [(9, 0), (10, 1), (13, 1)] {
+        let detection = Detection::new();
+        detection.commit(failures[..count].to_vec());
+        for event in &failures[..count] {
+            detection.detect(&event.raw_object_id).await;
+        }
+        let signals: Vec<Signal> = sent(&detection.signals).await;
+        assert_eq!(ids(&signals).len(), expected, "after {count} failures");
+        for signal in signals {
+            assert_eq!(signal.rule_id.as_str(), "ssh_many_failed_logins");
+            assert_eq!(signal.event_ids.len(), 10);
+        }
+    }
+}
+
+/// Each message is named by its raw object.
+async fn detect_together(detection: &Detection, events: &[Event]) -> Disposition {
+    let messages = events.iter().map(|event| Message {
+        message_id: event.raw_object_id.to_string(),
+        body: Detection::committed(&event.raw_object_id).to_string(),
+        attempt: 1,
+    });
+    let messages: Vec<Message> = messages.collect();
+    detection.detector.handle(&messages).await
+}
+
+/// The proof needs the order, and the number of reads must not grow with the number of raw objects.
+#[tokio::test]
+async fn a_batch_reads_all_raw_objects_at_once_and_then_each_window() {
+    let detection = Detection::new();
+    let failures = failures(0..10, "alice");
+    detection.commit(failures.clone());
+    let disposition = detect_together(&detection, &failures).await;
+    assert_eq!(disposition.succeeded.len(), 10);
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!(ids(&signals).len(), 1);
+
+    let named: Vec<Id> = failures
+        .iter()
+        .map(|event| event.raw_object_id.clone())
+        .collect();
+    // One rule looks at ten minutes and another one at an hour.
+    let start = "2026-01-15T12:00:00.000Z".to_owned();
+    let expected = [in_one_line(&named), start.clone(), start];
+    assert_eq!(*detection.events.inner().reads.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_read_that_fails_holds_back_only_its_own_message() {
+    for operation in ["events.of_raw_objects", "events.in_window"] {
+        let detection = Detection::new();
+        let failures = failures(0..10, "alice");
+        detection.commit(failures.clone());
+        let faults = &detection.events.faults;
+        faults.fail_next(operation, ErrorKind::Retryable, FaultTiming::Before);
+        let disposition = detect_together(&detection, &failures).await;
+        assert_eq!(disposition.retry, [failures[0].raw_object_id.to_string()]);
+        assert_eq!(disposition.succeeded.len(), 9);
+    }
 }
 
 #[tokio::test]
@@ -311,7 +427,7 @@ async fn an_alert_goes_out_although_everything_after_it_fails() {
 #[tokio::test]
 async fn a_failed_step_is_repeated_until_everybody_knows() {
     let faults = [
-        ("events.of_raw_object", 0),
+        ("events.of_raw_objects", 0),
         ("queue.send", 1),
         ("queue.send", 2),
         ("queue.send", 3),

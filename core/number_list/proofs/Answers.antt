@@ -1,0 +1,44 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use Splits
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+from Rattle.number_list.crate.needs use
+    read_numbers-loop-_i-preserved-goal, read_numbers-returns-in_err-number-goal
+from Rattle.number_list.specs use NumberFits, ReadsList, ReadsOne, number_bytes
+from Rattle.number_list.specs.Lemmas.Meaning use number_shows_end
+
+pub read_numbers-loop-_i-preserved {𝓁} : read_numbers-loop-_i-preserved-goal {𝓁}
+read_numbers-loop-_i-preserved known =
+    let read = subst (ReadsOne number_bytes NumberFits _) known.in_ok-number.is
+          known.read_number-number.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more number_bytes NumberFits number_shows_end _ _ _ _ _ before.1 read.0 before.2 read.1 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub read_numbers-returns-in_err-number {𝓁} : read_numbers-returns-in_err-number-goal {𝓁}
+read_numbers-returns-in_err-number known =
+    let none = subst (ReadsOne number_bytes NumberFits _) known.in_err-number.is
+          known.read_number-number.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left number_bytes NumberFits number_shows_end _ _ _ _ before.1 (grind
+        (before.0, known.loop-_i-test.is)) before.2
+      none

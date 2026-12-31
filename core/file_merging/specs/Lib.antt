@@ -19,9 +19,9 @@ from std.Path use ap, subst, sym, ◌∙◌
 -- One event in the table. The numbers stand for the ID of the event, the raw file that it came from, and the promotion
 -- of the parser that made it. Everything else about the event follows from these.
 pub record Row : Type 0 where
-  event : ℕ
-  raw_file : ℕ
-  parser : ℕ
+  pub event : ℕ
+  pub raw_file : ℕ
+  pub parser : ℕ
 
 abbrev pub count : (is_meant : Row → Bool) → List Row → ℕ
 count _ [] = 0

@@ -1,0 +1,40 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.file_merging.specs use Row, count, is_better
+
+-- A row is a copy of an event, and `day` is the day of the event as the parser of that copy found it. Copies of one event
+-- can have different days, because a newer parser can find another time in the same log.
+
+-- ---- The list of outdated copies
+
+abbrev pub is_on_another_day : (day : Row → ℕ) → (row other : Row) → Bool
+is_on_another_day day row other = eqb other.event row.event && not (eqb (day other) (day row))
+
+-- A job looks at the whole table now and then, and lists the copies that nobody may see and whose better copy a query
+-- of one day could miss. There are few.
+abbrev pub is_outdated : (day : Row → ℕ) → (table : List Row) → Row → Bool
+is_outdated day table row =
+    ltb 0 (count (is_better row) table) && ltb 0 (count (is_on_another_day day row) table)
+
+-- ---- What a query sees
+
+abbrev pub seen : (is_seen : Row → Bool) → List Row → List Row
+seen _ [] = []
+seen is_seen (row ∷ rest) = cond (is_seen row) (row ∷ seen is_seen rest) (seen is_seen rest)
+
+-- It reads the files of the wanted days, and leaves out what is in the list.
+abbrev pub is_read : (day : Row → ℕ) → (is_wanted : ℕ → Bool) → (is_listed : Row → Bool) → Row → Bool
+is_read day is_wanted is_listed row = is_wanted (day row) && not (is_listed row)

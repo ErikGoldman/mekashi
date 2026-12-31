@@ -2,12 +2,14 @@ use siem_contracts::decisions::{ParsedRecord, RecordState};
 use siem_contracts::identity::event_id;
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::{
-    EnvelopeHeader, Event, GroupField, Id, NonEmptyText, ParseFailure, ParseFailureState,
-    RawObjectRef, RecordStates, TimeWindow, Timestamp,
+    EnvelopeHeader, Event, Id, NonEmptyText, ParseFailure, ParseFailureState, RawObjectRef,
+    RecordStates, TimeWindow, Timestamp,
 };
 
 use crate::entities::entities;
+use crate::event_times::{Unreadable, check_times};
 use crate::fingerprint::fingerprint;
+use crate::index_settings::indexed_values;
 use crate::parse_services::version_1;
 use crate::repair::Causes;
 use crate::runtime::ParsedEvent;
@@ -46,7 +48,6 @@ pub(crate) fn to_parsed_object(
     results: Vec<RecordResult>,
     reference: &RawObjectRef,
     version: &ParserVersion,
-    group_fields: &[GroupField],
 ) -> ParsedObject {
     let mut parsed = ParsedObject {
         events: Vec::new(),
@@ -63,19 +64,25 @@ pub(crate) fn to_parsed_object(
     };
     assert_eq!(records.len(), results.len(), "a record has no result");
     for (record_index, ((header, record), result)) in (0..).zip(records.into_iter().zip(results)) {
-        match result {
+        let checked = result
+            .map_err(|problem| Unreadable {
+                problem,
+                machine: String::new(),
+            })
+            .and_then(|events| check_times(&version.settings, events, &header.received_at));
+        match checked {
             Ok(events) => {
                 parsed.parsed.push(ParsedRecord {
                     record_index,
                     events: u32::try_from(events.len()).expect("a record gives few events"),
                 });
                 let events = (0..).zip(events).map(|(position, event)| {
-                    to_event(position, event, &header, reference, version, group_fields)
+                    to_event(position, event, &header, reference, version)
                 });
                 parsed.events.extend(events);
             }
-            Err(error) => {
-                let failure = to_failure(record_index, &error, &header, reference, version);
+            Err(problem) => {
+                let failure = to_failure(record_index, &problem, &header, reference, version);
                 parsed.causes.add(&failure, &header, &record);
                 parsed.failures.push(failure);
             }
@@ -90,8 +97,8 @@ fn to_event(
     header: &EnvelopeHeader,
     reference: &RawObjectRef,
     version: &ParserVersion,
-    group_fields: &[GroupField],
 ) -> Event {
+    let ocsf = serde_json::to_value(&event.ocsf).expect("OCSF fields are valid JSON");
     Event {
         schema_version: version_1(),
         trace_id: header.trace_id.clone(),
@@ -102,8 +109,10 @@ fn to_event(
         source_id: reference.source_id.clone(),
         parser_id: version.parser_id.clone(),
         promotion_seq: version.promotion_seq,
-        entities: entities(&event, group_fields),
+        entities: entities(&ocsf, &event.unmapped, &version.settings.group_fields),
+        indexed_values: indexed_values(&ocsf, &event.unmapped, &version.settings.indexed_places),
         event_time: event.event_time,
+        received_at: header.received_at.clone(),
         ocsf: event.ocsf,
         unmapped: event.unmapped,
     }
@@ -111,12 +120,12 @@ fn to_event(
 
 fn to_failure(
     record_index: u64,
-    error: &str,
+    Unreadable { problem, machine }: &Unreadable,
     header: &EnvelopeHeader,
     reference: &RawObjectRef,
     version: &ParserVersion,
 ) -> ParseFailure {
-    let shown: String = error.chars().take(MAX_ERROR_CHARACTERS).collect();
+    let shown: String = problem.chars().take(MAX_ERROR_CHARACTERS).collect();
     ParseFailure {
         schema_version: version_1(),
         trace_id: header.trace_id.clone(),
@@ -125,9 +134,10 @@ fn to_failure(
         record_id: header.record_id.clone(),
         source_id: reference.source_id.clone(),
         parser_id: version.parser_id.clone(),
-        fingerprint: fingerprint(&version.parser_id, error),
+        fingerprint: fingerprint(&version.parser_id, problem),
         error: NonEmptyText::try_from(shown)
             .unwrap_or_else(|_| "unknown".parse().expect("it is not empty")),
+        machine: machine.clone(),
         state: ParseFailureState::Open,
     }
 }

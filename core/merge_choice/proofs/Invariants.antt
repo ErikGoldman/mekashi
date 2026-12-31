@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.merge_choice.crate.given use choose-given, facts-read_each_file-given
+use Rattle.merge_choice.specs as specs
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.messages.specs use All, all_bytes
+
+abbrev pub choose {𝓁} : choose-given {𝓁, _}
+choose = record {
+  loop-file = λ now.
+    (now.index + length now.file-iterator ≡ length now.files.now)
+    × (now.run.count ≤ now.index)
+    × (specs.choose_after now.limits now.run now.index now.file-iterator ≡ specs.choose now.limits now.files.now);
+}
+
+abbrev pub facts-read_each_file {𝓁} : facts-read_each_file-given {𝓁, _}
+facts-read_each_file = record {
+  loop-_i = λ now. (length now.all ≡ now._i) × All specs.FileFits now.all
+    × (now.bytes.now ≡ all_bytes specs.file_bytes now.all ++ now.rest.now);
+}

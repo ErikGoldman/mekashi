@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use siem_contracts::interfaces::{Budget, Queue};
 use siem_contracts::testing::{
     Chaos, Coverage, FakeDecisionProgram, FaultTiming, Faults, Faulty, ManualClock, MemoryKv,
-    MemoryQueue,
+    MemoryQueue, test_editor,
 };
 use siem_contracts::{Alert, BudgetScope, CostLogEntry, ErrorKind, Microusd, Severity, Stage};
 
@@ -42,7 +42,9 @@ impl World {
             "alert_every_percent_after": 50,
         });
         let setting = serde_json::from_value(setting).unwrap();
-        save_budget(&*world.kv, &setting).await.unwrap();
+        save_budget(&test_editor(&*world.kv, &*world.clock), &setting)
+            .await
+            .unwrap();
         world
     }
 
@@ -168,7 +170,9 @@ async fn an_alert_says_what_was_spent() {
         "daily_limit_microusd": 5_000_000, "alert_percents": [80], "alert_every_percent_after": 50,
     });
     let setting = serde_json::from_value(setting).unwrap();
-    save_budget(&*world.kv, &setting).await.unwrap();
+    save_budget(&test_editor(&*world.kv, &*world.clock), &setting)
+        .await
+        .unwrap();
     world.pay(4_101_000).await;
     world.count().await;
     let alerts = world.alerts();

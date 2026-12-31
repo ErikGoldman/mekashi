@@ -1,3 +1,4 @@
+mod event_settings;
 mod programs;
 mod promotion;
 mod record_marker;

@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+#[path = "page/ingestion.rs"]
+mod ingestion;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,30 +9,45 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use decision_programs::built_programs;
-use detect::{Arrivals, EnoughSignals, QueriedEvents, Volumes, WeakSignals};
-use local_adapters::SystemClock;
-use local_pipeline::{
-    LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, parser_sandbox, router,
+use detect::{
+    Arrivals, EnoughSignals, EventFilter, QueriedEvents, Rule, StoredEvents, StoredObject, Volumes,
+    WeakSignals,
 };
+use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router};
+use parsers::write_events;
+use pipeline::parser_sandbox;
 use serde_json::{Value, json};
+use siem_contracts::SystemClock;
 use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{Clock, Kv, QueryEngine, Queue};
+use siem_contracts::interfaces::{BlobStore, Clock, Kv, QueryEngine, Queue};
 use siem_contracts::query::run_to_end;
+use siem_contracts::testing::accept_old_logs;
 use siem_contracts::{
-    BlobPath, ExpectedSender, Microusd, SignalEntity, StageStat, TimeWindow, Timestamp, kv_keys,
+    BlobPath, Event, ExpectedSender, Microusd, SignalEntity, StageStat, TimeWindow, Timestamp,
+    kv_keys,
 };
+use sign_in::PageAddress;
+use sign_in::testing::SignedIn;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
+/// The starter parsers are version 1. The settings of [`accept_old_logs`] make this one.
+const FIRST_VERSION: u64 = 2;
+const PERSON: &str = "alex";
 const SMALL: &str = "<13>1 2026-01-15T10:00:00Z host app - - - <b>small</b>";
+
+fn all_time() -> Value {
+    json!({ "start": "2000-01-01T00:00:00.000Z", "end": "2100-01-01T00:00:00.000Z" })
+}
 
 struct Page {
     _folder: TempDir,
     pipeline: Arc<LocalPipeline>,
     router: Router,
+    person: SignedIn,
 }
 
 impl Page {
@@ -37,6 +55,7 @@ impl Page {
         let folder = TempDir::new().unwrap();
         let settings = PipelineSettings {
             data: folder.path().to_owned(),
+            page: PageAddress::new("http://127.0.0.1:4600").unwrap(),
             batch_interval: Duration::ZERO,
             wait_for_more: Duration::ZERO,
             storage_worker: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -49,10 +68,14 @@ impl Page {
         let router = router(pipeline.clone());
         let page = Self {
             _folder: folder,
+            person: SignedIn::as_first_person(&pipeline.sign_in, PERSON).await,
             pipeline,
             router,
         };
         page.receive_alerts().await;
+        accept_old_logs(&*page.pipeline.kv).await;
+        let promoter = &page.pipeline.parser_promoter;
+        promoter.apply_settings().await.unwrap();
         page
     }
 
@@ -74,20 +97,45 @@ impl Page {
 
     async fn get(&self, path: &str) -> Value {
         let (status, answer) = self
-            .call(Request::get(path).body(Body::empty()).unwrap())
+            .call(
+                self.person
+                    .ask(Request::get(path))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await;
         assert_eq!(status, StatusCode::OK, "{path}: {answer}");
         answer
     }
 
     async fn find_events(&self, source_id: &str, text: &str) -> Vec<Value> {
-        let query = format!("source_id={source_id}&text={text}&entity_type=ip&entity_value=");
-        let found = self.get(&format!("/api/events?{query}")).await;
+        let source_id = (!source_id.is_empty()).then_some(source_id);
+        let search =
+            json!({ "source_id": source_id, "text": text, "value": "", "window": all_time() });
+        let (status, found) = self.post("/api/events/search", search).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
         found["rows"].as_array().unwrap().clone()
     }
 
+    /// With the real query engine, as a stage would ask.
+    async fn query(&self, sql: &str) -> Vec<Vec<Value>> {
+        let request = serde_json::from_value(json!({
+            "context": {
+                "request_id": "a-test", "trace_id": "0".repeat(32), "stage": "investigate",
+            },
+            "sql": sql,
+            "max_cost_microusd": 0,
+        }))
+        .unwrap();
+        let engine = &*self.pipeline.query_engine;
+        let query_id = run_to_end(engine, &request).await.unwrap();
+        engine.results(&query_id, None).await.unwrap().rows
+    }
+
     async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        let request = Request::post(path)
+        let request = self
+            .person
+            .ask(Request::post(path))
             .header("content-type", "application/json")
             .body(body.to_string().into())
             .unwrap();
@@ -100,12 +148,49 @@ impl Page {
     }
 
     async fn assign_pretend_model_to(&self, task: &str) -> (StatusCode, Value) {
-        let assign = json!({ "task": task, "primary": "pretend-model", "fallback": null });
+        self.assign(task, "pretend-model").await
+    }
+
+    async fn assign(&self, task: &str, model: &str) -> (StatusCode, Value) {
+        let assign = json!({ "task": task, "primary": model, "fallback": null });
         self.post("/api/assignments", assign).await
+    }
+
+    async fn accept_parsers_from(&self, confidence: &str) {
+        let setting = json!({
+            "schema_version": 1,
+            "scope": { "kind": "global" },
+            "automatic_from": confidence,
+        });
+        let (status, _) = self.post("/api/parser-acceptance", setting).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
     }
 
     async fn finish(&self) {
         while self.pipeline.step().await.unwrap() > 0 {}
+    }
+
+    /// As if a parser had made them of this raw object.
+    async fn store_events(&self, raw_object_id: &str, events: &[Event]) {
+        let path = format!("staged/events/{raw_object_id}.parquet");
+        let file = write_events(events).unwrap();
+        let blobs = &self.pipeline.blobs;
+        blobs.put_new(&path.parse().unwrap(), &file).await.unwrap();
+        let parsed = json!({
+            "schema_version": 1, "trace_id": "0".repeat(32), "source_id": "syslog",
+            "raw_object_id": raw_object_id, "raw_object_path": format!("raw/syslog/{raw_object_id}"),
+            "parser_id": "p", "promotion_seq": events[0].promotion_seq, "staged_path": path,
+            "failures_path": "staged/parse_failures/none.parquet",
+            "event_count": events.len(), "failure_count": 0, "record_states": "p",
+            "event_times": TimeWindow::around(events.iter().map(|event| &event.event_time)).unwrap(),
+        });
+        self.pipeline
+            .queues
+            .parsed
+            .send(&parsed.to_string())
+            .await
+            .unwrap();
+        self.finish().await;
     }
 
     async fn send(&self, body: Vec<u8>) {
@@ -178,6 +263,13 @@ impl Page {
     }
 }
 
+fn keep_for_a_day() -> Value {
+    json!({
+        "schema_version": 1, "scope": { "kind": "global" },
+        "raw_ttl": { "kind": "days", "days": 1 },
+    })
+}
+
 #[tokio::test]
 async fn a_raw_file_is_deleted_only_once_all_of_it_is_stored() {
     let page = Page::new().await;
@@ -186,7 +278,7 @@ async fn a_raw_file_is_deleted_only_once_all_of_it_is_stored() {
     let raw_file = async || page.get("/api/overview").await["raw_files"][0].clone();
     let path = raw_file().await["path"].as_str().unwrap().to_owned();
     page.make_old(&path).await;
-    let one_day = json!({ "kind": "days", "days": 1 });
+    let one_day = keep_for_a_day();
     let too_early = page.post("/api/raw-ttl", one_day.clone()).await.1;
     assert_eq!(too_early["deleted"], 0);
     assert_eq!(raw_file().await["unfinished_count"], 1);
@@ -195,12 +287,90 @@ async fn a_raw_file_is_deleted_only_once_all_of_it_is_stored() {
     assert_eq!(raw_file().await["unfinished_count"], 0);
     let details = page.get(&format!("/api/raw-files/{path}")).await;
     assert_eq!(details["records"][0]["state"], "parsed");
+    let preview = page.post("/api/raw-ttl/preview", one_day.clone()).await.1;
+    assert_eq!(preview, json!({ "files": 1, "records": 1 }));
+    assert_eq!(raw_file().await["is_deleted"], false);
     let answer = page.post("/api/raw-ttl", one_day.clone()).await.1;
     assert_eq!(answer, json!({ "deleted": 1, "failed": 0 }));
     let overview = page.get("/api/overview").await;
     assert_eq!(overview["raw_files"][0]["is_deleted"], true);
-    assert_eq!(overview["raw_ttl"], one_day);
+    let settings = page.get("/api/settings").await;
+    assert_eq!(settings["raw_ttls"], json!([one_day]));
     assert_eq!(page.find_events("syslog", "").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_source_can_have_group_fields_of_its_own() {
+    let page = Page::new().await;
+    let own = json!({
+        "schema_version": 1, "scope": { "kind": "source", "source_id": "syslog" },
+        "group_fields": [{ "field": "device.hostname", "entity_type": "machine" }],
+    });
+    let entities_at = async |hour: u8| {
+        let log = format!("<13>1 2026-01-15T{hour}:00:00Z web-1 app - - - text");
+        page.send(log.into()).await;
+        page.finish().await;
+        let sql = "SELECT entities FROM events_current ORDER BY event_time DESC LIMIT 1";
+        page.query(sql).await[0][0].clone()
+    };
+    let hostname = json!([{ "type": "hostname", "value": "web-1" }]);
+    assert_eq!(entities_at(10).await, hostname);
+    assert_eq!(page.post("/api/group-fields", own.clone()).await.0, 204);
+    let settings = page.get("/api/ingestion").await;
+    assert_eq!(settings["group_fields"][1], own);
+    let machine = json!([{ "type": "machine", "value": "web-1" }]);
+    assert_eq!(entities_at(11).await, machine);
+    let reset = page.post("/api/group-fields/reset", json!("syslog")).await;
+    assert_eq!(reset.0, 204);
+    assert_eq!(entities_at(12).await, hostname);
+}
+
+#[tokio::test]
+async fn a_person_changes_how_signals_are_grouped() {
+    let page = Page::new().await;
+    let grouping = |scope: Value, keep_severe: u64| {
+        json!({
+            "schema_version": 1, "scope": scope, "window_hours": 1,
+            "keep_severe": keep_severe, "keep_newest": 1000,
+        })
+    };
+    let (everything, ip) = (
+        json!({ "kind": "global" }),
+        json!({ "kind": "entity_type", "entity_type": "ip" }),
+    );
+    let settings = async || page.get("/api/settings").await;
+    let changes_before = settings().await["changes"].as_array().unwrap().len();
+    let default = settings().await["groupings"][0].clone();
+    assert_eq!(default["window_hours"], 24);
+
+    let of_ip = grouping(ip.clone(), 1000);
+    assert_eq!(page.post("/api/groupings", of_ip.clone()).await.0, 204);
+    assert_eq!(settings().await["groupings"], json!([default, of_ip]));
+    let (status, refused) = page
+        .post("/api/groupings", grouping(everything, 1001))
+        .await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(page.post("/api/groupings/reset", ip).await.0, 204);
+    assert_eq!(settings().await["groupings"], json!([default]));
+
+    let gateway = json!({ "type": "ip", "value": "203.0.113.1" });
+    for (is_common, expected) in [(true, json!([gateway])), (false, json!([]))] {
+        let marked = json!({ "entity": gateway, "is_common": is_common });
+        assert_eq!(page.post("/api/common-entities", marked).await.0, 204);
+        let common = settings().await["common_entities"].clone();
+        let entities = common.as_array().unwrap().iter();
+        assert_eq!(
+            entities.map(|it| it["entity"].clone()).collect::<Value>(),
+            expected
+        );
+    }
+
+    let changes = settings().await["changes"].clone();
+    assert_eq!(changes.as_array().unwrap().len(), changes_before + 4);
+    assert_eq!(changes[3]["new_value"], of_ip);
+    assert_eq!(changes[2]["old_value"], of_ip);
+    assert_eq!(changes[2]["new_value"], Value::Null);
+    assert_eq!(changes[2]["changed_by"], PERSON);
 }
 
 #[tokio::test]
@@ -217,9 +387,9 @@ async fn stored_events_can_be_searched_and_counted() {
 
     for (source_id, text, found) in [
         ("", "", 2),
-        ("syslog", "IT%27S", 1),
+        ("syslog", "IT'S", 1),
         ("cloudtrail", "", 0),
-        ("", "%27%20OR%201=1", 0),
+        ("", "' OR 1=1", 0),
     ] {
         let events = page.find_events(source_id, text).await;
         assert_eq!(events.len(), found, "{source_id} {text}");
@@ -413,8 +583,9 @@ async fn logs_are_counted_on_the_days_when_their_source_was_known() {
 async fn a_search_about_one_host_skips_files_and_misses_nothing() {
     let page = Page::new().await;
     let search = async |host: &str| {
-        let query = format!("source_id=&text=&entity_type=hostname&entity_value={host}");
-        let found = page.get(&format!("/api/events?{query}")).await;
+        let search =
+            json!({ "text": "", "value": host, "value_type": "hostname", "window": all_time() });
+        let found = page.post("/api/events/search", search).await.1;
         let read_all = found["read_bytes"] == found["all_bytes"];
         (found["rows"].as_array().unwrap().len(), read_all)
     };
@@ -436,6 +607,64 @@ async fn a_search_about_one_host_skips_files_and_misses_nothing() {
     assert_eq!(search("web-1").await, (3, false));
 }
 
+/// A founder is in the logs of every day, but people ask about one of them.
+#[tokio::test]
+async fn a_value_can_be_found_in_a_range_of_time_and_page_by_page() {
+    let page = Page::new().await;
+    let logs = |day: u32, logs: usize| {
+        let of_host =
+            |second| format!("<13>1 2026-01-{day}T10:{second:02}:00Z web-1 app - - - x{second}");
+        (0..logs).map(of_host).collect::<Vec<_>>().join("\n")
+    };
+    for (day, count) in [(15, 60), (16, 50), (17, 2)] {
+        page.send(logs(day, count).into()).await;
+        page.finish().await;
+    }
+    let find = async |value: &str, value_type: Value, days: [&str; 2], after: Value| {
+        let window = json!({
+            "start": format!("2026-01-{}T00:00:00.000Z", days[0]),
+            "end": format!("2026-01-{}T00:00:00.000Z", days[1]),
+        });
+        let search = json!({
+            "text": "", "value": value, "value_type": value_type, "window": window, "after": after,
+        });
+        page.post("/api/events/search", search).await
+    };
+    let (_, one_day) = find("web-1", Value::Null, ["17", "18"], Value::Null).await;
+    assert_eq!(one_day["rows"].as_array().unwrap().len(), 2, "{one_day}");
+    assert_eq!(one_day["has_more"], false);
+    assert!(one_day["read_bytes"].as_u64() < one_day["all_bytes"].as_u64());
+
+    let mut found = Vec::new();
+    let mut after = Value::Null;
+    for expected in [100, 10] {
+        let (_, part) = find("web-1", json!("hostname"), ["15", "17"], after).await;
+        let rows = part["rows"].as_array().unwrap();
+        assert_eq!(
+            (rows.len(), &part["has_more"]),
+            (expected, &json!(expected == 100))
+        );
+        let last = rows.last().unwrap();
+        after = json!({ "event_time": last[0], "event_id": last[6] });
+        found.extend(rows.iter().map(|row| row[6].to_string()));
+    }
+    let different: BTreeSet<_> = found.iter().collect();
+    assert_eq!(different.len(), 110);
+
+    let (status, refused) = find("web-1", json!("ip"), ["15", "18"], Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    let value = json!({ "value": "WEB-1", "value_type": null });
+    let (_, days) = page.post("/api/events/days", value).await;
+    let counts: Vec<&Value> = days["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|day| &day[2])
+        .collect();
+    assert_eq!(counts, [2, 50, 60]);
+}
+
 #[tokio::test]
 async fn a_person_can_give_up_a_log_so_that_its_raw_file_goes() {
     let page = Page::new().await;
@@ -447,7 +676,7 @@ async fn a_person_can_give_up_a_log_so_that_its_raw_file_goes() {
     let seen = details().await;
     assert_eq!(seen["records"][0]["can_be_given_up"], true, "{seen}");
     page.make_old(path).await;
-    let one_day = json!({ "kind": "days", "days": 1 });
+    let one_day = keep_for_a_day();
     let (_, kept) = page.post("/api/raw-ttl", one_day.clone()).await;
     assert_eq!(kept["deleted"], 0);
 
@@ -458,6 +687,9 @@ async fn a_person_can_give_up_a_log_so_that_its_raw_file_goes() {
     let (status, _) = page.post("/api/given-up-logs", log.clone()).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(details().await["records"][0]["state"], "discarded");
+    let settings = page.get("/api/settings").await;
+    assert_eq!(settings["changes"][0]["setting"], "given_up_log");
+    assert_eq!(settings["changes"][0]["changed_by"], PERSON);
     let (status, _) = page.post("/api/given-up-logs", log).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let (_, report) = page.post("/api/raw-ttl", one_day).await;
@@ -616,6 +848,197 @@ async fn the_last_arrival_of_each_sender_is_found() {
     // Not the time in the log, which says 2020.
     assert!(arrivals[1].as_ref().unwrap().as_str() > "2026");
     assert_eq!(arrivals[1], arrivals[3]);
+
+    page.send(b"<13>1 2020-01-15T10:00:01Z web-1 app - - - again".into())
+        .await;
+    page.finish().await;
+    let later = stored.last_arrivals(&senders, &trace_id).await.unwrap();
+    assert!(later[1] > arrivals[1]);
+    assert_eq!(later[1], later[3]);
+}
+
+#[tokio::test]
+async fn an_imported_machine_is_heard_when_its_logs_arrive() {
+    let page = Page::new().await;
+    let list = |machines: &str| json!({ "source_id": "syslog", "silent_after_minutes": 60, "machines": machines });
+    let answer = page.post("/api/watch/import", list("WEB-1\nweb-2\n")).await;
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+    let refused = page
+        .post("/api/watch/import", list("web-3\nweb-4,Berlin"))
+        .await;
+    assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+
+    page.send(b"<13>1 2020-01-15T10:00:00Z Web-1 app - - - x".into())
+        .await;
+    page.finish().await;
+    let senders: Vec<ExpectedSender> = detect::watched_senders(&*page.pipeline.kv)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|it| it.sender)
+        .collect();
+    assert_eq!(senders.len(), 2);
+    let stored = QueriedEvents {
+        engine: page.pipeline.query_engine.clone(),
+        max_cost: Microusd::from(0),
+    };
+    let trace_id = "0".repeat(32).parse().unwrap();
+    let arrivals = stored.last_arrivals(&senders, &trace_id).await.unwrap();
+    assert_eq!(
+        arrivals.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [true, false]
+    );
+}
+
+/// A newer parser can find another time in a log. Then the older copy must not count, although its time fits.
+#[tokio::test]
+async fn an_older_copy_of_an_event_is_in_no_window() {
+    let page = Page::new().await;
+    let golden = include_str!("../../../../contracts/fixtures/golden/syslog/events.json");
+    let [first, second, ..] = &serde_json::from_str::<Vec<Event>>(golden).unwrap()[..] else {
+        panic!("there are more events");
+    };
+    let copy = |event: &Event, raw_object_id: &str, promotion_seq: u64, hour: u32| {
+        let mut copy = event.clone();
+        copy.raw_object_id = raw_object_id.parse().unwrap();
+        copy.promotion_seq = promotion_seq;
+        copy.event_time = format!("2026-01-15T{hour}:30:00.000Z").parse().unwrap();
+        copy
+    };
+    let old = [copy(first, "old", 1, 10), copy(second, "old", 1, 10)];
+    page.store_events("old", &old).await;
+    page.store_events("new", &[copy(first, "new", 2, 12)]).await;
+
+    let stored = QueriedEvents {
+        engine: page.pipeline.query_engine.clone(),
+        max_cost: Microusd::from(0),
+    };
+    let trace_id = "0".repeat(32).parse().unwrap();
+    let source_id = "syslog".parse().unwrap();
+    for (hour, expected) in [(10, vec![second]), (11, vec![]), (12, vec![first])] {
+        let window = TimeWindow {
+            start: format!("2026-01-15T{hour}:00:00.000Z").parse().unwrap(),
+            end: format!("2026-01-15T{}:00:00.000Z", hour + 1)
+                .parse()
+                .unwrap(),
+        };
+        let found = stored
+            .in_window(&source_id, &window, &EventFilter::everything(), &trace_id)
+            .await
+            .unwrap();
+        let found: Vec<_> = found.iter().map(|event| &event.event_id).collect();
+        let expected: Vec<_> = expected.iter().map(|event| &event.event_id).collect();
+        assert_eq!(found, expected, "at {hour}");
+    }
+    let named = ["old", "new", "unknown"].map(|id| StoredObject {
+        raw_object_id: id.parse().unwrap(),
+        event_times: serde_json::from_value(all_time()).unwrap(),
+    });
+    let by_raw_object = stored.of_raw_objects(&named, &trace_id).await.unwrap();
+    // The old raw object has a copy of both events, and one of these is not the current one.
+    for (raw_object, expected) in [("old", vec!["new", "old"]), ("new", vec!["new"])] {
+        let events = by_raw_object[&raw_object.parse().unwrap()].iter();
+        let mut from: Vec<_> = events.map(|event| event.raw_object_id.as_str()).collect();
+        from.sort_unstable();
+        assert_eq!(from, expected, "{raw_object}");
+    }
+    assert_eq!(by_raw_object.len(), 2);
+}
+
+/// Where a rule looks, and beside it. The values are of every kind, also in lists and behind them.
+fn odd_values() -> Vec<Value> {
+    let plain = [
+        json!(null),
+        json!(true),
+        json!(5),
+        json!(-5),
+        json!(5.0),
+        json!("5"),
+        json!("true"),
+        json!(""),
+        json!("it's \"é\" \\ / \u{0} \u{1f600}\n"),
+        json!("[]"),
+        json!([]),
+        json!({}),
+    ];
+    let around: [fn(&Value) -> Value; 8] = [
+        |value| json!({ "a-1": { "b": value } }),
+        |value| json!({ "a-1": { "b": [1, value] } }),
+        |value| json!({ "a-1": [{ "b": value }, { "c": 1 }] }),
+        |value| json!({ "a-1": [[{ "b": [[value]] }]] }),
+        |value| json!({ "a-1": { "b": { "c": value } } }),
+        |value| json!({ "a-1": value }),
+        |value| json!({ "a-1.b": value, "a-1": { "b": 7 } }),
+        |value| json!({ "other": value }),
+    ];
+    around
+        .iter()
+        .flat_map(|around| plain.iter().map(around))
+        .collect()
+}
+
+fn odd_conditions() -> Vec<Value> {
+    let values = odd_values()
+        .into_iter()
+        .map(|value| value["a-1"]["b"].clone());
+    let plain = values.filter(|value| value.is_string() || value.is_number() || value.is_boolean());
+    let tests = plain.map(|value| json!({ "fields": { "unmapped.a-1.b": value } }));
+    let mut conditions: Vec<Value> = tests.collect();
+    conditions.sort_by_key(Value::to_string);
+    conditions.dedup();
+    let (one, other) = (conditions[0].clone(), conditions[1].clone());
+    conditions.extend([
+        json!({ "any": [one, other] }),
+        json!({ "all": [{ "not": one }, { "fields": { "class_uid": 0 } }] }),
+        json!({ "not": { "any": [one, other] } }),
+        json!({ "fields": { "class_uid": 0, "unmapped.a-1.b": { "like": "*5*" } } }),
+        json!({ "fields": { "unmapped.a-1": { "exists": false } } }),
+        json!({ "fields": { "class_uid": 3002 } }),
+    ]);
+    conditions
+}
+
+/// A missed event could be a missed attack.
+#[tokio::test]
+async fn a_filter_never_leaves_out_an_event_that_a_rule_needs() {
+    let page = Page::new().await;
+    let golden = include_str!("../../../../contracts/fixtures/golden/syslog/events.json");
+    let usual = &serde_json::from_str::<Vec<Event>>(golden).unwrap()[0];
+    let odd = odd_values().into_iter().enumerate().map(|(number, value)| {
+        let mut event = usual.clone();
+        event.event_id = format!("{number:064x}").parse().unwrap();
+        event.unmapped = serde_json::from_value(value).unwrap();
+        event
+    });
+    let events: Vec<Event> = odd.collect();
+    page.store_events("odd", &events).await;
+
+    let stored = QueriedEvents {
+        engine: page.pipeline.query_engine.clone(),
+        max_cost: Microusd::from(0),
+    };
+    let window = TimeWindow {
+        start: "2026-01-15T00:00:00.000Z".parse().unwrap(),
+        end: "2026-01-16T00:00:00.000Z".parse().unwrap(),
+    };
+    let (source_id, trace_id) = ("syslog".parse().unwrap(), "0".repeat(32).parse().unwrap());
+    let (mut left_out, mut needed) = (0, 0);
+    for condition in odd_conditions() {
+        let rule = json!({
+            "rule_id": "odd", "rule_version": 1, "title": "Odd", "source_id": "syslog",
+            "severity": "low", "mandatory_alert": false, "window_seconds": 60, "match": condition,
+        });
+        let rule = Rule::from_json(&rule.to_string()).unwrap();
+        let filter = EventFilter::for_rules([&rule]);
+        let found = stored.in_window(&source_id, &window, &filter, &trace_id);
+        let found = found.await.unwrap();
+        for event in events.iter().filter(|event| rule.is_completed_by(event)) {
+            assert!(found.contains(event), "{condition}: {:?}", event.unmapped);
+            needed += 1;
+        }
+        left_out += events.len() - found.len();
+    }
+    assert!(left_out > 100 && needed > 100, "{left_out} {needed}");
 }
 
 #[tokio::test]
@@ -765,17 +1188,7 @@ async fn a_model_hears_of_columns_that_exist() {
     let page = Page::new().await;
     for table in investigate::TABLES.lines() {
         let (name, columns) = table.split_once(": ").unwrap();
-        let request = serde_json::from_value(json!({
-            "context": {
-                "request_id": "a-test", "trace_id": "0123456789abcdef0123456789abcdef", "stage": "investigate",
-            },
-            "sql": format!("SELECT {columns} FROM {name}"),
-            "max_cost_microusd": 0,
-        }))
-        .unwrap();
-        let engine = &*page.pipeline.query_engine;
-        let query_id = run_to_end(engine, &request).await.unwrap();
-        engine.results(&query_id, None).await.unwrap();
+        page.query(&format!("SELECT {columns} FROM {name}")).await;
     }
 }
 
@@ -844,7 +1257,11 @@ async fn an_unknown_item_is_not_found() {
         "/api/raw-files/raw/syslog/none",
         "/api/raw-files/x",
     ] {
-        let request = Request::get(path).body(Body::empty()).unwrap();
+        let request = page
+            .person
+            .ask(Request::get(path))
+            .body(Body::empty())
+            .unwrap();
         assert_eq!(page.call(request).await.0, StatusCode::NOT_FOUND, "{path}");
     }
 }
@@ -886,7 +1303,7 @@ async fn a_repaired_parser_brings_back_the_logs_that_failed() {
     );
     assert_eq!(page.get("/api/parsers/syslog").await["test_count"], 0);
     let (_, promoted) = page.post("/api/parsers/syslog/promote", new).await;
-    assert_eq!(promoted["promotion_seq"], 2, "{promoted}");
+    assert_eq!(promoted["promotion_seq"], FIRST_VERSION + 1, "{promoted}");
     let (_, replayed) = page
         .post("/api/parsers/syslog/replay", json!({ "days": 1 }))
         .await;
@@ -902,11 +1319,14 @@ async fn a_repaired_parser_brings_back_the_logs_that_failed() {
     assert_eq!(page.find_events("", "hello").await.len(), 1);
 
     let (_, back) = page
-        .post("/api/parsers/syslog/roll-back", json!({ "to": 1 }))
+        .post(
+            "/api/parsers/syslog/roll-back",
+            json!({ "to": FIRST_VERSION }),
+        )
         .await;
-    assert_eq!(back["promotion_seq"], 3);
+    assert_eq!(back["promotion_seq"], FIRST_VERSION + 2);
     let parsers = page.get("/api/parsers/syslog").await;
-    assert_eq!(parsers["versions"][0]["restores"], 1);
+    assert_eq!(parsers["versions"][0]["restores"], FIRST_VERSION);
     assert_eq!(parsers["test_count"], 1);
 }
 
@@ -920,6 +1340,8 @@ async fn an_assigned_model_repairs_a_parser() {
     assert_eq!(unread["waits_for"], "model", "{unread}");
     assert_eq!(unread["causes"][0]["given_up"], Value::Null);
 
+    page.accept_parsers_from("medium").await;
+    page.assign("parser_review", "pretend-reviewer").await;
     let (status, _) = page.assign_pretend_model_to("parser_repair").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     page.finish().await;
@@ -934,6 +1356,32 @@ async fn an_assigned_model_repairs_a_parser() {
     assert_eq!(page.find_events("", "hello").await.len(), 1);
 }
 
+#[tokio::test]
+async fn a_repaired_parser_waits_until_a_person_accepts_it() {
+    let page = Page::new().await;
+    page.accept_parsers_from("high").await;
+    page.assign("parser_review", "pretend-reviewer").await;
+    page.assign_pretend_model_to("parser_repair").await;
+    page.send(b"NEW FORMAT: <b>hello</b>".to_vec()).await;
+    page.finish().await;
+
+    let parsers = page.get("/api/parsers/syslog").await;
+    assert_eq!(parsers["versions"][0]["promotion_seq"], FIRST_VERSION);
+    assert_eq!(parsers["unread"]["waits_for"], "person");
+    let proposal = &parsers["proposals"][0];
+    assert_eq!(proposal["review"]["confidence"], "medium", "{parsers}");
+    let fingerprint = proposal["fingerprint"].as_str().unwrap();
+    let path = format!("/api/parsers/syslog/proposals/{fingerprint}/accept");
+    let (status, report) = page.post(&path, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["promotion_seq"], FIRST_VERSION + 1);
+    let parsers = page.get("/api/parsers/syslog").await;
+    assert_eq!(parsers["proposals"], json!([]));
+    assert_eq!(parsers["unread"]["waits_for"], "replay");
+    let (status, _) = page.post(&path, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
 /// Its messages could be lost by a stage that does not understand them.
 #[tokio::test]
 async fn data_of_another_version_is_refused() {
@@ -941,6 +1389,7 @@ async fn data_of_another_version_is_refused() {
     std::fs::write(folder.path().join("local.db"), "").unwrap();
     let settings = PipelineSettings {
         data: folder.path().to_owned(),
+        page: PageAddress::new("http://127.0.0.1:4600").unwrap(),
         batch_interval: Duration::ZERO,
         wait_for_more: Duration::ZERO,
         storage_worker: PathBuf::new(),
@@ -1029,4 +1478,118 @@ detection:
     );
     let (status, _) = page.post("/api/rules/nobody/on", json!(false)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Each route in the source, with something in the place of its variables. So a new one cannot be forgotten here.
+fn routes(source: &str) -> Vec<String> {
+    let after_route = source.split(".route(").skip(1);
+    let paths = after_route.filter_map(|it| it.trim_start().strip_prefix('"')?.split('"').next());
+    let filled = paths.map(|path| {
+        let parts = path.split('/').map(|part| match part.starts_with('{') {
+            true => "syslog",
+            false => part,
+        });
+        parts.collect::<Vec<_>>().join("/")
+    });
+    filled.collect()
+}
+
+#[tokio::test]
+async fn only_the_sign_in_and_the_intake_answer_without_a_session() {
+    let page = Page::new().await;
+    let mut own = routes(include_str!("../src/http.rs"));
+    own.extend(routes(include_str!("../src/http/ingestion.rs")));
+    own.push("/api/no-such-route".to_owned());
+    let mut of_sign_in = routes(include_str!(
+        "../../../../console/crates/sign-in/src/http.rs"
+    ));
+    of_sign_in.extend(routes(include_str!(
+        "../../../../console/crates/sign-in/src/scim.rs"
+    )));
+    assert!(
+        own.len() > 50 && of_sign_in.len() > 10,
+        "{own:?} {of_sign_in:?}"
+    );
+    for path in own.iter().chain(&of_sign_in) {
+        for method in [Method::GET, Method::POST] {
+            let request = Request::builder().method(&method).uri(path);
+            let request = request.header("origin", "http://127.0.0.1:4600");
+            let request = request.header("content-type", "application/json");
+            let (status, answer) = page.call(request.body("{}".into()).unwrap()).await;
+            // A provider can know which methods SCIM has.
+            let is_refused = status == StatusCode::UNAUTHORIZED
+                || (path.starts_with("/scim/") && status == StatusCode::METHOD_NOT_ALLOWED);
+            let is_sign_in = path.starts_with("/sign-in");
+            assert_eq!(
+                is_refused, !is_sign_in,
+                "{method} {path}: {status} {answer}"
+            );
+        }
+    }
+}
+
+/// Every route that changes something is for admins, unless it is in this list.
+#[tokio::test]
+async fn an_analyst_can_only_look_and_judge() {
+    let for_analysts = [
+        "/api/cases/syslog/verdict",
+        "/api/events/search",
+        "/api/events/days",
+        "/api/raw-ttl/preview",
+        "/api/rules/try",
+        "/api/parsers/syslog/check",
+    ];
+    let page = Page::new().await;
+    let analyst = SignedIn::as_analyst(&page.pipeline.sign_in, PERSON, "sam").await;
+    let mut own = routes(include_str!("../src/http.rs"));
+    own.extend(routes(include_str!("../src/http/ingestion.rs")));
+    for path in own {
+        let request = analyst.ask(Request::post(&path));
+        let request = request.header("content-type", "application/json");
+        let (status, answer) = page.call(request.body("{}".into()).unwrap()).await;
+        let is_refused = status == StatusCode::FORBIDDEN;
+        let is_open = for_analysts.contains(&&*path);
+        assert_eq!(is_refused, !is_open, "{path}: {status} {answer}");
+    }
+    for (path, expected) in [
+        ("/api/overview", StatusCode::OK),
+        ("/api/settings", StatusCode::OK),
+        ("/api/accounts", StatusCode::FORBIDDEN),
+        ("/api/sign-in-providers", StatusCode::FORBIDDEN),
+    ] {
+        let request = analyst.ask(Request::get(path));
+        let (status, _) = page.call(request.body(Body::empty()).unwrap()).await;
+        assert_eq!(status, expected, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_stranger_cannot_show_alerts_on_the_page() {
+    let page = Page::new().await;
+    let request = Request::post("/api/received-alerts")
+        .header("content-type", "application/json")
+        .header("authorization", "Bearer guess");
+    let (status, _) = page.call(request.body("{}".into()).unwrap()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let overview = page.get("/api/overview").await;
+    assert_eq!(overview["received_alerts"], json!([]));
+}
+
+#[tokio::test]
+async fn the_history_names_who_changed_a_rule_and_who_promoted_a_parser() {
+    let page = Page::new().await;
+    let path = "/api/rules/aws_cloudtrail_stopped/on";
+    let (status, answer) = page.post(path, json!(false)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{answer}");
+    let settings = page.get("/api/settings").await;
+    let change = &settings["changes"][0];
+    assert_eq!(change["setting"], "detection_rule");
+    assert_eq!(change["changed_by"], PERSON);
+
+    let (status, answer) = page
+        .post("/api/parsers/syslog/roll-back", json!({ "to": 1 }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let parsers = page.get("/api/parsers/syslog").await;
+    assert_eq!(parsers["versions"][0]["promoted_by"], PERSON);
 }

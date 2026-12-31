@@ -5,10 +5,13 @@
 mod budget;
 mod chaos;
 mod decisions;
+mod disorder;
+mod editor;
 mod faults;
 mod faulty;
 mod memory;
 mod model;
+mod old_logs;
 mod query;
 mod queue;
 mod raw_files;
@@ -21,10 +24,13 @@ pub use decisions::{
     FakeDecisionProgram, UnverifiedCommitTrace, UnverifiedInboxCleanup, UnverifiedIngestTrace,
     UnverifiedRetention,
 };
+pub use disorder::{DuplicatingQueue, Order};
+pub use editor::test_editor;
 pub use faults::{FaultTiming, Faults};
 pub use faulty::Faulty;
 pub use memory::{ManualClock, MemoryBlobStore, MemoryKv, MemorySecrets};
 pub use model::FakeModelGateway;
+pub use old_logs::accept_old_logs;
 pub use query::FakeQueryEngine;
 pub use queue::MemoryQueue;
 pub use raw_files::{pack, unpack};

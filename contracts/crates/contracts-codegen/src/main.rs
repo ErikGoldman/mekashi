@@ -6,7 +6,7 @@ use std::error::Error;
 use std::io::{Read, Write};
 
 use serde_json::Value;
-use typify::{TypeSpace, TypeSpaceImpl, TypeSpaceSettings};
+use typify::{TypeSpace, TypeSpaceImpl, TypeSpacePatch, TypeSpaceSettings};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut bundle = String::new();
@@ -14,6 +14,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let bundle: Value = serde_json::from_str(&bundle)?;
 
     let mut settings = TypeSpaceSettings::default();
+    // typify leaves it out for each record with a checked type.
+    let comparable = TypeSpacePatch::default().with_derive("PartialEq").clone();
+    for name in ["EventSettings", "ActiveParser"] {
+        settings.with_patch(name, &comparable);
+    }
     for (name, checked_type) in limits::checked_types(&bundle)? {
         settings.with_replacement(name, checked_type, std::iter::empty::<TypeSpaceImpl>());
     }

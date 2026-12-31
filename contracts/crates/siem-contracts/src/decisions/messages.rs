@@ -148,6 +148,102 @@ message! {
 }
 
 decision! {
+    /// V38. If the program fails, the caller does nothing for the request.
+    ///
+    /// Decides whether a request of a browser may do what it asks for.
+    SessionCheck, "session_check", RequestFacts => RequestDecision
+}
+
+message! {
+    pub struct RequestFacts {
+        /// None if the request names no session, or one that does not exist.
+        pub session: Option<SessionFacts>,
+        /// That of the session, as it is now.
+        pub account: Option<AccountFacts>,
+        /// None if the person signed in with a password of this system.
+        pub provider: Option<ProviderFacts>,
+        /// Whether the request can change anything.
+        pub is_change: bool,
+        /// Whether the browser says that a page of this system asks.
+        pub is_from_our_page: bool,
+        /// Whether only admins may do this.
+        pub needs_admin: bool,
+        /// Whether the person is one now.
+        pub is_admin: bool,
+        pub now: u64,
+    }
+}
+
+message! {
+    pub struct SessionFacts {
+        pub started_at: u64,
+        /// At most five minutes before the last use.
+        pub last_used: u64,
+        /// The number of the account when the session started.
+        pub generation: u64,
+    }
+}
+
+message! {
+    pub struct AccountFacts {
+        pub is_enabled: bool,
+        /// How often all sessions of the account were ended.
+        pub generation: u64,
+    }
+}
+
+message! {
+    /// What is known about the person at the provider from which they came.
+    pub struct ProviderFacts {
+        /// Whether our own settings still let them in from there.
+        pub lets_in: bool,
+        /// When the provider last said that they may come in.
+        pub confirmed_at: u64,
+        /// It gave no answer just now, or is being asked already, or cannot be asked.
+        pub is_silent: bool,
+    }
+}
+
+message! {
+    pub enum RequestDecision {
+        SignIn,
+        /// Another page asks for a change, and the person may not know about it.
+        ForeignPage,
+        /// The caller asks the provider whether the person may still come in. Then it asks here again.
+        AskProvider,
+        AdminsOnly,
+        Pass,
+        /// The same, and the caller notes that the session was used.
+        PassAndNote,
+    }
+}
+
+decision! {
+    /// V39. If the program fails, the caller refuses the code.
+    ///
+    /// Decides whether somebody gets in with a code that works once. The caller first notes that the code is used, and
+    /// refuses it if somebody else changed the code since it was read.
+    OneTimeCode, "one_time_code", CodeFacts => CodeDecision
+}
+
+message! {
+    pub struct CodeFacts {
+        pub now: u64,
+        pub expires_at: u64,
+        pub is_used: bool,
+        /// Whether whoever has the code may use it, for example because it is the browser that got it.
+        pub is_right: bool,
+    }
+}
+
+message! {
+    pub enum CodeDecision {
+        Refuse,
+        Use,
+    }
+}
+
+decision! {
     /// V34. If the program fails, the caller changes nothing, and retries.
     ///
     /// Decides whether a case is closed. The caller writes the answer only if the case is still as it was read.
@@ -212,6 +308,7 @@ message! {
         InvestigateComplex,
         /// The only one that sees no log content.
         DraftAlertPayload,
+        ParserReview,
     }
 }
 
@@ -384,6 +481,145 @@ message! {
 }
 
 decision! {
+    /// V40. If the program fails, the caller changes nothing and retries.
+    ///
+    /// Decides whether an Iceberg table may change, and what the new snapshot takes over from the one before. The
+    /// caller writes that, and then swaps the pointer to the metadata file only if it is still the one that it read.
+    TableChange, "table_change", ChangeFacts => ChangeDecision
+}
+
+message! {
+    pub struct ChangeFacts {
+        /// The snapshot that the change is based on. 0 is a table without snapshots, here and in `head`.
+        pub base: u64,
+        pub head: u64,
+        /// A random number from 1 to 2^63 - 1.
+        pub new_snapshot: u64,
+        pub last_sequence: u64,
+        pub last_updated: u64,
+        pub now: u64,
+        /// How many older metadata files the table will list, with the one that it has now.
+        pub known_metadata_files: u32,
+        /// All snapshots of the table.
+        pub snapshots: Vec<u64>,
+        pub manifests: Vec<ManifestFacts>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct ManifestFacts {
+        /// How many data files the table has through this manifest.
+        pub live: u32,
+        /// How many of these leave the table.
+        pub leaving: u32,
+    }
+}
+
+message! {
+    pub enum ChangeDecision {
+        /// Somebody else changed the table.
+        Conflict,
+        /// Another snapshot has the number already.
+        NumberIsTaken,
+        /// The metadata contradicts itself.
+        Damaged,
+        Write(SnapshotPlan),
+    }
+}
+
+message! {
+    pub struct SnapshotPlan {
+        pub sequence: u64,
+        /// Never earlier than the last change, even if the clock went back.
+        pub time: u64,
+        /// How many metadata files to delete after the swap, the oldest first.
+        pub forgotten: u32,
+        /// One for each manifest, in the same order.
+        pub manifests: Vec<ManifestFate>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum ManifestFate {
+        Drop,
+        Keep,
+        /// A new manifest has the files that stay.
+        Rewrite,
+    }
+}
+
+decision! {
+    /// V41. If the program fails, the caller changes nothing and retries.
+    ///
+    /// Decides in which data files a commit has to look for the rows that it replaces.
+    RowSearch, "row_search", SearchFacts => SearchDecision
+}
+
+message! {
+    pub struct SearchFacts {
+        /// Texts in one column.
+        pub wanted: Vec<Vec<u8>>,
+        pub files: Vec<KeyBounds>,
+    }
+}
+
+message! {
+    /// No text of the column in this file is before `lowest` or after `highest`, by the order of their bytes.
+    pub struct KeyBounds {
+        /// If not, the other two say nothing.
+        pub are_known: bool,
+        pub lowest: Vec<u8>,
+        pub highest: Vec<u8>,
+    }
+}
+
+message! {
+    pub struct SearchDecision {
+        /// Whether to read each file, in the same order.
+        pub reads: Vec<bool>,
+    }
+}
+
+decision! {
+    /// V42. If the program fails, the caller merges nothing and tries again later.
+    ///
+    /// Decides which small data files become one.
+    MergeChoice, "merge_choice", MergeFacts => MergeDecision
+}
+
+message! {
+    pub struct MergeFacts {
+        /// Only smaller files are merged.
+        pub small_bytes: u64,
+        /// Of all files of one merge.
+        pub most_bytes: u64,
+        pub least_files: u32,
+        /// Neighbours are merged, so the caller sorts by partition, and then by size.
+        pub files: Vec<MergeCandidate>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct MergeCandidate {
+        /// The files of one partition have the same number.
+        pub partition: u32,
+        pub bytes: u64,
+    }
+}
+
+message! {
+    /// `count` files from the position `start`. A count of 0 merges nothing.
+    #[derive(Copy)]
+    pub struct MergeDecision {
+        pub start: u32,
+        pub count: u32,
+    }
+}
+
+decision! {
     /// V36. If the program fails, the caller changes nothing, asks again later and raises an alarm.
     ///
     /// Decides whether many weak signals about one entity, spread over weeks, get a signal of their own. The
@@ -467,6 +703,44 @@ message! {
         Drop,
         /// The same for far more logs.
         Surge,
+    }
+}
+
+decision! {
+    /// V43.
+    ///
+    /// Decides whether a machine is never up to date, and in which way.
+    LatenessCheck, "lateness_check", LatenessFacts => LatenessDecision
+}
+
+message! {
+    pub struct LatenessFacts {
+        /// A gap below this means that the machine was up to date, in milliseconds.
+        pub limit: u64,
+        /// A machine is left alone until it has sent something in so many hours.
+        pub least_hours: u64,
+        /// Gaps that differ by less are about the same, in milliseconds.
+        pub step: u64,
+        /// For each hour in which something arrived, how old the newest log was then, in milliseconds. The oldest hour
+        /// is first.
+        pub gaps: Vec<u64>,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum LatenessDecision {
+        /// It was up to date at least once, or it sent nothing.
+        IsCurrent,
+        TooEarly,
+        /// It is always late by about the same.
+        SameGap,
+        /// It is late by more and more.
+        FallsBehind,
+        /// It is late by less and less, so it will be up to date.
+        CatchesUp,
+        /// It is late by more at times, and by less at others.
+        Varies,
     }
 }
 

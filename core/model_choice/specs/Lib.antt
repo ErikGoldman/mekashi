@@ -20,8 +20,8 @@ pub from Rattle.model_choice.types use facts-Facts as Facts, facts-Model as Mode
 
 -- ---- Which model may do a task
 
--- The tasks are 0 repair a parser, 1 review a group, 2 a simple and 3 a complex investigation, and 4 draft the
--- payload of an alert channel. Only the last sees nothing from a log.
+-- The tasks are 0 repair a parser, 1 review a group, 2 a simple and 3 a complex investigation, 4 draft the
+-- payload of an alert channel, and 5 review a parser. Only task 4 sees nothing from a log.
 abbrev pub sees_logs : (task : ℕ) → Bool
 sees_logs task = not (eqb task 4)
 
@@ -102,7 +102,7 @@ facts_bytes facts =
 -- Its numbers fit their fields, and there is such a task.
 abbrev pub IsValid : Facts → Type 0
 IsValid facts =
-    (facts.task < 5) × (facts.input_tokens < 2 ^ 32) × (facts.output_tokens < 2 ^ 32) × (facts.max_cost < 2 ^ 64)
+    (facts.task < 6) × (facts.input_tokens < 2 ^ 32) × (facts.output_tokens < 2 ^ 32) × (facts.max_cost < 2 ^ 64)
     × ModelsFit facts.models
 
 abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0

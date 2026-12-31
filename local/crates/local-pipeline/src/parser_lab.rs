@@ -1,11 +1,10 @@
 //! Lets a person try, promote and take back parsers on the page.
 
 use std::num::NonZeroU64;
-use std::path::PathBuf;
 
 use parsers::{
     Candidate, ParserPromoter, PromotionError, Sandbox, UnreadLogs, parser_tests, test_from_sample,
-    unread_logs_of, versions,
+    unread_logs_of, versions, waiting_proposals,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,12 +12,7 @@ use siem_contracts::decisions::SourceCondition;
 use siem_contracts::interfaces::{Clock, Kv};
 use siem_contracts::{NonEmptyText, SourceId};
 
-use local_adapters::SystemClock;
-
-/// `executable` is this program. It has a command for the sandbox.
-pub fn parser_sandbox(executable: PathBuf) -> Sandbox {
-    Sandbox::new(executable, vec!["parser-sandbox".to_owned()])
-}
+use siem_contracts::SystemClock;
 
 #[derive(Deserialize)]
 pub struct NewParser {
@@ -52,6 +46,7 @@ pub async fn show(kv: &dyn Kv, source_id: &SourceId) -> Result<Value, PromotionE
     Ok(json!({
         "versions": versions,
         "test_count": parser_tests(kv, source_id).await?.len(),
+        "proposals": waiting_proposals(kv, source_id).await?,
         "unread": unread.map(|unread| show_unread(&unread, active_seq)),
     }))
 }
@@ -88,17 +83,19 @@ pub async fn promote(
     promoter: &ParserPromoter,
     source_id: SourceId,
     new: NewParser,
+    person: &NonEmptyText,
 ) -> Result<Value, LabError> {
     let candidate = candidate(&promoter.sandbox, source_id, new).await?;
-    Ok(json!(promoter.promote(&candidate).await?))
+    Ok(json!(promoter.promote(&candidate, Some(person)).await?))
 }
 
 pub async fn roll_back(
     promoter: &ParserPromoter,
     source_id: &SourceId,
     request: RollBack,
+    person: &NonEmptyText,
 ) -> Result<Value, PromotionError> {
-    let promotion_seq = promoter.roll_back(source_id, request.to).await?;
+    let promotion_seq = promoter.roll_back(source_id, request.to, person).await?;
     Ok(json!({ "promotion_seq": promotion_seq }))
 }
 

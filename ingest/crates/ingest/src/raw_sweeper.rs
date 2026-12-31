@@ -5,12 +5,13 @@ use siem_contracts::decisions::{
     DecisionProgram, ProgramFailure, RawRetention, RetentionDecision, RetentionFacts,
 };
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, KvRecord};
-use siem_contracts::settings::setting_for_source;
+use siem_contracts::settings::{all_records, find_record, setting_for_source};
 use siem_contracts::{
-    InterfaceError, RawObjectStatus, RawTtl, RawTtlSetting, Source, SourceId, Timestamp, kv_keys,
+    ErrorKind, InterfaceError, RawObjectStatus, RawTtl, RawTtlSetting, Source, SourceId,
+    SourceScope, Timestamp, kv_keys,
 };
 
-use crate::SweepReport;
+use crate::{SweepPreview, SweepReport};
 
 const PAGE_SIZE: usize = 100;
 
@@ -93,10 +94,46 @@ impl RawSweeper {
     async fn ttl_days(&self, source_id: &SourceId) -> Result<Option<u32>, InterfaceError> {
         let setting: Option<RawTtlSetting> =
             setting_for_source(&*self.kv, kv_keys::raw_ttl, source_id).await?;
-        Ok(setting.and_then(|setting| match setting.raw_ttl {
-            RawTtl::Forever => None,
-            RawTtl::Days(days) => Some(u32::try_from(days.get()).unwrap_or(u32::MAX)),
-        }))
+        Ok(setting.and_then(|setting| in_days(setting.raw_ttl)))
+    }
+
+    /// What the next sweep would delete if this were the setting. It changes nothing.
+    pub async fn preview(&self, setting: &RawTtlSetting) -> Result<SweepPreview, InterfaceError> {
+        let sources: Vec<Source> = all_records(&*self.kv, kv_keys::SOURCES).await?;
+        let mut preview = SweepPreview::default();
+        for Source { source_id, .. } in sources {
+            if !self.applies_to(setting, &source_id).await? {
+                continue;
+            }
+            let partition = kv_keys::raw_object_statuses(&source_id);
+            let statuses: Vec<RawObjectStatus> = all_records(&*self.kv, &partition).await?;
+            for status in statuses.iter().filter(|it| !it.deletion_started) {
+                let decision = self.decide(status, in_days(setting.raw_ttl)).await;
+                let decision = decision.map_err(|error| {
+                    InterfaceError::new(ErrorKind::Retryable, format!("no preview: {error}"))
+                })?;
+                if decision == RetentionDecision::Delete {
+                    preview.files += 1;
+                    preview.records += status.raw_object.record_count;
+                }
+            }
+        }
+        Ok(preview)
+    }
+
+    async fn applies_to(
+        &self,
+        setting: &RawTtlSetting,
+        source_id: &SourceId,
+    ) -> Result<bool, InterfaceError> {
+        match &setting.scope {
+            SourceScope::Source(only) => Ok(only == source_id),
+            SourceScope::Global => {
+                let own = kv_keys::raw_ttl(&SourceScope::Source(source_id.clone()));
+                let own: Option<RawTtlSetting> = find_record(&*self.kv, &own).await?;
+                Ok(own.is_none())
+            }
+        }
     }
 
     async fn sweep_object(
@@ -110,6 +147,18 @@ impl RawSweeper {
                 .await?;
             return Ok(RetentionDecision::Delete);
         }
+        let decision = self.decide(&status, ttl_days).await?;
+        if decision == RetentionDecision::Delete {
+            self.start_deletion(record, status).await?;
+        }
+        Ok(decision)
+    }
+
+    async fn decide(
+        &self,
+        status: &RawObjectStatus,
+        ttl_days: Option<u32>,
+    ) -> Result<RetentionDecision, ProgramFailure> {
         let now = self.clock.now();
         let facts = RetentionFacts {
             now: unix_ms(&now),
@@ -118,11 +167,7 @@ impl RawSweeper {
             record_count: status.raw_object.record_count,
             records: status.record_states.states(),
         };
-        let decision = self.retention.ask(&facts).await?;
-        if decision == RetentionDecision::Delete {
-            self.start_deletion(record, status).await?;
-        }
-        Ok(decision)
+        self.retention.ask(&facts).await
     }
 
     /// Announces the deletion in the status first. If a parser changed the status since it was read,
@@ -155,6 +200,13 @@ impl RawSweeper {
             .compare_and_set(&record.key, version, &value, Some(&already_over))
             .await?;
         Ok(())
+    }
+}
+
+fn in_days(raw_ttl: RawTtl) -> Option<u32> {
+    match raw_ttl {
+        RawTtl::Forever => None,
+        RawTtl::Days(days) => Some(u32::try_from(days.get()).unwrap_or(u32::MAX)),
     }
 }
 

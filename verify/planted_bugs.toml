@@ -21,8 +21,8 @@ test = "cargo test -p ingest"
 invariant = "I2"
 name = "raw files are deleted without asking V2"
 file = "ingest/crates/ingest/src/raw_sweeper.rs"
-old = "let decision = self.retention.ask(&facts).await?;"
-new = "self.retention.ask(&facts).await?;\n        let decision = RetentionDecision::Delete;"
+old = "self.retention.ask(&facts).await"
+new = "self.retention.ask(&facts).await?;\n        Ok(RetentionDecision::Delete)"
 test = "cargo test -p ingest"
 
 [[bug]]
@@ -47,6 +47,30 @@ name = "a commit does not say on which state of the table it is based"
 file = "storage/crates/storage/src/commit_log.rs"
 old = "base: self.known.head.clone(),"
 new = "base: None,"
+test = "cargo test -p storage"
+
+[[bug]]
+invariant = "I3"
+name = "a table is changed although somebody else was faster"
+file = "adapters/crates/local-adapters/src/catalog.rs"
+old = "WHERE {THE_TABLE} AND metadata_location = ?2"
+new = "WHERE {THE_TABLE}"
+test = "cargo test -p storage"
+
+[[bug]]
+invariant = "I1"
+name = "a replay loses the other rows of a file"
+file = "storage/crates/iceberg/src/commit.rs"
+old = "added.push(rest);"
+new = "let _ = rest;"
+test = "cargo test -p storage"
+
+[[bug]]
+invariant = "I1"
+name = "a merge leaves out a file that it replaces"
+file = "storage/crates/iceberg/src/merge.rs"
+old = "chosen.iter().map(|it| self.all_rows"
+new = "chosen.iter().skip(1).map(|it| self.all_rows"
 test = "cargo test -p storage"
 
 [[bug]]

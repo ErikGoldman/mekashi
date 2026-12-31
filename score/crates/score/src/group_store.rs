@@ -4,19 +4,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use siem_contracts::interfaces::{Kv, KvKey, KvRecord};
 use siem_contracts::settings::find_record;
-use siem_contracts::{
-    EntityType, EntityTypeScope, ErrorKind, GroupingSetting, InterfaceError, Result, Sha256,
-    Signal, Timestamp, kv_keys,
-};
+use siem_contracts::{ErrorKind, InterfaceError, Result, Sha256, Signal, Timestamp};
 
 use crate::case::CaseNumber;
 use crate::group::{GroupId, KnownSignal, Limits, LiveGroup};
+use crate::grouping::grouping_of;
 
-const DEFAULT_WINDOW_HOURS: u64 = 24;
-pub(crate) const DEFAULT_LIMITS: Limits = Limits {
-    severe: 250,
-    recent: 250,
-};
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const PAGE: usize = 1_000;
 
@@ -47,14 +40,11 @@ impl GroupStore<'_> {
             .map(|entity| (entity.type_.clone(), entity.value.clone()))
             .collect();
         for (entity_type, entity_value) in entities {
-            let hours = match self.setting(&entity_type).await? {
-                Some(setting) => setting.window_hours.get(),
-                None => DEFAULT_WINDOW_HOURS,
-            };
+            let hours = grouping_of(self.0, &entity_type).await?.window_hours;
             groups.push(GroupId {
                 entity_type,
                 entity_value,
-                window_start: window_start(&signal.event_time, hours)?,
+                window_start: window_start(&signal.event_time, hours.into())?,
             });
         }
         let known = KnownSignal {
@@ -164,19 +154,11 @@ impl GroupStore<'_> {
     }
 
     pub async fn limits(&self, group: &GroupId) -> Result<Limits> {
-        let setting = self.setting(&group.entity_type).await?;
-        Ok(setting.map_or(DEFAULT_LIMITS, |setting| Limits {
+        let setting = grouping_of(self.0, &group.entity_type).await?;
+        Ok(Limits {
             severe: u64::from(setting.keep_severe) as usize,
             recent: (u64::from(setting.keep_newest) as usize).max(1),
-        }))
-    }
-
-    async fn setting(&self, entity_type: &EntityType) -> Result<Option<GroupingSetting>> {
-        let own = kv_keys::grouping(&EntityTypeScope::EntityType(entity_type.clone()));
-        match find_record(self.0, &own).await? {
-            Some(setting) => Ok(Some(setting)),
-            None => find_record(self.0, &kv_keys::grouping(&EntityTypeScope::Global)).await,
-        }
+        })
     }
 
     async fn create(&self, key: &KvKey, value: &impl Serialize) -> Result<Created> {

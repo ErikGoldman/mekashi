@@ -235,13 +235,7 @@ fn a_rule_needs_a_level_and_known_logs() {
         read_sigma_rule(&too_long),
         Err(NotImported::TooLarge)
     ));
-    for text in [
-        "",
-        "a: [",
-        "- a",
-        "title: only a title",
-        &format!("{good}---\n{good}"),
-    ] {
+    for text in ["", "a: [", "- a", "title: only a title"] {
         assert!(
             matches!(read_sigma_rule(text), Err(NotImported::Form(_))),
             "{text}"
@@ -324,5 +318,89 @@ fn a_rule_can_ask_for_a_field_to_be_missing() {
         let events = golden_cloudtrail();
         let found = events.iter().filter(|event| rule.is_completed_by(event));
         assert_eq!(found.count(), expected);
+    }
+}
+
+const COUNTING: &str = "
+title: Many refusals
+id: many
+level: medium
+correlation:
+  type: event_count
+  rules: [refused]
+  group-by: [sourceIPAddress, userIdentity.arn]
+  timespan: 1h
+  condition:
+    gte: 20
+---
+title: A refusal
+id: one
+name: refused
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  s:
+    errorCode: AccessDenied
+  condition: s
+";
+
+#[test]
+fn a_correlation_counts_the_events_of_its_rule() {
+    let rule = read_sigma_rule(COUNTING).unwrap();
+    assert_eq!(rule.rule_id.as_str(), "sigma_many");
+    assert_eq!(rule.title.as_str(), "Many refusals");
+    assert_eq!(rule.window_seconds.get(), 3600);
+    let after = rule.after.unwrap();
+    assert_eq!(after.at_least.get(), 19);
+    assert_eq!(after.counts, rule.completes);
+    let same = json!([["src_endpoint.ip"], ["user.uid_alt", "actor.user.uid_alt"]]);
+    assert_eq!(json!(after.same), same);
+
+    for (from, to, seconds, at_least) in [
+        ("gte: 20", "gt: 20", 3600, 20),
+        ("1h", "90m", 5400, 19),
+        ("1h", "1d", 86_400, 19),
+        ("[refused]", "[one]", 3600, 19),
+    ] {
+        let rule = read_sigma_rule(&COUNTING.replace(from, to)).unwrap();
+        assert_eq!(rule.window_seconds.get(), seconds, "{to}");
+        assert_eq!(rule.after.unwrap().at_least.get(), at_least, "{to}");
+    }
+    let (correlation, search) = COUNTING.split_once("---").unwrap();
+    let other_way_round = format!("{search}---{correlation}");
+    let rule = read_sigma_rule(&other_way_round).unwrap();
+    assert_eq!(rule.title.as_str(), "Many refusals");
+}
+
+#[test]
+fn a_correlation_that_cannot_be_taken_over_as_a_whole_is_refused() {
+    let search = COUNTING.split_once("---").unwrap().1;
+    for (from, to, reason) in [
+        ("event_count", "value_count", "type `value_count`"),
+        ("[refused]", "[refused, one]", "several rules"),
+        ("[refused]", "[other]", "about `other`"),
+        ("1h", "1w", "`1w` is not a time span"),
+        ("1h", "0m", "`0m` is not a time span"),
+        ("1h", "h", "`h` is not a time span"),
+        ("1h", "''", "`` is not a time span"),
+        ("1h", "25h", "more than a day"),
+        ("1h", "4294967295d", "more than a day"),
+        ("gte: 20", "gte: 1", "fewer than two"),
+        ("gte: 20", "gte: 0", "fewer than two"),
+        ("gte: 20", "lt: 20", "`gte` or `gt`"),
+        ("gte: 20", "gte: 20\n    lte: 30", "`gte` or `gt`"),
+        ("gte: 20", "gte: 20\n  aliases: {}", "`aliases`"),
+        ("gte: 20", "gte: 20\n  generate: true", "`generate`"),
+        ("gte: 20", "gte: 20\ngenerate: true", "`generate`"),
+        ("gte: 20", "gte: 20\n  other: true", "unknown field `other`"),
+        ("sourceIPAddress", "eventTime", "the field `eventTime`"),
+        ("level: medium\n", "", "needs a level"),
+        ("---", "---\ntitle: x\n---", "several rules"),
+        (search, "", "nothing to look for"),
+    ] {
+        assert!(COUNTING.contains(from), "{from}");
+        let error = read_sigma_rule(&COUNTING.replacen(from, to, 1)).expect_err(to);
+        assert!(error.to_string().contains(reason), "{to}: {error}");
     }
 }

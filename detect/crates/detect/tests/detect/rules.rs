@@ -1,9 +1,13 @@
-use detect::{RuleBook, RuleError, Trial, starter_rules};
-use siem_contracts::testing::{FaultTiming, ManualClock};
-use siem_contracts::{ErrorKind, Event, Id, Signal};
+use std::sync::Arc;
+
+use detect::{RuleBook, RuleError, RuleTrials, Trial, starter_rules};
+use serde_json::json;
+use siem_contracts::identity::sha256;
+use siem_contracts::testing::{FaultTiming, ManualClock, test_editor};
+use siem_contracts::{ErrorKind, Event, Id, SettingEditor, Signal, Timestamp};
 
 use crate::sent;
-use crate::signals::{Detection, Events, golden_cloudtrail};
+use crate::signals::{Detection, detecting_program, golden_cloudtrail};
 
 const SIGMA: &str = "
 title: Somebody lists machines
@@ -18,7 +22,8 @@ detection:
 
 struct Book {
     detection: Detection,
-    clock: ManualClock,
+    clock: Arc<ManualClock>,
+    trials: RuleTrials,
 }
 
 impl Book {
@@ -26,31 +31,39 @@ impl Book {
     fn new() -> Self {
         let detection = Detection::new();
         detection.commit(golden_cloudtrail()[..2].to_vec());
+        let noon = "2026-01-15T12:00:00.000Z".parse().unwrap();
+        let clock = Arc::new(ManualClock::starting_at(&noon));
         Self {
+            trials: RuleTrials {
+                events: detection.events.clone(),
+                clock: clock.clone(),
+                program: detecting_program(),
+            },
             detection,
-            clock: ManualClock::starting_at(&"2026-01-15T12:00:00.000Z".parse().unwrap()),
+            clock,
         }
+    }
+
+    fn editor(&self) -> SettingEditor<'_> {
+        test_editor(&*self.rules().kv, &*self.clock)
     }
 
     fn rules(&self) -> &RuleBook {
         &self.detection.detector.rules
     }
 
-    fn stored(&self) -> &Events {
-        self.detection.events.inner()
-    }
-
     async fn save(&self, sigma: &str) -> Result<u64, RuleError> {
-        let saved = self.rules().save(sigma, self.stored(), &self.clock).await?;
-        Ok(saved.rule_version.get())
+        let trial = self.try_out(sigma).await;
+        Ok(self
+            .rules()
+            .save(&self.editor(), trial)
+            .await?
+            .rule_version
+            .get())
     }
 
     async fn try_out(&self, sigma: &str) -> Trial {
-        let trial = self
-            .rules()
-            .try_out(sigma, self.stored(), &self.clock)
-            .await;
-        trial.unwrap()
+        self.trials.run(sigma).await.unwrap()
     }
 
     /// The rules and versions of the signals about the first golden raw file.
@@ -110,7 +123,10 @@ async fn a_rule_that_is_off_finds_nothing_and_keeps_its_version() {
     let book = Book::new();
     book.save(SIGMA).await.unwrap();
     for rule_id in ["sigma_list-machines", "aws_cloudtrail_stopped"] {
-        book.rules().switch(&id(rule_id), false).await.unwrap();
+        book.rules()
+            .switch(&book.editor(), &id(rule_id), false)
+            .await
+            .unwrap();
     }
     assert_eq!(book.found().await, []);
     // A change does not switch it on.
@@ -118,11 +134,14 @@ async fn a_rule_that_is_off_finds_nothing_and_keeps_its_version() {
     assert_eq!(book.save(&severe).await.unwrap(), 2);
     assert_eq!(book.found().await, []);
     book.rules()
-        .switch(&id("sigma_list-machines"), true)
+        .switch(&book.editor(), &id("sigma_list-machines"), true)
         .await
         .unwrap();
     assert_eq!(book.found().await, [own(2)]);
-    let unknown = book.rules().switch(&id("nobody"), false).await;
+    let unknown = book
+        .rules()
+        .switch(&book.editor(), &id("nobody"), false)
+        .await;
     assert!(matches!(unknown, Err(RuleError::Unknown)));
 }
 
@@ -179,4 +198,93 @@ async fn a_message_waits_while_the_rules_cannot_be_read() {
     assert_eq!(disposition.succeeded.len(), 0);
     assert_eq!(book.detection.signals.waiting(), 0);
     assert_eq!(book.found().await, [starter(), own(1)]);
+}
+
+const MANY: &str = "
+title: One address lists machines again and again
+id: many-lists
+level: medium
+correlation:
+  type: event_count
+  rules: [lists]
+  group-by: [sourceIPAddress]
+  timespan: 10m
+  condition: { gte: 3 }
+---
+title: Somebody lists machines
+name: lists
+logsource: { product: aws, service: cloudtrail }
+detection:
+  selection:
+    eventName: DescribeInstances
+  condition: selection
+";
+
+/// Lists machines from an address, so many seconds after 11 o'clock.
+fn listing(second: i64, address: &str) -> Event {
+    let events = golden_cloudtrail();
+    let is_listing = |event: &&Event| event.ocsf.extra["api"]["operation"] == "DescribeInstances";
+    let mut event = events.iter().find(is_listing).unwrap().clone();
+    let id = format!("{address}-{second}");
+    event.event_id = sha256(id.as_bytes());
+    event.raw_object_id = id.replace('.', "-").parse().unwrap();
+    let eleven = Timestamp::try_from("2026-01-15T11:00:00.000Z").unwrap();
+    let time = eleven.unix_ms().unwrap() + second * 1000;
+    event.event_time = Timestamp::from_unix_ms(time).unwrap();
+    let place = json!({ "ip": address });
+    event.ocsf.extra.insert("src_endpoint".into(), place);
+    event
+}
+
+#[tokio::test]
+async fn a_trial_of_a_rule_that_counts_finds_what_the_detector_finds() {
+    let book = Book::new();
+    let mut events = Vec::new();
+    // Four from one address, and three from another one that are not all in the same ten minutes.
+    events.extend([0, 1, 2, 3].map(|second| listing(second, "192.0.2.1")));
+    events.extend([5, 6, 600].map(|second| listing(second, "192.0.2.2")));
+    book.detection.commit(events.clone());
+
+    let trial = book.try_out(MANY).await;
+    assert_eq!((trial.events, trial.matches), (9, 1));
+    assert_eq!(trial.examples[0].event_id, events[2].event_id);
+
+    assert_eq!(book.save(MANY).await.unwrap(), 1);
+    for event in &events {
+        book.detection.detect(&event.raw_object_id).await;
+    }
+    let signals: Vec<Signal> = sent(&book.detection.signals).await;
+    let of_rule = signals
+        .iter()
+        .filter(|signal| signal.rule_id.as_str() == "sigma_many-lists");
+    let mut named: Vec<_> = of_rule.map(|signal| signal.event_ids.clone()).collect();
+    named.dedup();
+    let mut expected: Vec<_> = events[..3].iter().map(|e| e.event_id.clone()).collect();
+    expected.sort();
+    assert_eq!(named, [expected]);
+}
+
+#[tokio::test]
+async fn a_rule_that_counts_nothing_unusual_gives_no_signal() {
+    let book = Book::new();
+    let trial = book.try_out(MANY).await;
+    assert_eq!((trial.matches, trial.examples.len()), (0, 0));
+}
+
+/// For a login, the parser puts the user into another place.
+#[tokio::test]
+async fn a_group_can_be_about_a_field_with_several_places() {
+    let book = Book::new();
+    let mut events = [0, 1, 2].map(|second| listing(second, "192.0.2.1"));
+    assert!(events[0].ocsf.extra.get("user").is_none());
+    let by_user = MANY.replace("[sourceIPAddress]", "[userIdentity.arn]");
+    book.detection.commit(events.to_vec());
+    assert_eq!(book.try_out(&by_user).await.matches, 1);
+
+    let user = events[2].ocsf.extra["actor"]["user"].clone();
+    events[2].ocsf.extra.remove("actor");
+    events[2].ocsf.extra.insert("user".into(), user);
+    let book = Book::new();
+    book.detection.commit(events.to_vec());
+    assert_eq!(book.try_out(&by_user).await.matches, 1);
 }

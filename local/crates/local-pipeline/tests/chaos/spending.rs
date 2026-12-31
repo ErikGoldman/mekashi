@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use budget::{CostRecorder, budgets, save_budget};
 use serde_json::{Value, json};
-use siem_contracts::interfaces::{Budget, Kv};
+use siem_contracts::interfaces::Budget;
 use siem_contracts::{AlertKind, BudgetScope, Microusd, TableName};
 
 use crate::World;
@@ -15,7 +15,7 @@ const COST: u64 = 10;
 const DAILY_LIMIT: u64 = 100;
 const MONTHLY_LIMIT: u64 = 300;
 
-pub async fn set_budgets(kv: &dyn Kv) {
+pub async fn set_budgets(world: &World) {
     for scope in [
         json!({ "kind": "total" }),
         json!({ "kind": "stage", "stage": "investigate" }),
@@ -27,7 +27,7 @@ pub async fn set_budgets(kv: &dyn Kv) {
             "alert_every_percent_after": 50,
         });
         let setting = serde_json::from_value(setting).unwrap();
-        save_budget(kv, &setting).await.unwrap();
+        save_budget(&world.editor(), &setting).await.unwrap();
     }
 }
 

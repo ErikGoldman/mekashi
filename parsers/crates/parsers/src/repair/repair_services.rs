@@ -1,21 +1,24 @@
 use async_trait::async_trait;
 use siem_contracts::decisions::{
-    ProposalVerdict, RepairAnswer, RepairNews, Repairing, RepairingCall, RepairingReply, Services,
-    SourceCondition,
+    ProposalReview, ProposalVerdict, RepairAnswer, RepairNews, Repairing, RepairingCall,
+    RepairingReply, Services, SourceCondition,
 };
 use siem_contracts::settings::find_record;
 use siem_contracts::{
     ActiveParser, Alert, AlertKind, ErrorKind, Id, InterfaceError, ModelOutcome, NonEmptyText,
-    Severity, kv_keys,
+    ParserProposal, Severity, kv_keys,
 };
 use uuid::Uuid;
 
 use super::ParserRepairer;
 use super::proposal::{Answer, Proposal, read_answer};
-use super::question::{Refusal, question};
+use super::question::{Material, Refusal, question};
+use super::review::{Exchange, Opinion, read_opinion, review_question};
 use super::unread::{Cause, UnreadLogs, WaitingSource, unread_logs};
+use crate::event_times::is_about_time;
 use crate::parse_services::version_1;
-use crate::promotion::{Candidate, PromotionError, PromotionReport};
+use crate::promotion::{Candidate, CheckReport, PromotionError};
+use crate::proposals::{automatic_from, keep_for_a_person};
 
 /// Carries out what the program asks for while it repairs the parsers of `sources`.
 pub(crate) struct RepairServices<'a> {
@@ -33,6 +36,14 @@ struct Current {
     /// What this repair is about.
     cause: Option<Cause>,
     proposal: Option<Proposal>,
+    /// The model that wrote the proposal.
+    author: Option<NonEmptyText>,
+    /// The proposal, once it passed all checks.
+    candidate: Option<Candidate>,
+    /// What the reviewer said about the candidate.
+    opinion: Option<Opinion>,
+    /// What it objected to last.
+    objections: Option<String>,
     refusal: Option<Refusal>,
     /// Why there is no repair so far.
     problem: String,
@@ -75,7 +86,10 @@ impl<'a> RepairServices<'a> {
             RepairingCall::Load { message } => return self.load(message),
             RepairingCall::Look => return self.look().await.map(RepairingReply::Source),
             RepairingCall::Ask => return self.ask().await.map(RepairingReply::Answer),
-            RepairingCall::Try => return self.try_out().await.map(RepairingReply::Verdict),
+            RepairingCall::Check => return self.check().await.map(RepairingReply::Verdict),
+            RepairingCall::Review => return self.review().await.map(RepairingReply::Reviewed),
+            RepairingCall::Publish => return self.publish().await,
+            RepairingCall::Keep => self.keep().await?,
             RepairingCall::Claim { until_unix_ms } => self.claim(until_unix_ms).await?,
             RepairingCall::Replay => self.replay().await?,
             RepairingCall::Tell { news } => self.tell(news).await?,
@@ -94,6 +108,10 @@ impl<'a> RepairServices<'a> {
             active: None,
             cause: None,
             proposal: None,
+            author: None,
+            candidate: None,
+            opinion: None,
+            objections: None,
             refusal: None,
             problem: String::new(),
             raw_files_read_again: 0,
@@ -122,9 +140,8 @@ impl<'a> RepairServices<'a> {
     /// An error means that a provider may have been paid. If the gateway refuses the question, it was not.
     async fn ask(&mut self) -> Result<RepairAnswer> {
         let current = self.current()?;
-        let (cause, active) = (current.cause()?, current.active()?);
         let refusal = current.refusal.as_ref();
-        let question = match question(current.unread(), cause, &active.program, refusal) {
+        let question = match question(current.unread(), &current.material()?, refusal) {
             Ok(question) => question,
             Err(reason) => {
                 self.current_mut()?.problem = reason;
@@ -139,14 +156,19 @@ impl<'a> RepairServices<'a> {
             outcome => outcome?,
         };
         let current = self.current_mut()?;
-        current.proposal = None;
+        (current.proposal, current.candidate, current.opinion) = (None, None, None);
         let answer = match outcome {
             ModelOutcome::NoUsableModel { .. } => return Ok(RepairAnswer::NotAsked),
             ModelOutcome::Failed { reason, .. } => {
                 current.problem = format!("a model gave no answer: {}", reason.as_str());
                 return Ok(RepairAnswer::Nothing);
             }
-            ModelOutcome::Completed { output, .. } => read_answer(output),
+            ModelOutcome::Completed {
+                output, model_id, ..
+            } => {
+                current.author = Some(model_id);
+                read_answer(output)
+            }
         };
         Ok(match answer {
             Some(Answer::Propose(proposal)) => {
@@ -164,13 +186,14 @@ impl<'a> RepairServices<'a> {
         })
     }
 
-    async fn try_out(&mut self) -> Result<ProposalVerdict> {
+    async fn check(&mut self) -> Result<ProposalVerdict> {
         let current = self.current()?;
         let proposal = current.proposal.clone().ok_or(ServiceError::Unknown)?;
         let promoter = &self.repairer.promoter;
-        let samples = &current.cause()?.samples;
-        let problem = match proposal.tests(&promoter.sandbox, samples).await? {
-            Err(problem) => problem,
+        let settings = promoter.settings_of(&current.unread().source_id).await?;
+        let tests = proposal.tests(&promoter.sandbox, current.cause()?, &settings);
+        let checked = match tests.await? {
+            Err(problem) => Err(problem),
             Ok(new_tests) => {
                 let candidate = Candidate {
                     source_id: current.unread().source_id.clone(),
@@ -178,20 +201,98 @@ impl<'a> RepairServices<'a> {
                     new_tests,
                     written_by_ai: true,
                 };
-                let report = promoter.promote(&candidate).await?;
-                if report.promotion_seq.is_some() {
-                    return Ok(ProposalVerdict::Promoted);
+                let checks = promoter.check(&candidate).await?;
+                match checks.iter().all(|check| check.passed) {
+                    true => Ok(candidate),
+                    false => Err(failed_checks(&checks)),
                 }
-                failed_checks(&report)
             }
         };
         let current = self.current_mut()?;
-        current.problem = format!("the last proposal was refused: {problem}");
-        current.refusal = Some(Refusal {
-            program: proposal.program,
-            problem,
-        });
-        Ok(ProposalVerdict::Refused)
+        match checked {
+            Ok(candidate) => {
+                current.candidate = Some(candidate);
+                Ok(ProposalVerdict::Passes)
+            }
+            Err(problem) => {
+                current.refuse(proposal.program, problem);
+                Ok(ProposalVerdict::Fails)
+            }
+        }
+    }
+
+    /// Without a review the proposal waits for a person, so nothing that was paid for is lost.
+    async fn review(&mut self) -> Result<ProposalReview> {
+        let current = self.current()?;
+        let question = review_question(
+            current.unread(),
+            &current.material()?,
+            current.candidate()?,
+            current.exchange().as_ref(),
+            current.author.as_ref().ok_or(ServiceError::Unknown)?,
+        );
+        let opinion = match self.repairer.models.complete(&question).await {
+            Ok(ModelOutcome::Completed { output, .. }) => read_opinion(output),
+            Ok(ModelOutcome::Failed { .. } | ModelOutcome::NoUsableModel { .. }) => None,
+            Err(error) => {
+                tracing::warn!(%error, "nobody could review a parser");
+                None
+            }
+        };
+        let source_id = current.unread().source_id.clone();
+        let needed = automatic_from(&*self.repairer.kv, &source_id).await?.into();
+        let current = self.current_mut()?;
+        current.opinion = opinion;
+        Ok(match &current.opinion {
+            None => ProposalReview::None,
+            Some(Opinion::Agree { confidence, .. }) => ProposalReview::Agrees {
+                confidence: (*confidence).into(),
+                needed,
+            },
+            Some(objection @ Opinion::Object { .. }) => {
+                let objections = objection.as_review().remarks;
+                let program = current.candidate()?.program.clone();
+                current.objections = Some(objections.clone());
+                current.refuse(program, format!("another model objects:\n{objections}"));
+                ProposalReview::Objects
+            }
+        })
+    }
+
+    /// Not done if the parser that the proposal was made from is not active any more. The next repair looks again.
+    async fn publish(&mut self) -> Result<RepairingReply> {
+        let reviewed_against = self.current()?.active_seq();
+        self.read_active().await?;
+        let current = self.current()?;
+        if current.active_seq() != reviewed_against {
+            return Ok(RepairingReply::NotDone);
+        }
+        let promoter = &self.repairer.promoter;
+        let report = promoter.promote(current.candidate()?, None).await?;
+        Ok(match report.promotion_seq {
+            Some(_) => RepairingReply::Done,
+            None => RepairingReply::NotDone,
+        })
+    }
+
+    async fn keep(&mut self) -> Result<()> {
+        let current = self.current()?;
+        let unread = current.unread();
+        let candidate = current.candidate()?.clone();
+        let proposal = ParserProposal {
+            schema_version: version_1(),
+            trace_id: unread.trace_id.clone(),
+            source_id: candidate.source_id,
+            fingerprint: current.cause()?.fingerprint.clone(),
+            replaces_seq: current.active()?.promotion_seq,
+            program: candidate.program,
+            new_tests: candidate.new_tests,
+            review: current.opinion.as_ref().map(Opinion::as_review),
+            proposed_at: self.repairer.clock.now(),
+        };
+        keep_for_a_person(&*self.repairer.kv, &proposal).await?;
+        self.current_mut()?.problem = "AI wrote a repair, and a person decides about it".to_owned();
+        Ok(())
     }
 
     /// The parser that is active now gets the raw files, also if it is newer than the one that the program saw.
@@ -218,19 +319,30 @@ impl<'a> RepairServices<'a> {
             RepairNews::OldLogsAreReadAgain => {
                 let active = current.active()?;
                 let author = match active.written_by_ai {
+                    _ if active.only_settings_changed == Some(true) => {
+                        "The program is the same, and a person changed the settings for its events."
+                    }
                     Some(true) => "AI wrote it, and it passed all checks. You can go back to an older version.",
                     _ => "A person put it live.",
                 };
                 let (version, count) = (active.promotion_seq, current.raw_files_read_again);
                 (
                     Severity::Low,
-                    format!("{source} has a new parser"),
+                    format!("{source} has a new version of its parser"),
                     format!(
                         "Version {version} is active. {author} Raw files with logs that older versions could not \
                          read, which are read again now: {count}."
                     ),
                 )
             }
+            RepairNews::APersonIsNeeded if is_about_time(&current.cause()?.error) => (
+                Severity::Medium,
+                format!("Some logs of {source} have a time that cannot be right"),
+                "AI could not find a mistake of the parser, so the logs may really say that. They are kept until a \
+                 person decides. The page of the source shows the times and the machines. You can allow older logs, use \
+                 the time of arrival, or change the parser."
+                    .to_owned(),
+            ),
             RepairNews::APersonIsNeeded => (
                 Severity::Medium,
                 format!("Some logs of {source} cannot be read"),
@@ -238,6 +350,23 @@ impl<'a> RepairServices<'a> {
                  source shows the error."
                     .to_owned(),
             ),
+            RepairNews::AParserWaitsForAPerson => {
+                let review = match current.opinion.as_ref().map(Opinion::as_review) {
+                    None => "No other model could review it.".to_owned(),
+                    Some(review) if review.agrees => {
+                        format!("Another model agrees, with {} confidence.", review.confidence)
+                    }
+                    Some(_) => "Another model still objects to it.".to_owned(),
+                };
+                (
+                    Severity::Medium,
+                    format!("A new parser for {source} waits for you"),
+                    format!(
+                        "Some logs of {source} cannot be read. AI wrote a parser that reads them, and it passed all \
+                         checks. {review} Accept or reject it on the page of the source. The logs are kept until then."
+                    ),
+                )
+            }
         };
         let alert = Alert {
             schema_version: version_1(),
@@ -294,6 +423,30 @@ impl Current {
         &self.source.about
     }
 
+    fn material(&self) -> Result<Material<'_>> {
+        Ok(Material {
+            cause: self.cause()?,
+            program: &self.active()?.program,
+        })
+    }
+
+    fn candidate(&self) -> Result<&Candidate> {
+        self.candidate.as_ref().ok_or(ServiceError::Unknown)
+    }
+
+    /// None if the reviewer has not objected so far.
+    fn exchange(&self) -> Option<Exchange> {
+        let answer = self.proposal.as_ref()?.answer_to_reviewer.clone();
+        let objections = self.objections.clone()?;
+        Some(Exchange { objections, answer })
+    }
+
+    /// The next question to the author says why.
+    fn refuse(&mut self, program: NonEmptyText, problem: String) {
+        self.problem = format!("the last proposal was refused: {problem}");
+        self.refusal = Some(Refusal { program, problem });
+    }
+
     fn cause(&self) -> Result<&Cause> {
         self.cause.as_ref().ok_or(ServiceError::Unknown)
     }
@@ -309,8 +462,8 @@ impl Current {
     }
 }
 
-fn failed_checks(report: &PromotionReport) -> String {
-    let failed = report.checks.iter().filter(|check| !check.passed);
+fn failed_checks(checks: &[CheckReport]) -> String {
+    let failed = checks.iter().filter(|check| !check.passed);
     let failed = failed.map(|check| format!("{}: {}", check.check, check.details));
     failed.collect::<Vec<_>>().join("\n")
 }

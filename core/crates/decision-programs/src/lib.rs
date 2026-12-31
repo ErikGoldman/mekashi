@@ -17,6 +17,10 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
+mod host_check;
+
+pub use host_check::{Host, HostProblem, check_host};
+
 /// Where Bazel puts the programs in this checkout. For tests.
 pub fn built_programs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.bazel/bin")
@@ -102,7 +106,7 @@ impl<S: StageLogic> StageProgram<S> for ProgramClient<S> {
 }
 
 impl RunningProgram {
-    fn start(path: &PathBuf) -> Result<Self, ProgramFailure> {
+    fn start(path: &Path) -> Result<Self, ProgramFailure> {
         let mut process = Command::new(path)
             .env_clear()
             .stdin(Stdio::piped())
@@ -173,8 +177,12 @@ impl RunningProgram {
         message: &Sent,
     ) -> Result<Received, ProgramFailure> {
         let message = encode_message(message).map_err(|_| ProgramFailure::QuestionTooLarge)?;
-        self.input.write_all(&message).await.map_err(stopped)?;
+        self.send(&message).await?;
         decode_message(&self.read_message().await?).map_err(|_| ProgramFailure::BadReply)
+    }
+
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), ProgramFailure> {
+        self.input.write_all(bytes).await.map_err(stopped)
     }
 
     async fn read_message(&mut self) -> Result<Vec<u8>, ProgramFailure> {

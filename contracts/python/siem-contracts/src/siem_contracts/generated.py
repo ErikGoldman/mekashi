@@ -15,6 +15,7 @@ class AlertKind(StrEnum):
     work_skipped = 'work_skipped'
     report_ready = 'report_ready'
     parser_repair = 'parser_repair'
+    late_senders = 'late_senders'
 
 
 class AlertPayload(ContractModel):
@@ -25,6 +26,17 @@ class AlertPayload(ContractModel):
     model_config = ConfigDict(
         extra='allow',
     )
+
+
+class AutomaticFrom(StrEnum):
+    """
+    The least confidence of the reviewer with which a parser written by AI goes live without a person. never: a person always decides.
+    """
+
+    never = 'never'
+    high = 'high'
+    medium = 'medium'
+    low = 'low'
 
 
 type BlobPath = Annotated[
@@ -55,10 +67,26 @@ class CaseChange(StrEnum):
     reopened = 'reopened'
 
 
+class Comparison(StrEnum):
+    """
+    When two values of an index type are the same. ip: as addresses, and anything else is left out. ignore_case: upper and lower case are the same. exact: every character counts.
+    """
+
+    ip = 'ip'
+    ignore_case = 'ignore_case'
+    exact = 'exact'
+
+
 class Confidence(StrEnum):
     low = 'low'
     medium = 'medium'
     high = 'high'
+
+
+type CurrentWithinMinutes = Annotated[int, Field(ge=1, le=10080)]
+"""
+At most a week.
+"""
 
 
 type EntityType = Annotated[str, Field(pattern='^[a-z][a-z0-9_]{0,62}$')]
@@ -149,10 +177,44 @@ class GroupModelResult(StrEnum):
     not_run = 'not_run'
 
 
+type HoursLate = Annotated[int, Field(ge=1, le=87600)]
+"""
+At most ten years.
+"""
+
+
 type Id = Annotated[str, Field(pattern='^[A-Za-z0-9_-]{1,128}$')]
 """
 An opaque identifier assigned by the stage that creates the record.
 """
+
+
+class IndexField(ContractModel):
+    """
+    One place where events have values of an index type. A type can have several places.
+    """
+
+    field: FieldPath
+    index_type: EntityType
+
+
+class IndexType(ContractModel):
+    """
+    A kind of value that people can search for, such as an email address.
+    """
+
+    name: EntityType
+    comparison: Comparison
+
+
+class IndexedPlace(ContractModel):
+    """
+    An IndexField together with the comparison of its type.
+    """
+
+    field: FieldPath
+    index_type: EntityType
+    comparison: Comparison
 
 
 type KeepLimit = Annotated[int, Field(ge=0, le=2000)]
@@ -167,19 +229,15 @@ Money in millionths of a US dollar.
 """
 
 
+type MinutesAhead = Annotated[int, Field(ge=0, le=1440)]
+"""
+At most a day.
+"""
+
+
 class ModelFeature(StrEnum):
     structured_output = 'structured_output'
     tool_use = 'tool_use'
-
-
-class ModelCompleted(ContractModel):
-    """
-    failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.
-    """
-
-    outcome: Literal['completed']
-    output: dict[str, Any]
-    cost_microusd: Microusd
 
 
 class ModelTask(StrEnum):
@@ -192,6 +250,7 @@ class ModelTask(StrEnum):
     investigate_simple = 'investigate_simple'
     investigate_complex = 'investigate_complex'
     draft_alert_payload = 'draft_alert_payload'
+    parser_review = 'parser_review'
 
 
 type NonEmptyText = Annotated[str, Field(min_length=1)]
@@ -233,6 +292,22 @@ class ParseFailureState(StrEnum):
     discarded = 'discarded'
 
 
+class ParserReview(ContractModel):
+    """
+    What another model than the author said about a parser in the end.
+    """
+
+    agrees: bool
+    """
+    False if it still objected when the author had no more tries. The confidence is low then.
+    """
+    confidence: Confidence
+    remarks: str
+    """
+    It can repeat parts of a log.
+    """
+
+
 class Priority(StrEnum):
     """
     Order in which waiting work runs.
@@ -246,14 +321,6 @@ class Priority(StrEnum):
 class QueryEstimate(ContractModel):
     scanned_bytes: Annotated[int, Field(ge=0)]
     cost_microusd: Microusd
-
-
-class QueryEvidence(ContractModel):
-    query: NonEmptyText
-    result_path: BlobPath
-    """
-    Saved result of the query, under reports/.
-    """
 
 
 class QueryPage(ContractModel):
@@ -344,6 +411,16 @@ class SettingName(StrEnum):
     task_assignment = 'task_assignment'
     alert_channel = 'alert_channel'
     source = 'source'
+    common_entity = 'common_entity'
+    expected_sender = 'expected_sender'
+    parser_acceptance = 'parser_acceptance'
+    detection_rule = 'detection_rule'
+    given_up_log = 'given_up_log'
+    account = 'account'
+    sign_in_provider = 'sign_in_provider'
+    index_types = 'index_types'
+    index_fields = 'index_fields'
+    event_times = 'event_times'
 
 
 class Severity(StrEnum):
@@ -417,12 +494,6 @@ class Stage(StrEnum):
     console = 'console'
 
 
-type SupportingQueries = Annotated[list[QueryEvidence], Field(min_length=1)]
-"""
-At least one query.
-"""
-
-
 class TableName(StrEnum):
     events = 'events'
     parse_failures = 'parse_failures'
@@ -430,6 +501,7 @@ class TableName(StrEnum):
     stage_stats = 'stage_stats'
     cost_log = 'cost_log'
     value_index = 'value_index'
+    outdated_copies = 'outdated_copies'
     signal_entities = 'signal_entities'
     group_reviews = 'group_reviews'
     case_history = 'case_history'
@@ -487,6 +559,15 @@ Follows one piece of data through every stage. 32 lowercase hex digits, as in W3
 """
 
 
+class UnlikelyTime(StrEnum):
+    """
+    What becomes of a log whose time cannot be right. fail: no parser can read it, so the repair looks at it, and then a person. use_arrival: its events get the time when it arrived, and metadata.original_time has the other one.
+    """
+
+    fail = 'fail'
+    use_arrival = 'use_arrival'
+
+
 class VerdictLabel(StrEnum):
     true_positive = 'true_positive'
     false_positive = 'false_positive'
@@ -494,34 +575,10 @@ class VerdictLabel(StrEnum):
     undetermined = 'undetermined'
 
 
-class ActiveParser(ContractModel):
-    """
-    The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
-    """
-
-    schema_version: SchemaVersion
-    source_id: SourceId
-    parser_id: Id
-    promotion_seq: Annotated[int, Field(ge=1)]
-    """
-    Increases with every parser promotion or rollback, and starts at 1.
-    """
-    program: NonEmptyText
-    """
-    Source code in VRL.
-    """
-    promoted_at: Timestamp | None = None
-    """
-    Absent for a parser that came with the installation.
-    """
-    restores: Annotated[int | None, Field(ge=1)] = None
-    """
-    After a rollback, the promotion_seq of the older version that is active again.
-    """
-    written_by_ai: bool | None = None
-    """
-    True if a model wrote the program to repair the one before it.
-    """
+type WindowHours = Annotated[int, Field(ge=1, le=8760)]
+"""
+Length of the window of event time that signals share. At most a year.
+"""
 
 
 class Alert(ContractModel):
@@ -564,19 +621,6 @@ class AlertChannel(ContractModel):
     Name of the secret sent as the Authorization header. Absent when the URL is enough.
     """
     payload: AlertPayload
-
-
-class BatchCommitted(ContractModel):
-    """
-    One raw object's rows are visible in a table. Written by Storage.
-    """
-
-    schema_version: SchemaVersion
-    trace_id: TraceId
-    table: TableName
-    raw_object_id: Id
-    snapshot_id: SnapshotId
-    is_replay: bool
 
 
 class StageBudget(ContractModel):
@@ -718,6 +762,31 @@ class EnvelopeHeader(ContractModel):
     content_type: NonEmptyText
 
 
+class EventSettings(ContractModel):
+    """
+    All that people have set about the events of one source. It is a part of each parser version, so that one version always makes the same events of a log.
+    """
+
+    group_fields: list[GroupField]
+    indexed_places: list[IndexedPlace]
+    max_hours_late: HoursLate
+    max_minutes_ahead: MinutesAhead
+    otherwise: UnlikelyTime
+
+
+class EventTimesSetting(ContractModel):
+    """
+    How far the time in a log may be from the time when it arrived. Without this setting: 168 hours before, 10 minutes after, and fail. A machine is up to date if its newest log arrives within current_within_minutes, or without this setting within an hour.
+    """
+
+    schema_version: SchemaVersion
+    scope: SourceScope
+    max_hours_late: HoursLate
+    max_minutes_ahead: MinutesAhead
+    otherwise: UnlikelyTime
+    current_within_minutes: CurrentWithinMinutes
+
+
 class ExpectedSender(ContractModel):
     """
     Who should send logs, so that Detection notices when nothing arrives any more. Written by Console, or from an inventory.
@@ -768,14 +837,33 @@ class GroupReview(ContractModel):
 
 class GroupingSetting(ContractModel):
     """
-    Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.
+    How signals are grouped, and the limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.
     """
 
     schema_version: SchemaVersion
     scope: EntityTypeScope
-    window_hours: Annotated[int, Field(ge=1)]
+    window_hours: WindowHours
     keep_severe: KeepLimit
     keep_newest: KeepLimit
+
+
+class IndexFieldsSetting(ContractModel):
+    """
+    Where the values are that people can search for. A source has the places of the global list and those of its own.
+    """
+
+    schema_version: SchemaVersion
+    scope: SourceScope
+    index_fields: list[IndexField]
+
+
+class IndexTypesSetting(ContractModel):
+    """
+    The kinds of values that people can search for. Each name is there once.
+    """
+
+    schema_version: SchemaVersion
+    index_types: list[IndexType]
 
 
 class UntrustedContent(ContractModel):
@@ -793,6 +881,20 @@ class ModelInput(ContractModel):
 
     instructions: NonEmptyText
     untrusted: list[UntrustedContent]
+
+
+class ModelCompleted(ContractModel):
+    """
+    failed and no_usable_model mean that there is no answer. The caller records that. After failed, which may have cost money, it does not ask the same again. After no_usable_model, which was free, it can ask again some minutes later.
+    """
+
+    outcome: Literal['completed']
+    model_id: NonEmptyText
+    """
+    What the provider calls the model that answered.
+    """
+    output: dict[str, Any]
+    cost_microusd: Microusd
 
 
 class ModelFailed(ContractModel):
@@ -864,39 +966,21 @@ class ParseFailure(ContractModel):
     Same for failures with the same cause, so one repair job covers them all.
     """
     error: NonEmptyText
+    machine: str
+    """
+    The device.hostname of the first event that was refused, in lowercase. Empty if the parser gave no events or none with a hostname.
+    """
     state: ParseFailureState
 
 
-class ParsedBatch(ContractModel):
+class ParserAcceptanceSetting(ContractModel):
     """
-    What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
+    Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.
     """
 
     schema_version: SchemaVersion
-    trace_id: TraceId
-    source_id: SourceId
-    raw_object_id: Id
-    raw_object_path: BlobPath
-    parser_id: Id
-    promotion_seq: Annotated[int, Field(ge=0)]
-    """
-    Increases with every parser promotion or rollback. The highest value wins.
-    """
-    staged_path: BlobPath
-    """
-    The events.
-    """
-    failures_path: BlobPath
-    event_count: Annotated[int, Field(ge=0)]
-    failure_count: Annotated[int, Field(ge=0)]
-    record_states: RecordStates
-    """
-    What this parser made of each record: p if it gave events, or else w.
-    """
-    is_replay: bool | None = None
-    """
-    True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
-    """
+    scope: SourceScope
+    automatic_from: AutomaticFrom
 
 
 class RawObjectRef(ContractModel):
@@ -1044,15 +1128,6 @@ class SpendContext(ContractModel):
     """
 
 
-class SupportedClaim(ContractModel):
-    """
-    A statement and the queries that support it. A claim without a query is not allowed.
-    """
-
-    claim: NonEmptyText
-    queries: SupportingQueries
-
-
 class TimeWindow(ContractModel):
     """
     Includes start, excludes end.
@@ -1080,6 +1155,62 @@ class Verdict(ContractModel):
     """
 
 
+class ActiveParser(ContractModel):
+    """
+    The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
+    """
+
+    schema_version: SchemaVersion
+    source_id: SourceId
+    parser_id: Id
+    promotion_seq: Annotated[int, Field(ge=1)]
+    """
+    Increases with every parser promotion, rollback or change of its settings, and starts at 1.
+    """
+    program: NonEmptyText
+    """
+    Source code in VRL.
+    """
+    promoted_at: Timestamp | None = None
+    """
+    Absent for a parser that came with the installation.
+    """
+    promoted_by: NonEmptyText | None = None
+    """
+    The person who promoted it, accepted it or went back to it. Absent if no person did.
+    """
+    restores: Annotated[int | None, Field(ge=1)] = None
+    """
+    After a rollback, the promotion_seq of the older version that is active again.
+    """
+    settings: EventSettings
+    only_settings_changed: bool | None = None
+    """
+    True if the program is that of the version before.
+    """
+    written_by_ai: bool | None = None
+    """
+    True if a model wrote the program to repair the one before it.
+    """
+
+
+class BatchCommitted(ContractModel):
+    """
+    One raw object's rows are visible in a table. Written by Storage.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    table: TableName
+    raw_object_id: Id
+    snapshot_id: SnapshotId
+    event_times: TimeWindow | None = None
+    """
+    The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.
+    """
+    is_replay: bool
+
+
 class CaseRequest(ContractModel):
     """
     Asks for an investigation. Written by Scoring.
@@ -1093,6 +1224,15 @@ class CaseRequest(ContractModel):
     score: Score
     reason: NonEmptyText
     priority: Priority
+
+
+class CommonEntity(ContractModel):
+    """
+    An entity that many people or machines share, such as the address of a gateway. A group of signals about it says less about an attack. It counts as long as the record exists.
+    """
+
+    schema_version: SchemaVersion
+    entity: Entity
 
 
 class Event(ContractModel):
@@ -1113,10 +1253,18 @@ class Event(ContractModel):
     parser_id: Id
     promotion_seq: Annotated[int, Field(ge=0)]
     event_time: Timestamp
+    received_at: Timestamp
+    """
+    When the log arrived.
+    """
     ocsf: OcsfFields
     entities: list[Entity]
     """
     Values of the source's group fields, without duplicates, sorted by type and then value.
+    """
+    indexed_values: list[Entity]
+    """
+    Values that people can search for, without duplicates, sorted by type and then value. IndexFieldsSetting says where they come from.
     """
     unmapped: dict[str, Any]
     """
@@ -1146,6 +1294,46 @@ class ModelRequest(ContractModel):
     """
     A call that could cost more is refused with a permanent error before it spends anything.
     """
+    not_by: NonEmptyText | None = None
+    """
+    The model_id of a model that may not answer, because it wrote what this call reviews.
+    """
+
+
+class ParsedBatch(ContractModel):
+    """
+    What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    source_id: SourceId
+    raw_object_id: Id
+    raw_object_path: BlobPath
+    parser_id: Id
+    promotion_seq: Annotated[int, Field(ge=0)]
+    """
+    Increases with every parser promotion or rollback. The highest value wins.
+    """
+    staged_path: BlobPath
+    """
+    The events.
+    """
+    failures_path: BlobPath
+    event_count: Annotated[int, Field(ge=0)]
+    failure_count: Annotated[int, Field(ge=0)]
+    record_states: RecordStates
+    """
+    What this parser made of each record: p if it gave events, or else w.
+    """
+    event_times: TimeWindow | None = None
+    """
+    From the first event to right after the last one. Absent if there are no events.
+    """
+    is_replay: bool | None = None
+    """
+    True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
+    """
 
 
 class ParserTest(ContractModel):
@@ -1167,39 +1355,40 @@ class ParserTest(ContractModel):
     """
 
 
+class QueryEvidence(ContractModel):
+    query: NonEmptyText
+    result_path: BlobPath
+    """
+    Saved result of the query, under reports/.
+    """
+    having: list[Entity] | None = None
+    """
+    The query saw only events with at least one of these values. Empty or absent if it saw all.
+    """
+    window: TimeWindow | None = None
+    """
+    The query saw only events of this time. Absent if it saw all.
+    """
+
+
 class QueryRequest(ContractModel):
     context: SpendContext
     sql: NonEmptyText
     """
     One read-only statement in DuckDB's dialect. Storage translates it for the large engines.
     """
-    about: Entity | None = None
+    having: list[Entity] | None = None
     """
-    If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.
+    If it is not empty, `events_current` and `stored_events` have only the events with at least one of these among their `indexed_values`. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the value in it, the older event is there.
+    """
+    window: TimeWindow | None = None
+    """
+    If it is there, `events_current` and `stored_events` have only the events whose `event_time` is in it. The query then reads only the files of these days. If a newer parser found a time on another day in a record, the older event is there until the next search for such copies.
     """
     max_cost_microusd: Microusd
     """
     A call that could cost more is refused with a permanent error before it spends anything.
     """
-
-
-class Report(ContractModel):
-    """
-    Result of an investigation. Written by Investigation.
-    """
-
-    schema_version: SchemaVersion
-    trace_id: TraceId
-    case_id: Id
-    status: ReportStatus
-    root_cause: SupportedClaim | None = None
-    """
-    Absent unless status is root_cause_found.
-    """
-    confidence: Confidence
-    evidence: list[SupportedClaim]
-    next_step: NonEmptyText
-    cost_microusd: Microusd
 
 
 class Signal(ContractModel):
@@ -1256,3 +1445,65 @@ class StageStat(ContractModel):
     Records not processed, for example because no model was usable.
     """
     bytes: Annotated[int, Field(ge=0)]
+
+
+type SupportingQueries = Annotated[list[QueryEvidence], Field(min_length=1)]
+"""
+At least one query.
+"""
+
+
+class ParserProposal(ContractModel):
+    """
+    A parser written by AI that passed all checks and waits for a person. Written by Parsers, and shown by Console.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    source_id: SourceId
+    fingerprint: Sha256
+    """
+    That of the failure which it repairs.
+    """
+    replaces_seq: Annotated[int, Field(ge=1)]
+    """
+    The promotion_seq of the parser that it was made from. Once another one is active, nobody can accept it.
+    """
+    program: NonEmptyText
+    """
+    Source code in VRL.
+    """
+    new_tests: list[ParserTest]
+    review: ParserReview | None = None
+    """
+    Absent if no other model could review it.
+    """
+    proposed_at: Timestamp
+
+
+class SupportedClaim(ContractModel):
+    """
+    A statement and the queries that support it. A claim without a query is not allowed.
+    """
+
+    claim: NonEmptyText
+    queries: SupportingQueries
+
+
+class Report(ContractModel):
+    """
+    Result of an investigation. Written by Investigation.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    case_id: Id
+    status: ReportStatus
+    root_cause: SupportedClaim | None = None
+    """
+    Absent unless status is root_cause_found.
+    """
+    confidence: Confidence
+    evidence: list[SupportedClaim]
+    next_step: NonEmptyText
+    cost_microusd: Microusd

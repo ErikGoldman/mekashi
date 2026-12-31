@@ -1,0 +1,44 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.lateness_check.crate.needs use
+    ends-returns-goal, facts-read_gaps-returns-in_err-gaps-goal, facts-read_gaps-returns-then-len-gt0-goal
+from Rattle.lateness_check.specs use NumbersFit, numbers_bytes
+from Rattle.number_list.specs use ReadsOne
+from Rattle.number_list.specs.Lemmas.Meaning use same_numbers
+
+pub facts-read_gaps-returns-in_err-gaps {𝓁} : facts-read_gaps-returns-in_err-gaps-goal {𝓁}
+facts-read_gaps-returns-in_err-gaps known gaps fits same =
+    let none = subst (ReadsOne numbers_bytes NumbersFit _) known.in_err-gaps.is
+          known.split_numbers-gaps.ensures.value in
+    none gaps [] fits (same ∙ sym (append-nil _))
+
+pub facts-read_gaps-returns-then-len-gt0 {𝓁} : facts-read_gaps-returns-then-len-gt0-goal {𝓁}
+facts-read_gaps-returns-then-len-gt0 known gaps fits same =
+    let read = subst (ReadsOne numbers_bytes NumbersFit _) known.in_ok-gaps.is
+          known.split_numbers-gaps.ensures.value in
+    let rest = (same_numbers _ gaps _ [] read.0 fits (sym read.1 ∙ same ∙ sym (append-nil _))).1 in
+    absurd (grind (rest, known.len.ensures.value, known.if-len-gt0.is))
+
+pub ends-returns {𝓁} : ends-returns-goal {𝓁}
+ends-returns known =
+    let gaps = known.args.gaps.now in
+    let some : 0 < length gaps = grind (known.if-len-eq0.is, known.len.ensures.value) in
+    let last : length gaps - 1 < length gaps = omega (some) in
+    (grind (known.element-gaps.is, get_elem?-eq-get_or gaps 0 some),
+      grind (known.element-gaps-2.is, known.len-2.ensures.value, get_elem?-eq-get_or gaps 0 last))

@@ -222,9 +222,40 @@ It assumes three things:
 - A metadata file never changes, and a new one has a new name.
 - No two commits have the same number. Iceberg draws them at random from a very large range.
 
-**That PyIceberg and our Python worker follow the rules is tested, not proved.** Four real workers race for the same
-rows in `storage/python/storage-worker/tests/`. PyIceberg can also put a refused commit on top of the newer table by
-itself, which would break the first promise. The worker commits nothing if that setting is not off.
+**The program that decides about each new metadata file is proved, and the next section is about it.** Our Rust code writes the
+files and asks the catalog. That it does what the program said is tested: four workers race for the same rows in
+`storage/crates/storage/tests/tables.rs`.
+
+## What a commit writes (V40, V41, V42): proved
+
+Storage has an Iceberg library of its own, `storage/crates/iceberg`. Before each commit, Rust tells the program `table_change`
+which snapshot the caller saw, what the table has now, and how many files of each manifest leave. A manifest is a list of
+data files.
+
+| Promise | Without it |
+| --- | --- |
+| A metadata file is written only if the table is where the committer saw it, and the new snapshot has a number of its own | V26 assumes this of every worker |
+| The table keeps exactly the files that nobody took out, each once | Events would vanish with a file, or come back |
+| The rows afterwards are those before without the replaced ones, and the new ones. Each is there as often as it should be | A replay would lose the events of other raw files that share a file with it |
+| So a commit does what `Committed` of `file_merging` says, and a merge what `Merged` says | The proof about merges would be about something else than what happens |
+| Of the known metadata files, the newest 20 stay | A reader that has just learned a name would find no file |
+
+`row_search` (V41) decides which data files are searched for the rows that a commit replaces. Iceberg notes the least and the
+greatest key of each file, and can shorten both. **If these notes are true, a file with a wanted row is searched**, so no old row of a
+raw file stays. `merge_choice` (V42) chooses the files of a merge: small neighbours of one partition that together are not too
+large, or none if there are too few.
+
+For all three, a request has only one meaning, and the bytes of the reply say what was decided.
+
+The proofs assume of Rust that:
+
+- what it says about the table is what the metadata and the lists have, and the files that it says will leave are those that it takes out;
+- it writes the rest of a file that leaves, and exactly the rows of the files that a merge replaces;
+- it draws the numbers of snapshots at random, and writes the metadata before it asks the catalog.
+
+**The encoding in JSON, Avro and Parquet is tested, not proved.** So are the days that a query leaves out. PyIceberg and DuckDB
+read what our library wrote, and it reads and continues tables that PyIceberg wrote. Random changes are
+compared with a simple list of rows. Crashes before and after the switch are in `storage/crates/iceberg/tests/library.rs`.
 
 ## From the sender to the events table (V24): proved
 
@@ -302,7 +333,7 @@ program decides what is a match.
 
 | Promise | Without it |
 | --- | --- |
-| A match is real: an event completes it, and enough others came before that event in the same group | People would look into attacks that did not happen |
+| A match is real: an event completes it, and enough others came before that event in the same group. An event can do both, so a rule can ask for ten of one kind | People would look into attacks that did not happen |
 | Every group with a match is found | An attack would go unnoticed |
 | A message is finished only after everybody knows of each match: people if the rule is a mandatory alert, Scoring, and the table of signals | A crash or an error would hide an attack |
 | Scoring hears only of signals that the table of signals was sent first | A case would name a signal that nobody can look up |
@@ -338,13 +369,16 @@ that the table has in the end in two ways:
 
 - An event that arrives late can join the match or complete it earlier. Then there are two signals, because the ID
   of a signal is made from its events.
-- A newer parser can take events away. Then a signal can remain for a match that is not there any more.
+- A newer parser can take events away. Then a signal can remain for a match that is not there any more. If others of
+  the group are still enough for a match, nobody looks at them again, because the group is known already. The same happens if
+  a newer parser moves an event to another time.
 
 If the detector saw what the table has in the end, the reported match is exactly the one in the table.
 
 It assumes three things of the service. It reads the rules after its first query and before its last. If the rule is on
 then, it brings the whole group if the raw file has any event in it. And it sees every event that is in the table from its
-first query to its last. That a save replaces only the rule that it read, and counts the version up, is Rust code too, and
+first query to its last. Since the detector reads only some days, the last is not quite so for up to an hour, if a newer parser
+moved an event to another day: it can see the old copy too, and so count that event once more. That a save replaces only the rule that it read, and counts the version up, is Rust code too, and
 tested. The rules are in
 `detection_seam/specs/Lib.antt`, and the promise in `detection_seam/lemmas/Meaning.antt`. That each detector message
 is handled at some time is not proved. The chaos test checks it.
@@ -494,6 +528,40 @@ in the verdict. The page reads the number first, so it can only show more. No pr
 
 "Seen" means that the page had them. No proof says that the person looked.
 
+## Who may use the page (V38): proved
+
+The program `session_check` decides about every request of a browser. It passes only with a session of an enabled account
+that started less than 12 hours ago and was used in the last hour. A request that can change something must also come from
+our own page. If the person came from an identity provider, that must have confirmed them lately, and our settings must
+still let them in.
+
+| Promise | Without it |
+| --- | --- |
+| Nothing passes without a session of an enabled account, within both limits | A stolen or forgotten session would work for ever |
+| Whoever comes from a provider passes only while our settings let them in, and at most an hour after the provider last confirmed them. If it is silent, at most 130 minutes | Somebody who has left the organization would stay in |
+| Only an admin gets to what is for admins | An analyst could change settings or let others in |
+| No other page can change anything, also with the session of a person | A page that somebody visits could change settings in their name |
+| Once all sessions of an account were ended, none of them ever passes again, also if the account is enabled again | A thief would be back as soon as the account is |
+| Whoever proved who they are just before the account was disabled gets a session that is over from the start | The last sign-in would slip through |
+
+The fourth row counts on browsers, which say from which page a request comes. The last two hold for any order of sign-ins and
+changes. They assume that the database changes an account only if nobody else did since it was read. That the provider is
+really asked, that its answer is noted, and who counts as an admin is tested and not proved. **Please check** the limits: the
+spec gives none.
+
+## Codes that work once (V39): proved
+
+The program `one_time_code` decides about the way back from an identity provider, and about links for the first account and
+for a new password.
+
+| Promise | Without it |
+| --- | --- |
+| Nobody gets in with a code that was used before or is too old, however many try at once | Somebody who sees the address of the browser later could sign in with it |
+| Only the right one can use it, for example the browser that started the sign-in | A stranger could sign a person in to the account of the stranger |
+
+It assumes that Rust notes the use first, and lets nobody in if the note fails. No proof covers cryptography, HTTP or what an
+identity provider says. The crate `sign-in` tests those.
+
 ## Choosing a model (V8): proved
 
 | Promise | Without it |
@@ -637,6 +705,28 @@ The rule is `decide` in `volume_check/specs/Lib.antt`, and what it means is in `
 query that counts the logs is tested, not proved. **Please check** the numbers: 1 hour, 7 days, 3 times, 100 logs and
 24 hours. The spec gives none.
 
+## Finding machines that are never up to date (V43): proved
+
+A machine can send all of its logs and still never be up to date: its clock or time zone is wrong, it sends more slowly
+than it writes, or it collects logs and sends them at night. Rules about the last minutes then never see it. A machine
+that was offline is late too, but it catches up, and nobody has to do anything.
+
+For each hour in which a machine sent something, the pipeline finds how old the newest log was when it arrived: the gap.
+
+| What holds | What it prevents |
+|---|---|
+| A machine with one gap below the limit is never flagged | A machine that was offline is reported although it has caught up |
+| A machine that sent something in fewer hours than wanted is never flagged | One late batch makes a report |
+| A machine whose last gap is clearly smaller than the first is never called "falls behind" or "varies" | One that catches up right now is reported |
+| A machine whose gaps are all too large, in enough hours, always gets an answer that says so | A machine that nobody can watch stays unnoticed |
+| If all gaps are the same, the answer is "always the same gap" | A wrong time zone looks like a slow machine, and people repair the wrong thing |
+| It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
+
+The rule is `decide` in `lateness_check/specs/Lib.antt`, and what it means is in `lateness_check/lemmas/Meaning.antt`. The
+query that finds the gaps is tested, not proved. **Please check** the numbers: a limit of 1 hour, which each source can
+change, 3 hours with logs, a difference of 10 minutes that counts as "about the same", the last day or else the last 3
+days, and one alert for each source in 24 hours. The spec gives none.
+
 ## From a finding to its signal (`findings_seam`): proved
 
 The checks for silent senders, volume and slow attacks (V13, V36, V37) write a note about what they found, send the signal,
@@ -665,9 +755,27 @@ about each file, and reads every file except those that the index has and that h
 
 The rule is `choose` in `query_route/specs/Lib.antt`, and what it means is in `query_route/lemmas/Meaning.antt`.
 
-The proof assumes that the index is right. It is filled by Python, and tests check it. Two facts keep it right: a file of
+The proof assumes that the index is right. It is filled by Rust, and tests check it. Two facts keep it right: a file of
 events never changes, and one row of the index has everything about its file, so half an entry cannot exist. The query
-gets the list of files to skip, not of those to read, so a file that is stored in between is read too.
+learns the files of the table once, before it asks the index, so the answer is about the same files.
+
+## Searching only some days: proved
+
+A search about the last 24 hours should not read the files of a year. But an event can have copies on different days, when a
+newer parser found another time in the same log, and only the best copy counts. `search_by_day` has no code. Its promises are:
+
+| Promise | Without it |
+| --- | --- |
+| A query that reads only the files of its days, and leaves out the listed copies, finds the same rows as one that reads everything | An event would be missing, or be there twice |
+| The list has only copies that nobody may see | An event would be missing |
+| If all copies of every event are on the same day, no list is needed | The search would need the list for ordinary logs too |
+
+The rules are in `search_by_day/specs/Lib.antt`, and what they mean is in `search_by_day/lemmas/Meaning.antt`.
+
+The proof is about a list that was made from the table as it is. The job makes it once an hour, so **a copy that became outdated in
+the last hour can still be found on its old day**. The other way round, if a better copy goes away, the event can be missing for that hour.
+That takes a log in two raw files with two different times, of which only one is read again. That the statement of the job says the same as the rule is tested, with random
+copies, not proved.
 
 ## Merging files of a table: proved
 
@@ -684,20 +792,22 @@ read again by a parser that makes no event of it, the event is gone. Copies are 
 **Please confirm** this change of the spec.
 
 The proof assumes that a merge and a commit cannot both land on the same state of the table. `table_commits` proves that
-of the catalog's one safe step. That Python writes the rows that it read is tested, not proved. To the committers a merge
+of the catalog's one safe step. That Rust writes the rows that it read is tested, not proved. To the committers a merge
 is a commit with nothing in it, and the chaos test makes such commits between all others.
 
 ## Repairing parsers (V35): proved
 
 The program `parser_repairer` runs the whole stage. When a parser cannot read some logs, it asks a model for another
-one, lets V5 decide whether that goes live, and sees to it that the old logs are read again.
+one, and a second model reviews what passed the checks. Then V5 decides whether it goes live, or a person does. In the end
+the program sees to it that the old logs are read again.
 
 | Promise | Without it |
 | --- | --- |
-| Only a proposal that passed all checks goes live | A model could break a parser that worked |
-| At most 3 questions for one repair, and at most one repair of a source in 30 minutes | A sender of nonsense could make a model work all day |
+| Only a proposal that passed all checks goes live or is kept for a person | A model could break a parser that worked |
+| A proposal goes live by itself only if the reviewer agreed to this very proposal, with at least the confidence that the setting asks for | A parser that nobody is sure of could replace one that worked |
+| At most 4 questions to the author and 4 to the reviewer for one repair, and at most one repair of a source in 30 minutes | A sender of nonsense could make a model work all day |
 | A source is done only if a newer parser is live, the old logs were sent to it, and people were told | The logs from before the repair would stay unread, and nobody would know that AI changed a parser |
-| The repairer gives up only if the model saw no repair or had all its tries, and only after people were told | Logs could stay unread in silence |
+| The repairer gives up only if a parser waits for a person, or if the author saw no repair or had all its tries, and only after people were told | Logs could stay unread in silence |
 | A step that failed, or whose outcome is not known, never counts as done | The same |
 
 `repair_seam` has no code. It joins the parse worker and any number of repairers, while people promote parsers:
@@ -718,8 +828,9 @@ that is live, and the database changes a record only if nobody else did since it
 result for the same file. The tests of the crate `parsers` and the chaos test check that: in the end, each unread file was
 tried by the parser that is live.
 
-**Please check** the limits of 3 questions, $1 for each and 30 minutes, and the question in
-`parsers/crates/parsers/src/repair/question.rs`. No proof says that a new parser understands the logs. The checks of V5
+**Please check** the limits of 4 questions to each model, $1 for each and 30 minutes, and the questions in
+`question.rs` and `review.rs` of `parsers/crates/parsers/src/repair`. No proof says that the reviewer is right, or that it is
+another model: the gateway sees to that, and tests check it. No proof says that a new parser understands the logs. The checks of V5
 compare it with the old one, and the model has to say in advance what it expects of each sample.
 
 ## Noting which logs are finished (V32), and deleting their raw file (V33): proved

@@ -14,8 +14,11 @@ finished-programs = []
 [dependencies]
 async-trait = "0.1.95"
 borsh = "1.9.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 siem-contracts = { version = "1.0.0", path = "../../../contracts/crates/siem-contracts" }
 tokio = { version = "1.55.1", features = ["io-util", "process", "sync", "time"] }
+thiserror = "2.0.27"
 tracing = "0.1.45"
 
 [[test]]
@@ -39,12 +42,15 @@ name = "detector"
 required-features = ["finished-programs"]
 
 [[test]]
+name = "host_check"
+required-features = ["finished-programs"]
+
+[[test]]
 name = "stages"
 required-features = ["finished-programs"]
 
 [dev-dependencies]
 fastrand = "2.5.0"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
+tempfile = "3.27.0"
 tokio = { version = "1.55.1", features = ["macros", "rt", "rt-multi-thread"] }

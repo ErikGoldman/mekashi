@@ -19,7 +19,7 @@ pub async fn enable_channels(world: &World) {
             "payload": { "id": "{{alert_id}}" },
         });
         let channel: AlertChannel = serde_json::from_value(channel).unwrap();
-        save_channel(&*world.kv, &channel).await.unwrap();
+        save_channel(&world.editor(), &channel).await.unwrap();
     }
 }
 

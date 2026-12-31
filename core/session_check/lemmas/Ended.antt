@@ -1,0 +1,165 @@
+-- An account over its whole life. One service at a time changes its record, because the database refuses a change if
+-- somebody else was faster.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.session_check.specs use
+    Account, Facts, Provider, Session, ask_after, decide, longest, longest_unconfirmed, longest_unused
+
+abbrev pub IsIn : {A : Type 0} → A → List A → Type 0
+IsIn _ [] = ⊥
+IsIn item (first ∷ rest) = (item ≡ first) ⊎ IsIn item rest
+
+abbrev pub Passes : Facts → Type 0
+Passes facts = 4 ≤ decide facts
+
+-- **Nothing passes without a session of an enabled account, and only for so long.**
+abbrev pub HasLiveSession : (now : ℕ) → Option Session → Option Account → Type 0
+HasLiveSession now (Some session) (Some account) =
+    (account.is_enabled ≡ true) × (session.generation ≡ account.generation)
+    × (now < session.started_at + longest) × (now < session.last_used + longest_unused)
+HasLiveSession _ _ _ = ⊥
+
+live_if_passed : (now : ℕ) (session : Option Session) (account : Option Account) (provider : Option Provider)
+    (is_change is_from_our_page needs_admin is_admin : Bool)
+    → Passes (record {
+        session = session; account = account; provider = provider; is_change = is_change;
+        is_from_our_page = is_from_our_page;
+        needs_admin = needs_admin; is_admin = is_admin; now = now; })
+    → HasLiveSession now session account
+live_if_passed now None account provider is_change is_from_our_page needs_admin is_admin passed =
+    absurd (grind (passed))
+live_if_passed now (Some session) None provider is_change is_from_our_page needs_admin is_admin passed =
+    absurd (grind (passed))
+live_if_passed now (Some session) (Some account) provider is_change is_from_our_page needs_admin is_admin passed =
+    (grind (passed), grind (passed), grind (passed), grind (passed))
+
+pub only_live_sessions_pass : (facts : Facts) → Passes facts → HasLiveSession facts.now facts.session facts.account
+only_live_sessions_pass facts passed =
+    live_if_passed facts.now facts.session facts.account facts.provider facts.is_change
+      facts.is_from_our_page facts.needs_admin facts.is_admin passed
+
+-- **Whoever comes from a provider passes only while it lets the person in, and for at most an hour after it last said
+-- so.** If it says nothing, for at most 130 minutes.
+abbrev pub IsLetIn : (now : ℕ) → Option Provider → Type 0
+IsLetIn _ None = ⊤
+IsLetIn now (Some provider) =
+    (provider.lets_in ≡ true)
+    × ((now < provider.confirmed_at + ask_after)
+      ⊎ ((provider.is_silent ≡ true) × (now < provider.confirmed_at + longest_unconfirmed)))
+
+confirmed_if_passed : (now : ℕ) (session : Option Session) (account : Option Account) (provider : Option Provider)
+    (is_change is_from_our_page needs_admin is_admin : Bool)
+    → Passes (record {
+        session = session; account = account; provider = provider; is_change = is_change;
+        is_from_our_page = is_from_our_page;
+        needs_admin = needs_admin; is_admin = is_admin; now = now; })
+    → IsLetIn now provider
+confirmed_if_passed now session account None is_change is_from_our_page needs_admin is_admin passed = tt
+confirmed_if_passed now session account
+    (Some (record { lets_in = lets_in; confirmed_at = confirmed_at; is_silent = true; }))
+    is_change is_from_our_page needs_admin is_admin passed =
+    (grind (passed), inr (refl, grind (passed)))
+confirmed_if_passed now session account
+    (Some (record { lets_in = lets_in; confirmed_at = confirmed_at; is_silent = false; }))
+    is_change is_from_our_page needs_admin is_admin passed =
+    (grind (passed), inl (grind (passed)))
+
+pub only_the_confirmed_pass : (facts : Facts) → Passes facts → IsLetIn facts.now facts.provider
+only_the_confirmed_pass facts passed =
+    confirmed_if_passed facts.now facts.session facts.account facts.provider facts.is_change facts.is_from_our_page
+      facts.needs_admin facts.is_admin passed
+
+-- **No other page can change anything, also with the session of a person.**
+pub changes_come_from_our_page : (facts : Facts) → facts.is_change ≡ true → Passes facts
+    → facts.is_from_our_page ≡ true
+changes_come_from_our_page facts change passed = grind (change, passed)
+
+-- **Only an admin gets to what is for admins.**
+pub only_admins_pass : (facts : Facts) → facts.needs_admin ≡ true → Passes facts → facts.is_admin ≡ true
+only_admins_pass facts needed passed = grind (needed, passed)
+
+-- ---- The life of an account
+
+pub record State : Type 0 where
+  is_enabled : Bool
+  generation : ℕ
+  -- The numbers of all sessions that ever started.
+  sessions : List ℕ
+  -- The numbers of those that were ended: a person signed out everywhere, got a new password, or was disabled.
+  ended : List ℕ
+
+pub data Life : State → Type 0 where
+  begins : Life (record { is_enabled = true; generation = 0; sessions = []; ended = []; })
+  -- Somebody read the account at any time before, so `number` can be an old one.
+  signs_in : (state : State) (number : ℕ) → Life state → number ≤ state.generation
+      → Life (record {
+          is_enabled = state.is_enabled; generation = state.generation;
+          sessions = number ∷ state.sessions; ended = state.ended; })
+  ends_all : (state : State) (stays_enabled : Bool) → Life state
+      → Life (record {
+          is_enabled = stays_enabled; generation = state.generation + 1;
+          sessions = state.sessions; ended = state.generation ∷ (state.sessions ++ state.ended); })
+  enables : (state : State) → Life state
+      → Life (record {
+          is_enabled = true; generation = state.generation;
+          sessions = state.sessions; ended = state.ended; })
+
+abbrev AreBelow : (limit : ℕ) → List ℕ → Type 0
+AreBelow _ [] = ⊤
+AreBelow limit (number ∷ rest) = (number < limit) × AreBelow limit rest
+
+still_below : (limit : ℕ) (numbers : List ℕ) → AreBelow limit numbers → AreBelow (limit + 1) numbers
+still_below limit [] _ = tt
+still_below limit (number ∷ rest) (below, others) = (omega, still_below limit rest others)
+
+both_below : (limit : ℕ) (left right : List ℕ) → AreBelow limit left → AreBelow limit right
+    → AreBelow limit (left ++ right)
+both_below limit [] right _ below = below
+both_below limit (number ∷ rest) right (first, others) below = (first, both_below limit rest right others below)
+
+abbrev IsSound : State → Type 0
+IsSound state = AreBelow (state.generation + 1) state.sessions × AreBelow state.generation state.ended
+
+is_sound : (state : State) → Life state → IsSound state
+is_sound _ begins = (tt, tt)
+is_sound _ (signs_in state number life known) =
+    let (sessions, ended) = is_sound state life in ((omega, sessions), ended)
+is_sound _ (ends_all state stays_enabled life) =
+    let (sessions, ended) = is_sound state life in
+    ( still_below (state.generation + 1) state.sessions sessions
+    , (omega, both_below (state.generation + 1) state.sessions state.ended sessions
+        (still_below state.generation state.ended ended)) )
+is_sound _ (enables state life) = is_sound state life
+
+is_below : (limit number : ℕ) (numbers : List ℕ) → AreBelow limit numbers → IsIn number numbers → number < limit
+is_below limit number [] _ there = absurd there
+is_below limit number (first ∷ rest) (below, _) (inl this) = grind (this, below)
+is_below limit number (first ∷ rest) (_, others) (inr there) = is_below limit number rest others there
+
+-- **A session that was ended never passes again, also if the account is enabled again.** And whoever signed in while
+-- an account was disabled gets no session that works.
+pub ended_sessions_stay_ended : (state : State) → Life state → (session : Session)
+    → IsIn session.generation state.ended → (now : ℕ) (provider : Option Provider)
+    (is_change is_from_our_page needs_admin is_admin : Bool)
+    → ¬ (Passes (record {
+        session = Some session;
+        account = Some (record { is_enabled = state.is_enabled; generation = state.generation; });
+        provider = provider; is_change = is_change; is_from_our_page = is_from_our_page;
+        needs_admin = needs_admin; is_admin = is_admin; now = now; }))
+ended_sessions_stay_ended state life session was_ended now provider is_change is_from_our_page
+    needs_admin is_admin passed =
+    let (_, same, _, _) = live_if_passed now (Some session)
+          (Some (record { is_enabled = state.is_enabled; generation = state.generation; })) provider is_change
+          is_from_our_page needs_admin is_admin passed in
+    absurd (grind (same, is_below state.generation session.generation state.ended (is_sound state life).1 was_ended))

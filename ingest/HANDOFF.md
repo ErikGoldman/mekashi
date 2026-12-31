@@ -4,6 +4,7 @@
 
 - The endpoint, the batcher, the raw sweeper and the inbox sweeper, as a library that runs on the
   portable interfaces. The sweepers must run on a schedule, once a day.
+- A preview counts what a new time to live would delete. The local page shows it and asks before it saves.
 - Tests inject errors before and after each write, deliver messages twice and reorder them. Every
   acknowledged record is found in an announced raw object.
 - `local/` runs it as a real program. A test there kills that program again and again while it
@@ -16,6 +17,9 @@
   again. If the sweeper removes the status in that moment, no status is left that would lead to it. Nothing is lost,
   but the file is kept longer than it should be. A time to live is at least a day, and the message normally comes back
   after a minute.
+
+- **The preview counts files and requests, not bytes**, because a status does not hold the size. It reads the status of every raw
+  file, and more files can be old enough by the time that a person agrees.
 
 ## What does not exist yet
 

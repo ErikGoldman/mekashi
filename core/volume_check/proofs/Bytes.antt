@@ -14,13 +14,8 @@ from native.List use
 from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
-from Rattle.messages.specs.Lemmas.Lists use ShowsEnd, same_list
-from Rattle.messages.specs.Lemmas.Numbers use same_u32, same_u64
-from Rattle.volume_check.specs use
-    Facts, Finding, FindingFits, IsRequest, NumberFits, PastFits, finding_bytes, number_bytes, past_bytes
-
-pub number_shows_end : ShowsEnd number_bytes NumberFits
-number_shows_end a b r s fit_a fit_b same = same_u64 a b r s fit_a fit_b same
+from Rattle.number_list.specs.Lemmas.Meaning use same_numbers
+from Rattle.volume_check.specs use Facts, Finding, FindingFits, IsRequest, PastFits, finding_bytes, past_bytes
 
 same_finding : (a b : Option Finding) → FindingFits a → FindingFits b → finding_bytes a ≡ finding_bytes b → a ≡ b
 same_finding None None _ _ _ = refl
@@ -31,9 +26,8 @@ same_finding (Some a) (Some b) fit_a fit_b same = grind (same, fit_a, fit_b)
 same_past : (a b : List ℕ) (found_a found_b : Option Finding) → PastFits a found_a → PastFits b found_b
     → past_bytes a found_a ≡ past_bytes b found_b → (a ≡ b) × (found_a ≡ found_b)
 same_past a b found_a found_b fit_a fit_b same =
-    let count = same_u32 (length a) (length b) _ _ fit_a.0 fit_b.0 same in
-    let usual = same_list number_bytes NumberFits number_shows_end a b _ _ fit_a.1 fit_b.1 count.0 count.1 in
-    (usual.0, same_finding found_a found_b fit_a.2 fit_b.2 usual.1)
+    let usual = same_numbers a b _ _ fit_a.0 fit_b.0 same in
+    (usual.0, same_finding found_a found_b fit_a.1 fit_b.1 usual.1)
 
 -- A message has one meaning. So `IsRight` cannot allow both of two answers.
 pub same_facts : (message : List ℕ) (first second : ℕ) (a b : Facts)

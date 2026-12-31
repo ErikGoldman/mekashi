@@ -8,7 +8,8 @@ from RattleGenerated.Prelude use
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.detecting.specs use
     Batch, Candidate, End, Failed, HandedOn, IsMatch, Receives, Unusable, after_counting, after_end, after_loading,
-    after_telling_people, after_telling_scoring, after_telling_storage, are_handed_over, contains, destination, first_match, has_reached_all,
+    after_telling_people, after_telling_scoring, after_telling_storage, are_handed_over, completes, contains, count_of, destination,
+    first_match, has_reached_all,
     is_all_handed_over, is_handed_over, is_mandatory_at, match_at, match_in
 from Rattle.stages.specs.Lemmas.Ends use end_of, last_or_before
 
@@ -19,71 +20,53 @@ event_at [] _ = None
 event_at (event ∷ _) zero = Some event
 event_at (_ ∷ rest) (suc place) = event_at rest place
 
--- How many events before this place only count.
+-- How many events before this place count.
 abbrev pub others_before : (events : List ℕ) → (place : ℕ) → ℕ
 others_before [] _ = 0
 others_before (_ ∷ _) zero = 0
-others_before (event ∷ rest) (suc place) = cond (eqb event 1) 0 1 + others_before rest place
+others_before (event ∷ rest) (suc place) = count_of event + others_before rest place
+
+abbrev pub IsCompleting : (events : List ℕ) → (place : ℕ) → Type 0
+IsCompleting events place = (event : ℕ) × (event_at events place ≡ Some event) × (completes event ≡ true)
 
 -- The event completes a match, and enough others came before it.
 abbrev pub Completes : (at_least : ℕ) → (events : List ℕ) → (place : ℕ) → Type 0
-Completes at_least events place = (event_at events place ≡ Some 1) × (at_least ≤ others_before events place)
+Completes at_least events place = IsCompleting events place × (at_least ≤ others_before events place)
 
 found_is_real : (at_least others start : ℕ) (events : List ℕ) (last : ℕ)
     → first_match at_least others start events ≡ Some last
-    → (place : ℕ) × (last ≡ start + place) × (event_at events place ≡ Some 1)
+    → (place : ℕ) × (last ≡ start + place) × IsCompleting events place
       × (at_least ≤ others + others_before events place)
 found_is_real at_least others start [] last is = absurd (grind (is))
 found_is_real at_least others start (event ∷ rest) last is =
-    by_kind (eqb event 1) refl (leb at_least others) refl
-      (found_is_real at_least others (start + 1) rest last) (found_is_real at_least (others + 1) (start + 1) rest last)
+    by_match (completes event && leb at_least others) refl
+      (found_is_real at_least (others + count_of event) (start + 1) rest last)
   where
-    Found : Type 0
-    Found = (place : ℕ) × (last ≡ start + place) × (event_at (event ∷ rest) place ≡ Some 1)
-      × (at_least ≤ others + others_before (event ∷ rest) place)
-    later : (more : ℕ) → more ≡ cond (eqb event 1) 0 1
-        → (place : ℕ) × (last ≡ start + 1 + place) × (event_at rest place ≡ Some 1)
-          × (at_least ≤ others + more + others_before rest place)
-        → Found
-    later more is_more (place, there, completes, enough) =
-        (suc place, omega there, completes, grind (enough, is_more))
-    by_kind : (completes : Bool) → eqb event 1 ≡ completes → (is_enough : Bool) → leb at_least others ≡ is_enough
-        → (first_match at_least others (start + 1) rest ≡ Some last
-          → (place : ℕ) × (last ≡ start + 1 + place) × (event_at rest place ≡ Some 1)
-            × (at_least ≤ others + others_before rest place))
-        → (first_match at_least (others + 1) (start + 1) rest ≡ Some last
-          → (place : ℕ) × (last ≡ start + 1 + place) × (event_at rest place ≡ Some 1)
-            × (at_least ≤ others + 1 + others_before rest place))
-        → Found
-    by_kind true completes true enough _ _ = (0, grind (is, completes, enough), grind (completes), grind (enough))
-    by_kind true completes false enough in_rest _ =
-        later 0 (grind (completes)) (subst (λ n. (place : ℕ) × (last ≡ start + 1 + place)
-            × (event_at rest place ≡ Some 1) × (at_least ≤ n + others_before rest place)) (omega)
-          (in_rest (grind (is, completes, enough))))
-    by_kind false completes _ _ _ in_rest = later 1 (grind (completes)) (in_rest (grind (is, completes)))
+    by_match : (is_match : Bool) → (completes event && leb at_least others) ≡ is_match
+        → (first_match at_least (others + count_of event) (start + 1) rest ≡ Some last
+          → (place : ℕ) × (last ≡ start + 1 + place) × IsCompleting rest place
+            × (at_least ≤ others + count_of event + others_before rest place))
+        → (place : ℕ) × (last ≡ start + place) × IsCompleting (event ∷ rest) place
+          × (at_least ≤ others + others_before (event ∷ rest) place)
+    by_match true here _ = (0, grind (is, here), (event, refl, grind (here)), grind (here))
+    by_match false not_here in_rest =
+        let (place, there, completing, enough) = in_rest (grind (is, not_here)) in
+        (suc place, omega there, completing, omega enough)
 
-nothing_is_missed : (at_least others start : ℕ) (events : List ℕ) (place : ℕ) → event_at events place ≡ Some 1
+nothing_is_missed : (at_least others start : ℕ) (events : List ℕ) (place : ℕ) → IsCompleting events place
     → at_least ≤ others + others_before events place → first_match at_least others start events ≢ None
-nothing_is_missed at_least others start [] place is enough = absurd (grind (is))
-nothing_is_missed at_least others start (event ∷ rest) zero is enough = λ none. grind (is, enough, none)
-nothing_is_missed at_least others start (event ∷ rest) (suc place) is enough =
-    by_kind (eqb event 1) refl (nothing_is_missed at_least others (start + 1) rest place is)
-      (nothing_is_missed at_least (others + 1) (start + 1) rest place is)
+nothing_is_missed at_least others start [] place (event, is, _) enough = absurd (grind (is))
+nothing_is_missed at_least others start (event ∷ rest) zero (_, is, completing) enough = λ none.
+    grind (is, completing, enough, none)
+nothing_is_missed at_least others start (event ∷ rest) (suc place) completing enough =
+    by_match (completes event && leb at_least others) refl
+      (nothing_is_missed at_least (others + count_of event) (start + 1) rest place completing (omega enough))
   where
-    by_kind : (completes : Bool) → eqb event 1 ≡ completes
-        → (at_least ≤ others + others_before rest place → first_match at_least others (start + 1) rest ≢ None)
-        → (at_least ≤ others + 1 + others_before rest place
-          → first_match at_least (others + 1) (start + 1) rest ≢ None)
+    by_match : (is_match : Bool) → (completes event && leb at_least others) ≡ is_match
+        → first_match at_least (others + count_of event) (start + 1) rest ≢ None
         → first_match at_least others start (event ∷ rest) ≢ None
-    by_kind true completes in_rest _ = λ none.
-        by_count (leb at_least others) refl (in_rest (grind (enough, completes))) none
-      where
-        by_count : (is_enough : Bool) → leb at_least others ≡ is_enough
-            → first_match at_least others (start + 1) rest ≢ None
-            → first_match at_least others start (event ∷ rest) ≢ None
-        by_count true is_enough _ = λ none. grind (completes, is_enough, none)
-        by_count false is_enough there = λ none. there (grind (completes, is_enough, none))
-    by_kind false completes _ in_rest = λ none. in_rest (grind (enough, completes)) (grind (completes, none))
+    by_match true here _ = λ none. grind (here, none)
+    by_match false not_here in_rest = λ none. in_rest (grind (not_here, none))
 
 -- The program finds a match only where there is one, and finds one wherever there is one.
 pub a_match_is_real : (candidate : Candidate) (last : ℕ) → match_in candidate ≡ Some last

@@ -66,7 +66,13 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V34 | `case_status` | Leaves the case as it is, and retries |
 | V36 | `slow_attack` | Sends no signal, and asks again |
 | V37 | `volume_check` | Sends no signal, and asks again |
+| V38 | `session_check` | Does nothing for the request |
+| V39 | `one_time_code` | Refuses the code |
+| V43 | `lateness_check` | Flags nobody, and asks again |
 | V14 | `query_route` | Reads every file, and raises an alarm |
+| V40 | `table_change` | Changes nothing, and retries |
+| V41 | `row_search` | The same |
+| V42 | `merge_choice` | Merges nothing, and tries again later |
 | V35 | `parser_repairer` | Leaves the logs unread, and retries 30 minutes later. It runs a whole stage, as below |
 
 There is no V3, V4, V7, V9, V15, V18 or V19. V10, V11 and V16 became V29

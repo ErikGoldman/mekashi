@@ -8,7 +8,7 @@ use decision_programs::{ProgramClient, built_programs};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Kv, Queue};
 use siem_contracts::testing::{
-    FaultTiming, ManualClock, MemoryKv, MemoryQueue, MemorySecrets, MemoryWebhooks,
+    FaultTiming, ManualClock, MemoryKv, MemoryQueue, MemorySecrets, MemoryWebhooks, test_editor,
 };
 use siem_contracts::{Alert, AlertChannel, ErrorKind, kv_keys};
 
@@ -36,7 +36,9 @@ impl World {
         for name in names {
             world.secrets.insert(&format!("{name}-url"), name);
             let channel = channel(name, json!({ "id": "{{alert_id}}" }));
-            save_channel(&*world.kv, &channel).await.unwrap();
+            save_channel(&test_editor(&*world.kv, &*world.clock), &channel)
+                .await
+                .unwrap();
         }
         world
     }
@@ -96,7 +98,9 @@ async fn every_enabled_channel_gets_every_alert_once() {
     let world = World::with_channels(&["a", "b", "c"]).await;
     let mut silent = channel("b", json!({}));
     silent.enabled = false;
-    save_channel(&*world.kv, &silent).await.unwrap();
+    save_channel(&test_editor(&*world.kv, &*world.clock), &silent)
+        .await
+        .unwrap();
     world.alert(&alert("1")).await;
     world.alert(&alert("2")).await;
     world.alert(&alert("1")).await;
@@ -191,7 +195,9 @@ async fn an_alert_changes_only_the_text_of_a_payload() {
     channel.authorization_ref = Some("token".parse().unwrap());
     world.secrets.insert("a-url", "https://example.com");
     world.secrets.insert("token", "Bearer x");
-    save_channel(&*world.kv, &channel).await.unwrap();
+    save_channel(&test_editor(&*world.kv, &*world.clock), &channel)
+        .await
+        .unwrap();
     let mut alert = alert("1");
     alert.title = r#"", "x": "{{body}}"#.parse().unwrap();
     world.alert(&alert).await;
@@ -219,7 +225,9 @@ async fn an_unknown_placeholder_is_refused() {
         ("{{}}", "{{}}"),
     ] {
         let channel = channel("a", json!({ "nested": [{ "text": text }] }));
-        let error = save_channel(&*world.kv, &channel).await.unwrap_err();
+        let error = save_channel(&test_editor(&*world.kv, &*world.clock), &channel)
+            .await
+            .unwrap_err();
         assert!(matches!(error, ChannelError::Placeholder(_)));
         assert!(error.to_string().ends_with(&format!(": {name}")), "{error}");
     }

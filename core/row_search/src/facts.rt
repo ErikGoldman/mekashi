@@ -1,0 +1,79 @@
+use messages::{split_text, split_u8, split_u32};
+
+/// The question. `SearchFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Drop)]
+pub struct Facts<'a> {
+    pub wanted: Vec<&'a [u8]>,
+    pub files: Vec<Bounds<'a>>,
+}
+
+/// No key of the file is before `lowest` or after `highest`, unless `are_known` is false.
+#[derive(Clone, Copy)]
+pub struct Bounds<'a> {
+    pub are_known: bool,
+    pub lowest: &'a [u8],
+    pub highest: &'a [u8],
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (wanted, bytes) = read_wanted(bytes)?;
+    let (files, bytes) = read_files(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { wanted, files })
+}
+
+fn read_wanted(bytes: &[u8]) -> Option<(Vec<&[u8]>, &[u8])>
+    ensures { specs.ReadsOne specs.wanted_bytes specs.WantedFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_names(count, bytes)
+}
+
+fn read_files(bytes: &[u8]) -> Option<(Vec<Bounds>, &[u8])>
+    ensures { specs.ReadsOne specs.files_bytes specs.FilesFit bytes.now result }
+{
+    let (count, bytes) = split_u32(bytes)?;
+    read_each_file(count, bytes)
+}
+
+fn read_names(count: u32, bytes: &[u8]) -> Option<(Vec<&[u8]>, &[u8])>
+    ensures { specs.ReadsList specs.name_bytes specs.NameFits count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (name, after) = split_text(rest)?;
+        all.push(name);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_each_file(count: u32, bytes: &[u8]) -> Option<(Vec<Bounds>, &[u8])>
+    ensures { specs.ReadsList specs.bounds_bytes specs.BoundsFit count bytes.now result }
+{
+    let mut all = Vec::new();
+    let mut rest = bytes;
+    for _i in 0..count {
+        let (file, after) = read_bounds(rest)?;
+        all.push(file);
+        rest = after;
+    }
+    Some((all, rest))
+}
+
+fn read_bounds(bytes: &[u8]) -> Option<(Bounds, &[u8])>
+    ensures { specs.ReadsOne specs.bounds_bytes specs.BoundsFit bytes.now result }
+{
+    let (are_known, bytes) = split_u8(bytes)?;
+    let (lowest, bytes) = split_text(bytes)?;
+    let (highest, bytes) = split_text(bytes)?;
+    if are_known > 1 {
+        return None;
+    }
+    Some((Bounds { are_known: are_known == 1, lowest, highest }, bytes))
+}

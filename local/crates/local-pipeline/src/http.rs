@@ -1,37 +1,57 @@
+mod ingestion;
+
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use budget::save_budget;
 use console::{ChannelError, Judgment, give_verdict};
-use detect::{KnownRule, Rule, RuleError, Trial};
-use local_adapters::SystemClock;
+use detect::{
+    ImportError, InventoryList, KnownRule, Rule, RuleError, Trial, TrialError, WatchRequest,
+    import_inventory,
+};
+use ingest::SweepReport;
 use model_gateway::AssignmentError;
-use parsers::{PromotionError, UnreadableRecord, give_up};
+use parsers::{
+    PromotionError, PromotionReport, UnreadableRecord, give_up, parser_acceptances,
+    remove_own_parser_acceptance, save_parser_acceptance,
+};
+use score::{
+    GroupingError, common_entities, groupings, mark_as_common, reset_grouping, save_grouping,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use siem_contracts::SystemClock;
 use siem_contracts::interfaces::Budget;
+use siem_contracts::settings::all_records;
 use siem_contracts::{
-    BlobPath, BudgetSetting, ErrorKind, Id, InterfaceError, Microusd, ModelTask, NonEmptyText,
-    QueryPage, RawTtl, SourceId, SpendContext, Stage, TraceId,
+    BlobPath, BudgetSetting, Entity, EntityTypeScope, ErrorKind, GroupingSetting, Id,
+    InterfaceError, Microusd, ModelTask, NonEmptyText, ParserAcceptanceSetting, QueryPage,
+    RawTtlSetting, Sha256, SourceId, SpendContext, Stage, TraceId, kv_keys, setting_changes,
 };
+use sign_in::{Pages, Person, SignInError, protect};
 use storage::TableSize;
 use uuid::Uuid;
 
 use crate::alert_channels::{
-    NewChannel, RECEIVER_PATH, ReceivedAlerts, add_channel, enable_channel,
+    NewChannel, RECEIVER_PATH, ReceivedAlerts, add_channel, enable_channel, own_credential,
 };
 use crate::made_up::UsualVolume;
 use crate::models::{Assign, NewModel, Permissions, add_model, change_permissions};
 use crate::parser_lab::{self, LabError, NewParser, Replay, RollBack};
-use crate::pipeline::WatchRequest;
-use crate::search::{EventSearch, FoundEvents, TrendRequest, find_events, trends};
+use crate::search::{
+    EventSearch, FoundEvents, SearchError, TrendRequest, ValueSearch, days_of_value, find_events,
+    trends,
+};
+use crate::sign_in_providers::{NewProvider, add_provider};
 use crate::{Inspector, LocalPipeline};
 
 const PAGE: &str = include_str!("../ui/index.html");
+const INGESTION_SCRIPT: &str = include_str!("../ui/ingestion.js");
+const CHANGES_SHOWN: usize = 50;
 /// The files of each source tell of one attack, in this order.
 const SAMPLES: [(&str, [&str; 2]); 3] = [
     (
@@ -63,7 +83,8 @@ struct App {
     received: ReceivedAlerts,
 }
 
-/// The intake endpoint that senders use, and beside it the page and what the page needs.
+/// The intake endpoint that senders use, and beside it the page and what the page needs. Only the first is for others than
+/// people who are signed in.
 pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
     let endpoint = ingest::router(pipeline.endpoint.clone());
     let app = Arc::new(App {
@@ -71,21 +92,32 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         pipeline,
         received: ReceivedAlerts::default(),
     });
-    Router::new()
+    let sign_in = app.pipeline.sign_in.clone();
+    // The pipeline posts to it itself, with its own credential.
+    let receiver = Router::new()
+        .route(RECEIVER_PATH, post(receive_alert))
+        .with_state(app.clone());
+    let page = Router::new()
         .route("/", get(|| async { Html(PAGE) }))
+        .route("/ui/ingestion.js", get(ingestion_script))
         .route("/api/overview", get(overview))
         .route("/api/requests/{message_id}", get(request))
         .route("/api/raw-files/{*path}", get(raw_file))
         .route("/api/signals/{signal_id}", get(signal))
         .route("/api/cases/{case_id}", get(case))
         .route("/api/results/{*path}", get(query_result))
-        .route("/api/cases/{case_id}/verdict", post(judge))
-        .route("/api/events", get(search_events))
         .route("/api/trends", get(show_trends))
         .route("/api/samples", get(samples))
         .route("/api/watch", post(watch))
+        .route("/api/watch/import", post(import_machines))
         .route("/api/raw-ttl", post(set_raw_ttl))
+        .route("/api/raw-ttl/reset", post(reset_raw_ttl))
+        .merge(ingestion::routes())
         .route("/api/budgets", post(set_budget))
+        .route("/api/settings", get(show_settings))
+        .route("/api/groupings", post(set_grouping))
+        .route("/api/groupings/reset", post(follow_the_default))
+        .route("/api/common-entities", post(mark_entity))
         .route("/api/costs", post(make_up_a_cost))
         .route("/api/channels", post(new_channel))
         .route("/api/channels/{channel_id}/enabled", post(set_enabled))
@@ -95,14 +127,24 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         .route("/api/assignments", post(assign))
         .route("/api/assignments/{task}/restore", post(restore))
         .route("/api/rules", get(show_rules).post(save_rule))
-        .route("/api/rules/try", post(try_rule))
         .route("/api/rules/{rule_id}/on", post(switch_rule))
         .route("/api/parsers/{source_id}", get(show_parsers))
-        .route("/api/parsers/{source_id}/check", post(check_parser))
         .route("/api/parsers/{source_id}/promote", post(promote_parser))
         .route("/api/parsers/{source_id}/roll-back", post(roll_back_parser))
         .route("/api/parsers/{source_id}/replay", post(replay))
-        .route(RECEIVER_PATH, post(receive_alert))
+        .route(
+            "/api/parsers/{source_id}/proposals/{fingerprint}/accept",
+            post(accept_proposal),
+        )
+        .route(
+            "/api/parsers/{source_id}/proposals/{fingerprint}/reject",
+            post(reject_proposal),
+        )
+        .route("/api/parser-acceptance", post(set_parser_acceptance))
+        .route(
+            "/api/parser-acceptance/reset",
+            post(reset_parser_acceptance),
+        )
         .route("/api/given-up-logs", post(give_up_log))
         .route("/api/tables", get(show_tables))
         .route("/api/tables/merge", post(merge_small_files))
@@ -112,8 +154,26 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         .route("/api/pause", post(pause))
         .route("/api/resume", post(resume))
         .route("/api/step", post(step))
-        .with_state(app)
-        .merge(endpoint)
+        .with_state(app.clone());
+    // Beside verdicts, these only look at something.
+    let for_analysts = Router::new()
+        .route("/api/cases/{case_id}/verdict", post(judge))
+        .route("/api/events/search", post(search_events))
+        .route("/api/events/days", post(show_days_of_value))
+        .route("/api/raw-ttl/preview", post(preview_raw_ttl))
+        .route("/api/rules/try", post(try_rule))
+        .route("/api/parsers/{source_id}/check", post(check_parser))
+        .with_state(app.clone());
+    let for_admins = Router::new()
+        .route("/api/sign-in-providers", post(new_provider))
+        .with_state(app);
+    let pages = Pages {
+        usual: page,
+        for_analysts,
+        for_admins,
+    };
+    // The last one also answers for addresses that do not exist.
+    receiver.merge(endpoint).merge(protect(pages, sign_in))
 }
 
 struct ApiError {
@@ -138,6 +198,33 @@ impl From<ChannelError> for ApiError {
         match error {
             ChannelError::Interface(error) => error.into(),
             ChannelError::Placeholder(_) => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<SearchError> for ApiError {
+    fn from(error: SearchError) -> Self {
+        match error {
+            SearchError::Interface(error) => error.into(),
+            SearchError::NotAValue(_) => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<GroupingError> for ApiError {
+    fn from(error: GroupingError) -> Self {
+        match error {
+            GroupingError::Interface(error) => error.into(),
+            GroupingError::KeepsTooMany(_) => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<ImportError> for ApiError {
+    fn from(error: ImportError) -> Self {
+        match error {
+            ImportError::Interface(error) => error.into(),
+            _ => Self::bad_request(&error),
         }
     }
 }
@@ -176,7 +263,19 @@ impl From<RuleError> for ApiError {
             RuleError::Unknown => {
                 InterfaceError::new(ErrorKind::NotFound, error.to_string()).into()
             }
-            RuleError::NotImported(_) | RuleError::TooManyMatches(_) => Self::bad_request(&error),
+            RuleError::TooManyMatches(_) => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<TrialError> for ApiError {
+    fn from(error: TrialError) -> Self {
+        match error {
+            TrialError::Interface(error) => error.into(),
+            TrialError::Program(_) => {
+                InterfaceError::new(ErrorKind::Retryable, error.to_string()).into()
+            }
+            TrialError::NotImported(_) => Self::bad_request(&error),
         }
     }
 }
@@ -237,10 +336,20 @@ async fn query_result(State(app): State<Arc<App>>, Path(path): Path<String>) -> 
 
 async fn watch(
     State(app): State<Arc<App>>,
+    person: Person,
     Json(request): Json<WatchRequest>,
 ) -> Result<StatusCode, ApiError> {
-    app.pipeline.watch(request).await?;
+    detect::watch(&app.pipeline.editor(&person), request).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn import_machines(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(list): Json<InventoryList>,
+) -> ApiResult {
+    let report = import_inventory(&app.pipeline.editor(&person), &list).await?;
+    Ok(Json(json!(report)))
 }
 
 async fn check_volumes(State(app): State<Arc<App>>) -> ApiResult {
@@ -267,6 +376,7 @@ struct GivenUpLog {
 
 async fn give_up_log(
     State(app): State<Arc<App>>,
+    person: Person,
     Json(log): Json<GivenUpLog>,
 ) -> Result<StatusCode, ApiError> {
     let record = UnreadableRecord {
@@ -275,7 +385,7 @@ async fn give_up_log(
         record_index: log.record_index,
         promotion_seq: log.promotion_seq,
     };
-    give_up(&*app.pipeline.kv, &record).await?;
+    give_up(&app.pipeline.editor(&person), &record).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -288,18 +398,102 @@ async fn merge_small_files(State(app): State<Arc<App>>) -> ApiResult {
     Ok(Json(json!({ "merged": report.merged })))
 }
 
-async fn set_raw_ttl(State(app): State<Arc<App>>, Json(raw_ttl): Json<RawTtl>) -> ApiResult {
-    let report = app.pipeline.keep_raw_files(raw_ttl).await?;
+async fn preview_raw_ttl(
+    State(app): State<Arc<App>>,
+    Json(setting): Json<RawTtlSetting>,
+) -> ApiResult {
+    let preview = app.pipeline.preview_raw_ttl(&setting).await?;
     Ok(Json(
-        json!({ "deleted": report.deleted, "failed": report.failed }),
+        json!({ "files": preview.files, "records": preview.records }),
     ))
+}
+
+async fn set_raw_ttl(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(setting): Json<RawTtlSetting>,
+) -> ApiResult {
+    Ok(sweep_result(
+        app.pipeline
+            .keep_raw_files(&app.pipeline.editor(&person), &setting)
+            .await?,
+    ))
+}
+
+async fn reset_raw_ttl(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(source_id): Json<SourceId>,
+) -> ApiResult {
+    Ok(sweep_result(
+        app.pipeline
+            .remove_own_raw_ttl(&app.pipeline.editor(&person), source_id)
+            .await?,
+    ))
+}
+
+fn sweep_result(report: SweepReport) -> Json<Value> {
+    Json(json!({ "deleted": report.deleted, "failed": report.failed }))
 }
 
 async fn set_budget(
     State(app): State<Arc<App>>,
+    person: Person,
     Json(setting): Json<BudgetSetting>,
 ) -> Result<StatusCode, ApiError> {
-    save_budget(&*app.pipeline.kv, &setting).await?;
+    save_budget(&app.pipeline.editor(&person), &setting).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn show_settings(State(app): State<Arc<App>>) -> ApiResult {
+    let kv = &*app.pipeline.kv;
+    let raw_ttls: Vec<RawTtlSetting> = all_records(kv, kv_keys::RAW_TTLS).await?;
+    let changes = setting_changes(kv).await?;
+    let newest: Vec<_> = changes.iter().rev().take(CHANGES_SHOWN).collect();
+    Ok(Json(json!({
+        "raw_ttls": raw_ttls,
+        "parser_acceptances": parser_acceptances(kv).await?,
+        "groupings": groupings(kv).await?,
+        "common_entities": common_entities(kv).await?,
+        "changes": newest,
+    })))
+}
+
+async fn set_grouping(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(setting): Json<GroupingSetting>,
+) -> Result<StatusCode, ApiError> {
+    save_grouping(&app.pipeline.editor(&person), &setting).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn follow_the_default(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(scope): Json<EntityTypeScope>,
+) -> Result<StatusCode, ApiError> {
+    reset_grouping(&app.pipeline.editor(&person), &scope).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct MarkedEntity {
+    entity: Entity,
+    is_common: bool,
+}
+
+async fn mark_entity(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(marked): Json<MarkedEntity>,
+) -> Result<StatusCode, ApiError> {
+    mark_as_common(
+        &app.pipeline.editor(&person),
+        marked.entity,
+        marked.is_common,
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -340,28 +534,34 @@ async fn make_up_a_usual_volume(
 
 async fn judge(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(case_id): Path<Id>,
     Json(judgment): Json<Judgment>,
 ) -> Result<StatusCode, ApiError> {
     let LocalPipeline { kv, queues, .. } = &*app.pipeline;
-    let user = "whoever uses this page".parse().expect("it is not empty");
+    let user = person.name().clone();
     let clock = &SystemClock;
     give_verdict(&**kv, &*queues.verdicts, clock, user, case_id, judgment).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn new_channel(State(app): State<Arc<App>>, Json(new): Json<NewChannel>) -> ApiResult {
+async fn new_channel(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(new): Json<NewChannel>,
+) -> ApiResult {
     let pipeline = &app.pipeline;
-    let channel_id = add_channel(&*pipeline.kv, &pipeline.secrets, new).await?;
+    let channel_id = add_channel(&pipeline.editor(&person), &pipeline.secrets, new).await?;
     Ok(Json(json!({ "channel_id": channel_id })))
 }
 
 async fn set_enabled(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(channel_id): Path<Id>,
     Json(enabled): Json<bool>,
 ) -> Result<StatusCode, ApiError> {
-    enable_channel(&*app.pipeline.kv, &channel_id, enabled).await?;
+    enable_channel(&app.pipeline.editor(&person), &channel_id, enabled).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -375,34 +575,44 @@ async fn try_channel(
 
 async fn new_model(
     State(app): State<Arc<App>>,
+    person: Person,
     Json(new): Json<NewModel>,
 ) -> Result<StatusCode, ApiError> {
-    add_model(&*app.pipeline.kv, &app.pipeline.secrets, new).await?;
+    add_model(&app.pipeline.editor(&person), &app.pipeline.secrets, new).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn set_permissions(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(name): Path<NonEmptyText>,
     Json(permissions): Json<Permissions>,
 ) -> Result<StatusCode, ApiError> {
-    change_permissions(&*app.pipeline.kv, &name, permissions).await?;
+    change_permissions(&app.pipeline.editor(&person), &name, permissions).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn assign(
     State(app): State<Arc<App>>,
+    person: Person,
     Json(assign): Json<Assign>,
 ) -> Result<StatusCode, ApiError> {
-    app.pipeline.models.assign(assign.into()).await?;
+    app.pipeline
+        .models
+        .assign(&app.pipeline.editor(&person), assign.into())
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn restore(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(task): Path<ModelTask>,
 ) -> Result<StatusCode, ApiError> {
-    app.pipeline.models.restore(task).await?;
+    app.pipeline
+        .models
+        .restore(&app.pipeline.editor(&person), task)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -421,21 +631,25 @@ async fn check_parser(
 
 async fn promote_parser(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(source_id): Path<SourceId>,
     Json(new): Json<NewParser>,
 ) -> ApiResult {
     let promoter = &app.pipeline.parser_promoter;
-    Ok(Json(parser_lab::promote(promoter, source_id, new).await?))
+    Ok(Json(
+        parser_lab::promote(promoter, source_id, new, person.name()).await?,
+    ))
 }
 
 async fn roll_back_parser(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(source_id): Path<SourceId>,
     Json(request): Json<RollBack>,
 ) -> ApiResult {
     let promoter = &app.pipeline.parser_promoter;
     Ok(Json(
-        parser_lab::roll_back(promoter, &source_id, request).await?,
+        parser_lab::roll_back(promoter, &source_id, request, person.name()).await?,
     ))
 }
 
@@ -448,6 +662,46 @@ async fn replay(
     Ok(Json(
         parser_lab::replay(promoter, &source_id, request).await?,
     ))
+}
+
+async fn accept_proposal(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Path((source_id, fingerprint)): Path<(SourceId, Sha256)>,
+) -> Result<Json<PromotionReport>, ApiError> {
+    let promoter = &app.pipeline.parser_promoter;
+    Ok(Json(
+        promoter
+            .accept_proposal(&source_id, &fingerprint, person.name())
+            .await?,
+    ))
+}
+
+async fn reject_proposal(
+    State(app): State<Arc<App>>,
+    Path((source_id, fingerprint)): Path<(SourceId, Sha256)>,
+) -> Result<StatusCode, ApiError> {
+    let promoter = &app.pipeline.parser_promoter;
+    promoter.reject_proposal(&source_id, &fingerprint).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_parser_acceptance(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(setting): Json<ParserAcceptanceSetting>,
+) -> Result<StatusCode, ApiError> {
+    save_parser_acceptance(&app.pipeline.editor(&person), &setting).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_parser_acceptance(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(source_id): Json<SourceId>,
+) -> Result<StatusCode, ApiError> {
+    remove_own_parser_acceptance(&app.pipeline.editor(&person), source_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn show_rules(State(app): State<Arc<App>>) -> Result<Json<Vec<KnownRule>>, ApiError> {
@@ -464,48 +718,87 @@ async fn try_rule(
     State(app): State<Arc<App>>,
     Json(new): Json<NewRule>,
 ) -> Result<Json<Trial>, ApiError> {
-    let LocalPipeline {
-        rule_book, events, ..
-    } = &*app.pipeline;
-    Ok(Json(
-        rule_book
-            .try_out(&new.sigma, &**events, &SystemClock)
-            .await?,
-    ))
+    Ok(Json(app.pipeline.rule_trials.run(&new.sigma).await?))
 }
 
 async fn save_rule(
     State(app): State<Arc<App>>,
+    person: Person,
     Json(new): Json<NewRule>,
 ) -> Result<Json<Rule>, ApiError> {
-    let LocalPipeline {
-        rule_book, events, ..
-    } = &*app.pipeline;
+    let trial = app.pipeline.rule_trials.run(&new.sigma).await?;
     Ok(Json(
-        rule_book.save(&new.sigma, &**events, &SystemClock).await?,
+        app.pipeline
+            .rule_book
+            .save(&app.pipeline.editor(&person), trial)
+            .await?,
     ))
 }
 
 async fn switch_rule(
     State(app): State<Arc<App>>,
+    person: Person,
     Path(rule_id): Path<Id>,
     Json(is_on): Json<bool>,
 ) -> Result<StatusCode, ApiError> {
-    app.pipeline.rule_book.switch(&rule_id, is_on).await?;
+    app.pipeline
+        .rule_book
+        .switch(&app.pipeline.editor(&person), &rule_id, is_on)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn receive_alert(State(app): State<Arc<App>>, Json(body): Json<Value>) {
+async fn receive_alert(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<StatusCode, ApiError> {
+    let shown = headers.get(header::AUTHORIZATION);
+    let expected = own_credential(&app.pipeline.secrets).await?;
+    if shown.is_none_or(|it| *it != *expected) {
+        return Err(ApiError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "only the pipeline itself may send alerts here".to_owned(),
+        });
+    }
     app.received.add(body);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn new_provider(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(new): Json<NewProvider>,
+) -> Result<StatusCode, SignInError> {
+    add_provider(&app.pipeline.editor(&person), &app.pipeline.secrets, new).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ingestion_script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript")],
+        INGESTION_SCRIPT,
+    )
 }
 
 async fn search_events(
     State(app): State<Arc<App>>,
-    Query(search): Query<EventSearch>,
+    Json(search): Json<EventSearch>,
 ) -> Result<Json<FoundEvents>, ApiError> {
-    Ok(Json(
-        find_events(&*app.pipeline.query_engine, &search).await?,
-    ))
+    let LocalPipeline {
+        query_engine, kv, ..
+    } = &*app.pipeline;
+    Ok(Json(find_events(&**query_engine, &**kv, &search).await?))
+}
+
+async fn show_days_of_value(
+    State(app): State<Arc<App>>,
+    Json(search): Json<ValueSearch>,
+) -> Result<Json<QueryPage>, ApiError> {
+    let LocalPipeline {
+        query_engine, kv, ..
+    } = &*app.pipeline;
+    Ok(Json(days_of_value(&**query_engine, &**kv, &search).await?))
 }
 
 async fn show_trends(

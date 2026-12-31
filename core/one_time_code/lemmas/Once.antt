@@ -1,0 +1,48 @@
+-- A code over its whole life, however many people try it at the same moment. Whoever may use it first notes that it is
+-- used. The database refuses that note if somebody else wrote one since the code was read, so the notes come one after
+-- the other.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.one_time_code.specs use may_use
+
+pub record State : Type 0 where
+  is_used : Bool
+  -- The times at which somebody got in with it.
+  uses : List ℕ
+
+pub data Life : (expires_at : ℕ) → State → Type 0 where
+  begins : (expires_at : ℕ) → Life expires_at (record { is_used = false; uses = []; })
+  is_used_at : (expires_at : ℕ) (state : State) (now : ℕ) (is_right : Bool) → Life expires_at state
+      → may_use now expires_at state.is_used is_right ≡ true
+      → Life expires_at (record { is_used = true; uses = now ∷ state.uses; })
+
+abbrev AreInTime : (expires_at : ℕ) → List ℕ → Type 0
+AreInTime _ [] = ⊤
+AreInTime expires_at (time ∷ rest) = (time < expires_at) × AreInTime expires_at rest
+
+unused_so_far : (expires_at : ℕ) (state : State) → Life expires_at state → state.is_used ≡ false → state.uses ≡ []
+unused_so_far _ _ (begins expires_at) _ = refl
+unused_so_far _ _ (is_used_at expires_at state now is_right life allowed) unused = absurd (grind (unused))
+
+-- **Nobody gets in with a code that was used before, or that is too old.**
+pub works_once_and_in_time : (expires_at : ℕ) (state : State) → Life expires_at state
+    → (length state.uses ≤ 1) × AreInTime expires_at state.uses
+works_once_and_in_time _ _ (begins expires_at) = (omega, tt)
+works_once_and_in_time _ _ (is_used_at expires_at state now is_right life allowed) =
+    let none = unused_so_far expires_at state life (grind (allowed)) in
+    ( grind (none)
+    , (grind (allowed), subst (AreInTime expires_at) (sym none) tt) )
+
+pub only_the_right_code_works : (now expires_at : ℕ) (is_used : Bool) → may_use now expires_at is_used false ≡ false
+only_the_right_code_works now expires_at is_used = refl

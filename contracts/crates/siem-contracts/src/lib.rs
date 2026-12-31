@@ -11,12 +11,14 @@ pub mod event_fields;
 
 mod generated;
 pub mod identity;
+pub mod indexed_values;
 mod interface_error;
 pub mod interfaces;
 pub mod kv_keys;
 pub mod query;
 pub mod raw_object;
 mod raw_object_status;
+mod setting_changes;
 pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -26,3 +28,5 @@ pub mod waiting_list;
 pub use address::{is_this_machine, protected_address};
 pub use generated::*;
 pub use interface_error::{InterfaceError, Result};
+pub use setting_changes::{SettingEditor, setting_changes};
+pub use time::{InvalidTime, SystemClock};

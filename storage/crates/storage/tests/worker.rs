@@ -1,48 +1,32 @@
-//! Runs the real Python program. `make setup` installs it.
+//! Queries with the real Python program and the proved programs. `make setup` and `make stages` make them.
 
-use std::path::{Path, PathBuf};
+#[path = "support/local.rs"]
+mod local;
+mod support;
+
 use std::sync::Arc;
 use std::time::Duration;
 
+use decision_programs::{ProgramClient, built_programs};
+use local::LocalPlace;
 use serde_json::{Value, json};
 use siem_contracts::decisions::{QueryRoute, RouteDecision};
 use siem_contracts::interfaces::QueryEngine;
 use siem_contracts::testing::FakeDecisionProgram;
 use siem_contracts::{
-    ErrorKind, Id, QueryPage, QueryRequest, QueryStatus, Result, SnapshotId, TableName,
+    Entity, ErrorKind, Id, QueryPage, QueryRequest, QueryStatus, Result, TableName,
 };
-use storage::{Commit, CommittedFile, DuckDbEngine, StorageWorker, Tables, WorkerSettings};
-use tempfile::TempDir;
+use storage::{Commit, DuckDbEngine, StoragePlace, WorkerSettings};
+use support::{Place, TestTables, empty_commit, event, events_commit, replacing, repository};
 
 const ENDLESS: &str =
     "SELECT count(*) FROM range(1000000000) a, range(1000000000) b WHERE a.range * b.range % 7 = 3";
 
-fn settings(folder: &Path) -> WorkerSettings {
-    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+fn settings() -> WorkerSettings {
     WorkerSettings {
-        program: repository.join(".venv/bin/storage-worker"),
-        catalog: folder.join("iceberg"),
-        blobs: folder.to_owned(),
+        program: repository().join(".venv/bin/storage-worker"),
+        place: StoragePlace::Local,
         time_limit: Duration::from_secs(60),
-    }
-}
-
-fn commit(base: Option<SnapshotId>, stat_id: &str) -> Commit {
-    Commit {
-        table: TableName::StageStats,
-        base,
-        files: Vec::new(),
-        rows: vec![json!({
-            "schema_version": 1,
-            "trace_id": "00000000000000000000000000000001",
-            "stat_id": stat_id,
-            "stage": "parse",
-            "source_id": "syslog",
-            "window": { "start": "2026-01-15T10:00:00.000Z", "end": "2026-01-15T10:05:00.000Z" },
-            "records_in": 3, "records_out": 2, "failures": 1, "skipped": 0, "bytes": 9,
-        })],
-        replaced_raw_objects: Vec::new(),
-        items: vec![json!(stat_id)],
     }
 }
 
@@ -59,8 +43,12 @@ fn request(sql: &str) -> QueryRequest {
     serde_json::from_value(request).unwrap()
 }
 
-fn engine(folder: &Path, route: FakeDecisionProgram<QueryRoute>) -> DuckDbEngine {
-    DuckDbEngine::new(settings(folder), Arc::new(route))
+fn having(ip: &str) -> Vec<Entity> {
+    serde_json::from_value(json!([{ "type": "ip", "value": ip }])).unwrap()
+}
+
+fn engine(here: &TestTables, route: FakeDecisionProgram<QueryRoute>) -> DuckDbEngine {
+    DuckDbEngine::new(settings(), here.tables.clone(), Arc::new(route))
 }
 
 async fn finish(engine: &DuckDbEngine, query_id: &Id) -> QueryStatus {
@@ -79,60 +67,55 @@ async fn result(engine: &DuckDbEngine, sql: &str) -> Result<QueryPage> {
 }
 
 #[tokio::test]
-async fn a_new_worker_sees_what_an_earlier_one_committed() {
-    let folder = TempDir::new().unwrap();
-    let first = StorageWorker::new(settings(folder.path()));
-    let snapshot = first.commit(&commit(None, "1")).await.unwrap();
-    let second = StorageWorker::new(settings(folder.path()));
-    let conflict = second.commit(&commit(None, "2")).await.unwrap_err();
-    assert_eq!(conflict.kind, ErrorKind::Conflict);
-
-    let past = second.commits_after(TableName::StageStats, None).await;
-    let past = past.unwrap();
-    assert_eq!(past.head, Some(snapshot.clone()));
-    assert_eq!(past.commits[0].items, [json!("1")]);
-    let engine = engine(folder.path(), FakeDecisionProgram::default());
-    let sql = "SELECT sum(records_in)::BIGINT AS n FROM stage_stats";
-    let rows = result(&engine, sql).await.unwrap().rows;
-    assert_eq!(rows, [[json!(3)]]);
-    second.commit(&commit(Some(snapshot), "2")).await.unwrap();
-}
-
-#[tokio::test]
-async fn a_missing_file_is_not_found_and_the_worker_goes_on() {
-    let folder = TempDir::new().unwrap();
-    let worker = StorageWorker::new(settings(folder.path()));
-    let missing = Commit {
-        table: TableName::ParseFailures,
-        files: vec![CommittedFile {
-            path: "staged/parse_failures/a/b.parquet".try_into().unwrap(),
-            row_count: 1,
-        }],
-        rows: Vec::new(),
-        ..commit(None, "1")
-    };
-    let error = worker.commit(&missing).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::NotFound);
-    worker.commit(&commit(None, "1")).await.unwrap();
-}
-
-#[tokio::test]
-async fn a_worker_that_takes_too_long_is_replaced() {
-    let folder = TempDir::new().unwrap();
-    let impatient = StorageWorker::new(WorkerSettings {
-        time_limit: Duration::from_millis(1),
-        ..settings(folder.path())
+async fn a_query_sees_what_was_committed() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let engine = engine(&here, FakeDecisionProgram::default());
+    let sql = "SELECT stage, records_in, window_start, window_end FROM stage_stats";
+    assert_eq!(
+        result(&engine, sql).await.unwrap().rows,
+        Vec::<Vec<Value>>::new()
+    );
+    let stat = json!({
+        "schema_version": 1, "trace_id": "t", "stat_id": "1", "stage": "parse", "source_id": "syslog",
+        "window": { "start": "2026-01-15T10:00:00.000Z", "end": "2026-01-15T10:05:00.000Z" },
+        "records_in": 3, "records_out": 2, "failures": 1, "skipped": 0, "bytes": 9,
     });
-    let error = impatient.commit(&commit(None, "1")).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Retryable);
-    let error = impatient.commit(&commit(None, "1")).await.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Retryable);
+    let commit = Commit {
+        rows: vec![stat],
+        ..empty_commit(TableName::StageStats)
+    };
+    here.commit(commit).await;
+    let expected = json!([
+        "parse",
+        3,
+        "2026-01-15T10:00:00.000Z",
+        "2026-01-15T10:05:00.000Z"
+    ]);
+    assert_eq!(
+        json!(result(&engine, sql).await.unwrap().rows),
+        json!([expected])
+    );
+}
+
+#[tokio::test]
+async fn a_worker_that_takes_too_long_fails_the_query() {
+    let place = LocalPlace::new();
+    let impatient = WorkerSettings {
+        time_limit: Duration::from_millis(1),
+        ..settings()
+    };
+    let here = place.open().await;
+    let route = Arc::new(FakeDecisionProgram::<QueryRoute>::default());
+    let engine = DuckDbEngine::new(impatient, here.tables.clone(), route);
+    let error = result(&engine, "SELECT 1").await.unwrap_err();
+    assert!(error.message.contains("too long"), "{error}");
 }
 
 #[tokio::test]
 async fn a_query_is_read_page_by_page() {
-    let folder = TempDir::new().unwrap();
-    let engine = engine(folder.path(), FakeDecisionProgram::default());
+    let here = LocalPlace::new().open().await;
+    let engine = engine(&here, FakeDecisionProgram::default());
     let sql = "SELECT range AS n FROM range(2500) ORDER BY n";
     let query_id = engine.run(&request(sql)).await.unwrap();
     finish(&engine, &query_id).await;
@@ -152,8 +135,8 @@ async fn a_query_is_read_page_by_page() {
 
 #[tokio::test]
 async fn a_query_can_fail_or_be_cancelled() {
-    let folder = TempDir::new().unwrap();
-    let engine = engine(folder.path(), FakeDecisionProgram::default());
+    let here = LocalPlace::new().open().await;
+    let engine = engine(&here, FakeDecisionProgram::default());
     let error = result(&engine, "SELECT oops FROM events_current").await;
     assert_eq!(error.unwrap_err().kind, ErrorKind::Permanent);
 
@@ -171,36 +154,19 @@ async fn a_query_can_fail_or_be_cancelled() {
     assert_eq!(error.kind, ErrorKind::NotFound);
 }
 
-/// One file for each address.
-async fn commit_events(worker: &StorageWorker, addresses: &[&str]) {
-    let mut base = None;
-    for address in addresses {
-        let event = json!({
-            "schema_version": 1, "trace_id": "t", "event_id": address, "record_id": "r", "position": 0,
-            "raw_object_id": "raw", "source_id": "syslog", "parser_id": "p", "promotion_seq": 1,
-            "event_time": "2026-01-15T10:00:00.000Z", "ocsf": "{}", "unmapped": "{}",
-            "entities": [{ "type": "ip", "value": address }],
-        });
-        let commit = Commit {
-            table: TableName::Events,
-            rows: vec![event],
-            ..commit(base, address)
-        };
-        base = Some(worker.commit(&commit).await.unwrap());
-    }
-}
-
 /// The index is right, so whatever the program answers must be obeyed, and no answer must not hide an event.
 #[tokio::test]
-async fn a_query_about_an_entity_reads_the_files_that_the_program_chose() {
-    let folder = TempDir::new().unwrap();
-    let worker = StorageWorker::new(settings(folder.path()));
-    commit_events(&worker, &["10.0.0.1", "10.0.0.2"]).await;
-    let update = worker.update_value_index().await.unwrap();
-    assert_eq!((update.added, update.removed), (2, 0));
+async fn a_query_about_a_value_reads_the_files_that_the_program_chose() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    for ip in ["10.0.0.1", "10.0.0.2"] {
+        here.commit(events_commit(vec![event(ip, "raw", 15, ip)]))
+            .await;
+    }
+    here.tables.update_value_index().await.unwrap();
 
     let about = QueryRequest {
-        about: Some(serde_json::from_value(json!({ "type": "ip", "value": "10.0.0.1" })).unwrap()),
+        having: having("10.0.0.1"),
         ..request("SELECT event_id FROM events_current")
     };
     for (reads, found) in [
@@ -216,10 +182,199 @@ async fn a_query_about_an_entity_reads_the_files_that_the_program_chose() {
                 reads: reads.clone(),
             });
         }
-        let engine = engine(folder.path(), route);
+        let engine = engine(&here, route);
         let query_id = engine.run(&about).await.unwrap();
         finish(&engine, &query_id).await;
         let rows = engine.results(&query_id, None).await.unwrap().rows;
         assert_eq!(rows.len(), found, "{reads:?}");
+    }
+}
+
+/// Asks the proved program. The estimate has the sizes of the files that are left.
+#[tokio::test]
+async fn the_index_leaves_files_out() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let ips = ["it's", "it", "both", "late"];
+    for ip in &ips[..3] {
+        let rows = vec![
+            event(ip, "raw", 15, ip),
+            event(&format!("{ip}-2"), "raw", 15, "all"),
+        ];
+        here.commit(events_commit(rows)).await;
+    }
+    let engine = DuckDbEngine::new(
+        settings(),
+        here.tables.clone(),
+        Arc::new(ProgramClient::<QueryRoute>::of_decision(
+            &built_programs(),
+            Duration::from_secs(30),
+        )),
+    );
+    let bytes = async |ip: Option<&str>| {
+        let request = QueryRequest {
+            having: ip.map_or(Vec::new(), having),
+            ..request("SELECT event_id FROM events_current")
+        };
+        let query_id = engine.run(&request).await.unwrap();
+        finish(&engine, &query_id).await;
+        let rows = engine.results(&query_id, None).await.unwrap().rows.len();
+        (rows, engine.estimate(&request).await.unwrap().scanned_bytes)
+    };
+    let (_, all) = bytes(None).await;
+    // The index knows no file yet, so all are read.
+    assert_eq!(bytes(Some("it's")).await, (1, all));
+    here.tables.update_value_index().await.unwrap();
+    let (rows, one) = bytes(Some("it's")).await;
+    assert_eq!(rows, 1);
+    assert!(0 < one && one < all / 2, "{one} of {all}");
+    assert_eq!(bytes(Some("nobody")).await, (0, 0));
+    assert_eq!(bytes(Some("all")).await, (3, all));
+    here.commit(events_commit(vec![event("late", "raw", 15, "late")]))
+        .await;
+    let (rows, late) = bytes(Some("late")).await;
+    assert_eq!(rows, 1);
+    assert!(0 < late && late < all / 2, "{late} of {all}");
+}
+
+#[tokio::test]
+async fn a_query_cannot_read_the_index() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    here.commit(events_commit(vec![event("1", "raw", 15, "x")]))
+        .await;
+    here.tables.update_value_index().await.unwrap();
+    let engine = engine(&here, FakeDecisionProgram::default());
+    let error = result(&engine, "SELECT * FROM value_index").await;
+    assert_eq!(error.unwrap_err().kind, ErrorKind::Permanent);
+}
+
+/// `first` and `last` are days in January 2026.
+fn about_days(first: u32, last: u32, sql: &str) -> QueryRequest {
+    let window = json!({
+        "start": format!("2026-01-{first:02}T00:00:00.000Z"),
+        "end": format!("2026-01-{:02}T00:00:00.000Z", last + 1),
+    });
+    QueryRequest {
+        window: serde_json::from_value(window).unwrap(),
+        ..request(sql)
+    }
+}
+
+/// Somebody who is there every day makes no query about one day slow.
+#[tokio::test]
+async fn a_query_about_a_day_reads_only_its_files() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let bytes = async |request: &QueryRequest| {
+        let engine = engine(&here, FakeDecisionProgram::default());
+        engine.estimate(request).await.unwrap().scanned_bytes
+    };
+    let sql = "SELECT event_id FROM events_current";
+    let with_founder = |request| QueryRequest {
+        having: having("founder"),
+        ..request
+    };
+    let store = async |days: std::ops::RangeInclusive<u32>| {
+        for day in days {
+            let rows = vec![event(&format!("e{day}"), "raw", day, "founder")];
+            here.commit(events_commit(rows)).await;
+            here.tables.update_value_index().await.unwrap();
+        }
+    };
+    store(20..=21).await;
+    let one_day = with_founder(about_days(20, 20, sql));
+    let at_first = bytes(&one_day).await;
+    store(1..=19).await;
+    assert_eq!(bytes(&one_day).await, at_first);
+    assert!(bytes(&with_founder(request(sql))).await > 15 * at_first);
+
+    let engine = engine(&here, FakeDecisionProgram::default());
+    let query_id = engine
+        .run(&with_founder(about_days(19, 20, sql)))
+        .await
+        .unwrap();
+    finish(&engine, &query_id).await;
+    let found = engine.results(&query_id, None).await.unwrap().rows;
+    assert_eq!(found.len(), 2);
+}
+
+/// Otherwise the event would be missing from then on.
+#[tokio::test]
+async fn an_old_copy_is_found_again_when_the_better_one_goes_away() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let engine = engine(&here, FakeDecisionProgram::default());
+    let found_on = async |day: u32| {
+        let request = about_days(day, day, "SELECT raw_object_id FROM events_current");
+        let query_id = engine.run(&request).await.unwrap();
+        finish(&engine, &query_id).await;
+        engine.results(&query_id, None).await.unwrap().rows.len()
+    };
+    let mut better = event("e", "raw2", 20, "x");
+    better["promotion_seq"] = json!(2);
+    for row in [event("e", "raw1", 10, "x"), better] {
+        here.commit(events_commit(vec![row])).await;
+    }
+    assert_eq!(engine.list_outdated_copies().await.unwrap(), 1);
+    assert_eq!((found_on(10).await, found_on(20).await), (0, 1));
+
+    here.commit(replacing("raw2", events_commit(Vec::new())))
+        .await;
+    assert_eq!(engine.list_outdated_copies().await.unwrap(), 1);
+    assert_eq!((found_on(10).await, found_on(20).await), (1, 0));
+}
+
+/// What `core/search_by_day` proves, with random copies of a few events on a few days.
+#[tokio::test]
+async fn a_query_about_some_days_finds_what_one_about_all_finds() {
+    for seed in 0..4 {
+        let mut random = fastrand::Rng::with_seed(seed);
+        let place = LocalPlace::new();
+        let here = place.open().await;
+        let engine = engine(&here, FakeDecisionProgram::default());
+        let sql = "SELECT event_id, raw_object_id, promotion_seq, event_time FROM events_current ORDER BY ALL";
+        let rows = async |request: QueryRequest| {
+            let query_id = engine.run(&request).await.unwrap();
+            finish(&engine, &query_id).await;
+            engine.results(&query_id, None).await.unwrap().rows
+        };
+        // The second time, copies go away and come back, so the list has to lose some too.
+        for _ in 0..2 {
+            for raw in 0..5 {
+                let copy = |random: &mut fastrand::Rng| {
+                    let (id, day) = (random.u32(0..6), random.u32(1..4));
+                    event(&format!("e{id}"), &format!("raw{raw}"), day, "x")
+                };
+                let mut rows: Vec<Value> =
+                    (0..random.u32(0..4)).map(|_| copy(&mut random)).collect();
+                let version = random.u32(1..4);
+                for row in &mut rows {
+                    row["promotion_seq"] = json!(version);
+                }
+                // One record gives one event with one time, even if it is twice in the raw object.
+                rows.sort_by_key(|row| row["event_id"].to_string());
+                rows.dedup_by_key(|row| row["event_id"].clone());
+                rows.extend(rows.first().cloned());
+                here.commit(replacing(&format!("raw{raw}"), events_commit(rows)))
+                    .await;
+            }
+            engine.list_outdated_copies().await.unwrap();
+            assert_eq!(engine.list_outdated_copies().await.unwrap(), 0);
+            let everything = rows(request(sql)).await;
+            for (first, last) in [(1, 1), (2, 2), (3, 3), (1, 2), (2, 3), (1, 3)] {
+                let days: Vec<String> = (first..=last)
+                    .map(|day| format!("2026-01-{day:02}"))
+                    .collect();
+                let is_there =
+                    |row: &&Vec<Value>| days.contains(&row[3].as_str().unwrap()[..10].to_owned());
+                let expected: Vec<_> = everything.iter().filter(is_there).cloned().collect();
+                assert_eq!(
+                    rows(about_days(first, last, sql)).await,
+                    expected,
+                    "{seed}: {days:?}"
+                );
+            }
+        }
     }
 }

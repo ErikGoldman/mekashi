@@ -1,0 +1,107 @@
+//! V43. Decides whether a machine is never up to date, and in which way. `specs/Lib.antt` says when.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            reply.push(decide(&facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+/// `LatenessDecision` in the Rust crate `siem-contracts` names the answers.
+fn decide(facts: &Facts) -> u8
+    ensures { result ≡ specs.decide facts.now }
+{
+    if facts.gaps.len() == 0 || !are_all_late(facts.limit, &facts.gaps) {
+        return 0;
+    }
+    if (facts.gaps.len() as u64) < facts.least_hours {
+        return 1;
+    }
+    kind(facts.step, &facts.gaps)
+}
+
+/// For gaps that are all too large.
+fn kind(step: u64, gaps: &[u64]) -> u8
+    ensures { result ≡ specs.kind step gaps.now }
+{
+    let (first, last) = ends(gaps);
+    if are_all_near(first, step, gaps) {
+        2
+    } else if is_step_up(first, last, step) {
+        3
+    } else if is_step_up(last, first, step) {
+        4
+    } else {
+        5
+    }
+}
+
+/// The first and the last one.
+fn ends(gaps: &[u64]) -> (u64, u64)
+    ensures { (result.0 ≡ specs.first_of gaps.now) × (result.1 ≡ specs.last_of gaps.now) }
+{
+    if gaps.len() == 0 {
+        return (0, 0);
+    }
+    (gaps[0], gaps[gaps.len() - 1])
+}
+
+fn are_all_late(limit: u64, gaps: &[u64]) -> bool
+    ensures { result ≡ specs.are_all_late limit gaps.now }
+{
+    for &gap in gaps {
+        if gap < limit {
+            return false;
+        }
+    }
+    true
+}
+
+fn are_all_near(first: u64, step: u64, gaps: &[u64]) -> bool
+    ensures { result ≡ specs.are_all_near first step gaps.now }
+{
+    for &gap in gaps {
+        if is_step_up(first, gap, step) || is_step_up(gap, first, step) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_step_up(low: u64, high: u64, step: u64) -> bool
+    ensures { result ≡ specs.is_step_up low high step }
+{
+    high >= low && high - low >= step
+}

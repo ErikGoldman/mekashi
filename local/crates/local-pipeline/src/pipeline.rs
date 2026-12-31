@@ -6,38 +6,33 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anthropic_models::AnthropicModels;
 use budget::CostRecorder;
 use console::{AlertSender, ChannelError};
 use decision_programs::ProgramClient;
-use detect::{
-    CheckReport, QueriedEvents, RuleBook, SilenceChecker, SlowAttackFinder, StoredEvents,
-    VolumeChecker, starter_rules,
-};
-use ingest::{Endpoint, InboxSweeper, RawSweeper, SweepReport};
-use investigate::Investigator;
+use detect::{CheckReport, QueriedEvents, RuleBook, RuleTrials, starter_rules};
+use ingest::{Endpoint, SweepPreview, SweepReport};
 use local_adapters::{
-    LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, LocalSecrets, QueueSettings, SystemClock,
+    LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, LocalSecrets, QueueSettings, tables_in,
 };
 use model_gateway::{ModelProvider, RegisteredModels};
-use parsers::{ParserPromoter, ParserRepairer, Sandbox, install_starter_parsers};
-use score::GroupReviewer;
-use serde::Deserialize;
-use siem_contracts::checked::Bounded;
-use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{Clock, Handler, Kv, KvKey, Queue};
-use siem_contracts::settings::save_record;
-use siem_contracts::{
-    Entity, ErrorKind, ExpectedSender, InterfaceError, Microusd, NonEmptyText, RawTtl,
-    RawTtlSetting, Result, SchemaVersion, Source, SourceId, SourceScope, kv_keys,
+use parsers::{ParserPromoter, Sandbox};
+use pipeline::{
+    Job, Jobs, PROGRAM_TIME_LIMIT, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
+    WEBHOOK_TIME_LIMIT, add_source, iceberg_tables, install_starter_settings, unless_there,
 };
-use storage::{DuckDbEngine, IndexUpdate, MergeReport, StorageWorker, TableSize, WorkerSettings};
+use siem_contracts::SystemClock;
+use siem_contracts::interfaces::{Handler, Kv, Queue};
+use siem_contracts::{
+    ErrorKind, InterfaceError, Microusd, RawTtlSetting, Result, SettingEditor, SettingName,
+    SourceId, SourceScope, TraceId, kv_keys,
+};
+use sign_in::{AccountName, PageAddress, Person, SignIn, SignInError, SignInServices};
+use storage::{DuckDbEngine, IndexUpdate, MergeReport, StoragePlace, TableSize, WorkerSettings};
+use uuid::Uuid;
 use webhooks::HttpWebhooks;
 
 use crate::alert_channels::install_own_channel;
-use crate::pretend_model::{self, PretendModel, install_pretend_model};
-use crate::seams::{PROGRAM_TIME_LIMIT, Programs, Queues, Seams};
-use crate::stage::LocalStage;
+use crate::pretend_model::{self, PretendModel, install_pretend_models};
 
 /// Works for every local source. It protects nothing, because the server accepts only connections
 /// from this machine.
@@ -48,46 +43,23 @@ const LOCAL_SOURCES: [(&str, &str); 3] = [
     ("google_workspace", "Google Workspace"),
     ("syslog", "Syslog"),
 ];
-const GROUP_FIELDS: &str = include_str!("../../../../contracts/fixtures/golden/group_fields.json");
-const STORAGE_TIME_LIMIT: Duration = Duration::from_secs(60);
-const WEBHOOK_TIME_LIMIT: Duration = Duration::from_secs(5);
-/// A model can think for a while before it answers.
-const MODEL_TIME_LIMIT: Duration = Duration::from_secs(180);
-/// An investigation starts at most this long after its case is due.
-const INVESTIGATION_INTERVAL: Duration = Duration::from_secs(5);
-const REPAIR_INTERVAL: Duration = Duration::from_secs(5);
-const REVIEW_INTERVAL: Duration = Duration::from_secs(5);
-/// A query reads a file without the index until then.
-const TIDY_INTERVAL: Duration = Duration::from_secs(10);
-const SILENCE_INTERVAL: Duration = Duration::from_secs(30);
-const VOLUME_INTERVAL: Duration = Duration::from_secs(10 * 60);
-/// Its query reads a month of signals.
-const SLOW_ATTACK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-/// After a look that failed, or that a pause prevented.
-const SLOW_ATTACK_RETRY: Duration = Duration::from_secs(10 * 60);
-const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Changes settings when the pipeline starts for the first time.
+const OWN_NAME: &str = "the local pipeline";
 
 pub struct PipelineSettings {
     pub data: PathBuf,
+    /// Where people open the page.
+    pub page: PageAddress,
     pub batch_interval: Duration,
     /// How long a new case waits for more signals before it is investigated.
     pub wait_for_more: Duration,
-    /// The Python program that reads and writes the tables.
+    /// The Python program that runs the queries.
     pub storage_worker: PathBuf,
     /// The programs of the core, as Bazel built them.
     pub programs: PathBuf,
     pub parser_sandbox: Sandbox,
     /// Whoever runs AI models, by the name that a registered model has for it.
     pub model_providers: BTreeMap<String, Arc<dyn ModelProvider>>,
-}
-
-#[derive(Deserialize)]
-pub struct WatchRequest {
-    source_id: SourceId,
-    /// None for the whole source.
-    hostname: Option<NonEmptyText>,
-    silent_after_minutes: Bounded<1, 525_600>,
-    is_retired: bool,
 }
 
 pub struct LocalPipeline {
@@ -97,8 +69,8 @@ pub struct LocalPipeline {
     pub alert_sender: AlertSender,
     pub parser_promoter: ParserPromoter,
     pub rule_book: RuleBook,
-    /// Those that a new rule is tried on.
-    pub events: Arc<dyn StoredEvents>,
+    pub rule_trials: RuleTrials,
+    pub sign_in: Arc<SignIn>,
     /// For a person who assigns a model. Each stage has its own.
     pub models: RegisteredModels,
     pub kv: Arc<LocalKv>,
@@ -106,23 +78,14 @@ pub struct LocalPipeline {
     pub blobs: Arc<LocalBlobStore>,
     pub queues: Queues<Arc<LocalQueue>>,
     pub query_engine: Arc<DuckDbEngine>,
-    stages: Vec<(LocalStage, Box<dyn Handler>)>,
+    stages: Vec<(Stage, Box<dyn Handler>)>,
     is_paused: AtomicBool,
     batch_interval: Duration,
-    raw_sweeper: RawSweeper,
-    inbox_sweeper: InboxSweeper,
-    /// Has a process of its own, so that no commit waits for it.
-    housekeeper: StorageWorker,
-    silence_checker: SilenceChecker,
-    slow_attack_finder: SlowAttackFinder,
-    volume_checker: VolumeChecker,
-    group_reviewer: GroupReviewer,
-    investigator: Investigator,
-    parser_repairer: ParserRepairer,
+    jobs: Jobs,
 }
 
 /// Changes when a new version cannot read older data. There is no migration for local data.
-const DATA_FORMAT: &str = "7";
+const DATA_FORMAT: &str = "8";
 
 /// Without this, a stage would fail on an old message or table and drop what it cannot read.
 fn check_data_format(data: &Path) -> Result<()> {
@@ -151,8 +114,7 @@ impl LocalPipeline {
         check_data_format(&settings.data)?;
         let clock = Arc::new(SystemClock);
         let database = LocalDatabase::open(&settings.data.join("local.db"), clock.clone())?;
-        let blob_folder = settings.data.join("blobs");
-        let blobs = Arc::new(LocalBlobStore::open(&blob_folder)?);
+        let blobs = Arc::new(LocalBlobStore::open(&settings.data.join("blobs"))?);
         let kv = Arc::new(LocalKv {
             database: database.clone(),
         });
@@ -167,18 +129,20 @@ impl LocalPipeline {
             })
         });
         install_local_settings(&*kv).await?;
-        install_pretend_model(&*kv, &secrets).await?;
+        install_pretend_models(&editor(&*kv, OWN_NAME), &secrets).await?;
         for queue in queues.all() {
             queue.release_leases().await?;
         }
+        let tables = tables_in(&settings.data.join("iceberg"))?;
+        let tables = Arc::new(iceberg_tables(tables, blobs.clone(), &settings.programs));
         let worker = WorkerSettings {
             program: settings.storage_worker,
-            catalog: settings.data.join("iceberg"),
-            blobs: blob_folder,
+            place: StoragePlace::Local,
             time_limit: STORAGE_TIME_LIMIT,
         };
         let query_engine = Arc::new(DuckDbEngine::new(
-            worker.clone(),
+            worker,
+            tables.clone(),
             Arc::new(ProgramClient::of_decision(
                 &settings.programs,
                 PROGRAM_TIME_LIMIT,
@@ -192,11 +156,12 @@ impl LocalPipeline {
             kv: kv.clone(),
             blobs: blobs.clone(),
             clock,
-            tables: Arc::new(StorageWorker::new(worker.clone())),
+            tables: tables.clone(),
             events: stored.clone(),
             arrivals: stored.clone(),
             weak_signals: stored.clone(),
-            volumes: stored,
+            volumes: stored.clone(),
+            gaps: stored,
             queries: query_engine.clone(),
             queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
             secrets: secrets.clone(),
@@ -207,26 +172,30 @@ impl LocalPipeline {
             starter_rules: starter_rules(),
             wait_for_more: settings.wait_for_more,
         };
+        let sign_in = SignInServices {
+            kv: kv.clone(),
+            clock: seams.clock.clone(),
+            secrets: secrets.clone(),
+            session_check: Arc::new(ProgramClient::of_decision(
+                &settings.programs,
+                PROGRAM_TIME_LIMIT,
+            )),
+            one_time_code: Arc::new(ProgramClient::of_decision(
+                &settings.programs,
+                PROGRAM_TIME_LIMIT,
+            )),
+        };
         Ok(Self {
+            sign_in: Arc::new(SignIn::new(sign_in, settings.page)),
             endpoint: Arc::new(seams.endpoint()),
             cost_recorder: seams.cost_recorder(),
             rule_book: seams.rule_book(),
-            events: seams.events.clone(),
+            rule_trials: seams.rule_trials(),
             alert_sender: seams.alert_sender(),
             parser_promoter: seams.parser_promoter(),
             models: seams.models(),
-            stages: LocalStage::ALL
-                .map(|stage| (stage, stage.start(&seams)))
-                .into(),
-            raw_sweeper: seams.raw_sweeper(),
-            inbox_sweeper: seams.inbox_sweeper(),
-            silence_checker: seams.silence_checker(),
-            slow_attack_finder: seams.slow_attack_finder(),
-            volume_checker: seams.volume_checker(),
-            group_reviewer: seams.group_reviewer(),
-            investigator: seams.investigator(),
-            parser_repairer: seams.parser_repairer(),
-            housekeeper: StorageWorker::new(worker),
+            stages: Stage::ALL.map(|stage| (stage, stage.start(&seams))).into(),
+            jobs: Jobs::new(&seams, tables, query_engine.clone()),
             query_engine,
             kv,
             secrets,
@@ -239,10 +208,10 @@ impl LocalPipeline {
 
     /// Shows alerts on the page at this address, unless a person has disabled that.
     pub async fn show_alerts_at(&self, page: SocketAddr) -> std::result::Result<(), ChannelError> {
-        install_own_channel(&*self.kv, &self.secrets, page).await
+        install_own_channel(&editor(&*self.kv, OWN_NAME), &self.secrets, page).await
     }
 
-    pub async fn keep_running(self: Arc<Self>, stage: LocalStage) {
+    pub async fn keep_running(self: Arc<Self>, stage: Stage) {
         loop {
             let delivered = match self.is_paused() {
                 true => 0,
@@ -258,7 +227,7 @@ impl LocalPipeline {
     }
 
     /// Returns how many messages were in the batch.
-    pub async fn run_once(&self, stage: LocalStage) -> Result<usize> {
+    pub async fn run_once(&self, stage: Stage) -> Result<usize> {
         let (_, handler) = self
             .stages
             .iter()
@@ -271,174 +240,88 @@ impl LocalPipeline {
     /// Moves everything on by one stage at most, so that a person can follow it.
     pub async fn step(&self) -> Result<usize> {
         let mut delivered = 0;
-        for stage in LocalStage::ALL.into_iter().rev() {
+        for stage in Stage::ALL.into_iter().rev() {
             delivered += self.run_once(stage).await?;
         }
-        self.silence_checker.check().await?;
-        self.group_reviewer.review_waiting().await?;
-        self.investigator.investigate_waiting().await?;
-        self.parser_repairer.repair_waiting().await?;
+        self.jobs.silence_checker.check().await?;
+        self.jobs.group_reviewer.review_waiting().await?;
+        self.jobs.investigator.investigate_waiting().await?;
+        self.jobs.parser_repairer.repair_waiting().await?;
         Ok(delivered)
     }
 
     pub async fn update_value_index(&self) -> Result<IndexUpdate> {
-        self.housekeeper.update_value_index().await
+        self.jobs.tables.update_value_index().await
     }
 
     pub async fn merge_small_files(&self) -> Result<MergeReport> {
-        self.housekeeper.merge_small_files().await
+        self.jobs.tables.merge_small_files().await
     }
 
     pub async fn table_sizes(&self) -> Result<Vec<TableSize>> {
-        self.housekeeper.table_sizes().await
+        self.jobs.tables.table_sizes().await
     }
 
-    /// Merges first, so that the index has the new files soon.
-    pub async fn keep_tables_tidy(self: Arc<Self>) {
+    pub async fn keep_doing(self: Arc<Self>, job: Job) {
         loop {
-            if !self.is_paused() {
-                if let Err(error) = self.merge_small_files().await {
-                    tracing::error!(%error, "the small files stay as they are");
-                }
-                if let Err(error) = self.update_value_index().await {
-                    tracing::error!(%error, "the value index stays as it is");
-                }
-            }
-            tokio::time::sleep(TIDY_INTERVAL).await;
-        }
-    }
-
-    pub async fn keep_checking_for_silence(self: Arc<Self>) {
-        loop {
-            if !self.is_paused() {
-                match self.silence_checker.check().await {
-                    Ok(report) => tracing::info!(?report, "checked who is silent"),
-                    Err(error) => tracing::error!(%error, "nobody was checked for silence"),
-                }
-            }
-            tokio::time::sleep(SILENCE_INTERVAL).await;
+            let wait = match self.is_paused() {
+                true => job.retry_interval(),
+                false => self.jobs.run(job).await,
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 
     /// Also when a person does not want to wait.
     pub async fn check_volumes(&self) -> Result<CheckReport> {
-        self.volume_checker.check().await
+        self.jobs.volume_checker.check().await
     }
 
-    pub async fn keep_checking_volumes(self: Arc<Self>) {
-        loop {
-            if !self.is_paused() {
-                match self.check_volumes().await {
-                    Ok(report) => tracing::info!(?report, "checked how much each source sends"),
-                    Err(error) => tracing::error!(%error, "nobody checked how much sources send"),
-                }
-            }
-            tokio::time::sleep(VOLUME_INTERVAL).await;
-        }
+    pub async fn check_lateness(&self) -> Result<CheckReport> {
+        self.jobs.lateness_checker.check().await
     }
 
     /// Also when a person does not want to wait for the daily look.
     pub async fn look_for_slow_attacks(&self) -> Result<CheckReport> {
-        self.slow_attack_finder.look().await
+        self.jobs.slow_attack_finder.look().await
     }
 
-    pub async fn keep_looking_for_slow_attacks(self: Arc<Self>) {
-        loop {
-            let is_done = !self.is_paused()
-                && match self.look_for_slow_attacks().await {
-                    Ok(report) => {
-                        tracing::info!(?report, "looked for slow attacks");
-                        report.failed == 0
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "nobody looked for slow attacks");
-                        false
-                    }
-                };
-            let interval = if is_done {
-                SLOW_ATTACK_INTERVAL
-            } else {
-                SLOW_ATTACK_RETRY
-            };
-            tokio::time::sleep(interval).await;
-        }
+    pub fn editor(&self, person: &Person) -> SettingEditor<'_> {
+        person.editor(&*self.kv, &SystemClock)
     }
 
-    pub async fn keep_reviewing_groups(self: Arc<Self>) {
-        loop {
-            if !self.is_paused()
-                && let Err(error) = self.group_reviewer.review_waiting().await
-            {
-                tracing::error!(%error, "some weak groups were not reviewed");
-            }
-            tokio::time::sleep(REVIEW_INTERVAL).await;
-        }
+    /// Returns a link to a new password for somebody who has the files of this pipeline.
+    pub async fn rescue(&self, name: &AccountName) -> std::result::Result<String, SignInError> {
+        self.sign_in
+            .rescue(&editor(&*self.kv, OWN_NAME), name)
+            .await
     }
 
-    pub async fn keep_investigating(self: Arc<Self>) {
-        loop {
-            if !self.is_paused()
-                && let Err(error) = self.investigator.investigate_waiting().await
-            {
-                tracing::error!(%error, "some cases were not investigated");
-            }
-            tokio::time::sleep(INVESTIGATION_INTERVAL).await;
-        }
-    }
-
-    pub async fn keep_repairing_parsers(self: Arc<Self>) {
-        loop {
-            if !self.is_paused()
-                && let Err(error) = self.parser_repairer.repair_waiting().await
-            {
-                tracing::error!(%error, "some parsers were not repaired");
-            }
-            tokio::time::sleep(REPAIR_INTERVAL).await;
-        }
-    }
-
-    pub async fn run_sweepers(self: Arc<Self>) {
-        loop {
-            for (name, report) in [
-                ("raw", self.raw_sweeper.sweep().await),
-                ("inbox", self.inbox_sweeper.sweep().await),
-            ] {
-                match report {
-                    Ok(report) => tracing::info!(name, ?report, "swept"),
-                    Err(error) => tracing::error!(name, %error, "a sweep failed"),
-                }
-            }
-            tokio::time::sleep(SWEEP_INTERVAL).await;
-        }
+    /// What [`keep_raw_files`](Self::keep_raw_files) would delete.
+    pub async fn preview_raw_ttl(&self, setting: &RawTtlSetting) -> Result<SweepPreview> {
+        self.jobs.raw_sweeper.preview(setting).await
     }
 
     /// Deletes at once what may be deleted now, so that a person sees what the setting does.
-    pub async fn keep_raw_files(&self, raw_ttl: RawTtl) -> Result<SweepReport> {
-        let setting = RawTtlSetting {
-            schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
-            scope: SourceScope::Global,
-            raw_ttl,
-        };
-        save_record(&*self.kv, &kv_keys::raw_ttl(&setting.scope), &setting).await?;
-        self.raw_sweeper.sweep().await
+    pub async fn keep_raw_files(
+        &self,
+        editor: &SettingEditor<'_>,
+        setting: &RawTtlSetting,
+    ) -> Result<SweepReport> {
+        let key = kv_keys::raw_ttl(&setting.scope);
+        editor.save(SettingName::RawTtl, &key, setting).await?;
+        self.jobs.raw_sweeper.sweep().await
     }
 
-    /// Starts, changes or ends the watch over somebody who should send logs. It counts as heard from now.
-    pub async fn watch(&self, request: WatchRequest) -> Result<()> {
-        let entity = request.hostname.map(|value| Entity {
-            type_: "hostname".parse().expect("a valid type"),
-            value,
-        });
-        let sender = ExpectedSender {
-            schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
-            source_id: request.source_id,
-            entity,
-            silent_after_minutes: request.silent_after_minutes,
-            expected_since: SystemClock.now(),
-            is_retired: request.is_retired,
-        };
-        let key = kv_keys::expected_sender(&sender.source_id, sender.entity.as_ref());
-        save_record(&*self.kv, &key, &sender).await
+    /// The source follows the setting for all sources again.
+    pub async fn remove_own_raw_ttl(
+        &self,
+        editor: &SettingEditor<'_>,
+        source_id: SourceId,
+    ) -> Result<SweepReport> {
+        let key = kv_keys::raw_ttl(&SourceScope::Source(source_id));
+        editor.remove(SettingName::RawTtl, &key).await?;
+        self.jobs.raw_sweeper.sweep().await
     }
 
     pub fn is_paused(&self) -> bool {
@@ -452,53 +335,26 @@ impl LocalPipeline {
 
 /// Those that `make local` has.
 pub fn model_providers() -> BTreeMap<String, Arc<dyn ModelProvider>> {
-    let anthropic = AnthropicModels {
-        time_limit: MODEL_TIME_LIMIT,
-    };
-    BTreeMap::from([
-        (
-            anthropic_models::PROVIDER.to_owned(),
-            Arc::new(anthropic) as Arc<dyn ModelProvider>,
-        ),
-        (pretend_model::PROVIDER.to_owned(), Arc::new(PretendModel)),
-    ])
+    let mut providers = pipeline::model_providers();
+    providers.insert(pretend_model::PROVIDER.to_owned(), Arc::new(PretendModel));
+    providers
 }
 
-/// Gives a new installation its sources, their parsers and the group fields.
+/// Gives a new installation its sources and what they need.
 pub async fn install_local_settings(kv: &dyn Kv) -> Result<()> {
-    create_sources(kv).await?;
-    create_group_fields(kv).await?;
-    install_starter_parsers(kv).await
-}
-
-async fn create_sources(kv: &dyn Kv) -> Result<()> {
     for (source_id, name) in LOCAL_SOURCES {
-        let source = Source {
-            schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
-            source_id: SourceId::try_from(source_id).expect("a valid source ID"),
-            name: NonEmptyText::try_from(name).expect("it is not empty"),
-            enabled: true,
-            credential_digests: vec![sha256(LOCAL_CREDENTIAL.as_bytes())],
-        };
-        let value = serde_json::to_string(&source).expect("a source is valid JSON");
-        create(kv, &kv_keys::source(&source.source_id), &value).await?;
+        let source_id = source_id.parse().expect("a valid source ID");
+        let name = name.parse().expect("it is not empty");
+        unless_there(add_source(kv, source_id, name, LOCAL_CREDENTIAL).await)?;
     }
-    Ok(())
+    install_starter_settings(kv).await
 }
 
-async fn create_group_fields(kv: &dyn Kv) -> Result<()> {
-    create(
+fn editor<'a>(kv: &'a dyn Kv, user: &str) -> SettingEditor<'a> {
+    SettingEditor {
         kv,
-        &kv_keys::group_fields(&SourceScope::Global),
-        GROUP_FIELDS,
-    )
-    .await
-}
-
-/// Leaves an existing record alone.
-async fn create(kv: &dyn Kv, key: &KvKey, value: &str) -> Result<()> {
-    match kv.put_if_absent(key, value, None).await {
-        Err(error) if error.kind == ErrorKind::Conflict => Ok(()),
-        created => created.map(|_| ()),
+        clock: &SystemClock,
+        user: user.parse().expect("it is not empty"),
+        trace_id: TraceId::try_from(Uuid::new_v4().simple().to_string()).expect("hex digits"),
     }
 }

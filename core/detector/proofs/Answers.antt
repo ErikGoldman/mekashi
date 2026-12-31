@@ -55,7 +55,7 @@ pub first_match-loop-place-preserved {𝓁} : first_match-loop-place-preserved-g
 first_match-loop-place-preserved known =
     let next = next_event known.args.events.now known.loop-place.place known.element-events.value
           known.element-events.is in
-    elim known.if-events-ne1.branch [ inl way ↦ grind (known, way, next) | inr way ↦ grind (known, way, next) ]
+    elim known.if-event-ne1.branch [ inl way ↦ grind (known, way, next) | inr way ↦ grind (known, way, next) ]
 
 pub tell_other_stages-score-requires {𝓁} : tell_other_stages-score-requires-goal {𝓁}
 tell_other_stages-score-requires known =

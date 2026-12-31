@@ -18,13 +18,19 @@ pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, contains, dest
 
 -- ---- What is a signal
 
+-- What an event is for a rule. 0: it counts for later ones. 1: it completes a match. 2: both.
+abbrev pub completes : (event : ℕ) → Bool
+completes event = eqb event 1 || eqb event 2
+
+abbrev pub count_of : (event : ℕ) → ℕ
+count_of event = cond (eqb event 1) 0 1
+
 -- Finds the first event that completes a match. `others` came before these events, and `place` is where they start.
 abbrev pub first_match : (at_least others place : ℕ) → (events : List ℕ) → Option ℕ
 first_match _ _ _ [] = None
 first_match at_least others place (event ∷ rest) =
-    cond (eqb event 1)
-      (cond (leb at_least others) (Some place) (first_match at_least others (place + 1) rest))
-      (first_match at_least (others + 1) (place + 1) rest)
+    cond (completes event && leb at_least others) (Some place)
+      (first_match at_least (others + count_of event) (place + 1) rest)
 
 abbrev pub match_in : Candidate → Option ℕ
 match_in candidate = first_match candidate.at_least 0 0 candidate.events

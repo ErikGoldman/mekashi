@@ -9,7 +9,8 @@
         "source_id",
         "parser_id",
         "promotion_seq",
-        "program"
+        "program",
+        "settings"
       ],
       "properties": {
         "schema_version": {
@@ -22,7 +23,7 @@
           "$ref": "#/$defs/Id"
         },
         "promotion_seq": {
-          "description": "Increases with every parser promotion or rollback, and starts at 1.",
+          "description": "Increases with every parser promotion, rollback or change of its settings, and starts at 1.",
           "type": "integer",
           "minimum": 1
         },
@@ -34,10 +35,21 @@
           "description": "Absent for a parser that came with the installation.",
           "$ref": "#/$defs/Timestamp"
         },
+        "promoted_by": {
+          "description": "The person who promoted it, accepted it or went back to it. Absent if no person did.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
         "restores": {
           "description": "After a rollback, the promotion_seq of the older version that is active again.",
           "type": "integer",
           "minimum": 1
+        },
+        "settings": {
+          "$ref": "#/$defs/EventSettings"
+        },
+        "only_settings_changed": {
+          "description": "True if the program is that of the version before.",
+          "type": "boolean"
         },
         "written_by_ai": {
           "description": "True if a model wrote the program to repair the one before it.",
@@ -134,13 +146,24 @@
         "budget_threshold",
         "work_skipped",
         "report_ready",
-        "parser_repair"
+        "parser_repair",
+        "late_senders"
       ]
     },
     "AlertPayload": {
       "description": "The JSON body a channel posts. Placeholders inside its text values are replaced: {{alert_id}}, {{kind}}, {{severity}}, {{title}}, {{body}}, {{link}} and {{created_at}}. The sender replaces them in the parsed JSON and never in its text form, so an alert cannot change the structure. The writer refuses an unknown placeholder before saving.",
       "type": "object",
       "additionalProperties": true
+    },
+    "AutomaticFrom": {
+      "description": "The least confidence of the reviewer with which a parser written by AI goes live without a person. never: a person always decides.",
+      "type": "string",
+      "enum": [
+        "never",
+        "high",
+        "medium",
+        "low"
+      ]
     },
     "BatchCommitted": {
       "description": "One raw object's rows are visible in a table. Written by Storage.",
@@ -168,6 +191,10 @@
         },
         "snapshot_id": {
           "$ref": "#/$defs/SnapshotId"
+        },
+        "event_times": {
+          "description": "The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.",
+          "$ref": "#/$defs/TimeWindow"
         },
         "is_replay": {
           "type": "boolean"
@@ -387,6 +414,31 @@
         "$ref": "#/$defs/Sha256"
       }
     },
+    "CommonEntity": {
+      "description": "An entity that many people or machines share, such as the address of a gateway. A group of signals about it says less about an attack. It counts as long as the record exists.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "entity"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "entity": {
+          "$ref": "#/$defs/Entity"
+        }
+      }
+    },
+    "Comparison": {
+      "description": "When two values of an index type are the same. ip: as addresses, and anything else is left out. ignore_case: upper and lower case are the same. exact: every character counts.",
+      "type": "string",
+      "enum": [
+        "ip",
+        "ignore_case",
+        "exact"
+      ]
+    },
     "Confidence": {
       "type": "string",
       "enum": [
@@ -439,6 +491,12 @@
           "$ref": "#/$defs/NonEmptyText"
         }
       }
+    },
+    "CurrentWithinMinutes": {
+      "description": "At most a week.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10080
     },
     "Entity": {
       "description": "A typed value that signals are grouped by. Two entities match when both type and value are equal, so the value is already normalized.",
@@ -629,8 +687,10 @@
         "parser_id",
         "promotion_seq",
         "event_time",
+        "received_at",
         "ocsf",
         "entities",
+        "indexed_values",
         "unmapped"
       ],
       "properties": {
@@ -667,6 +727,10 @@
         "event_time": {
           "$ref": "#/$defs/Timestamp"
         },
+        "received_at": {
+          "description": "When the log arrived.",
+          "$ref": "#/$defs/Timestamp"
+        },
         "ocsf": {
           "$ref": "#/$defs/OcsfFields"
         },
@@ -677,10 +741,83 @@
             "$ref": "#/$defs/Entity"
           }
         },
+        "indexed_values": {
+          "description": "Values that people can search for, without duplicates, sorted by type and then value. IndexFieldsSetting says where they come from.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
         "unmapped": {
           "description": "Source fields with no OCSF attribute, unchanged.",
           "type": "object",
           "additionalProperties": true
+        }
+      }
+    },
+    "EventSettings": {
+      "description": "All that people have set about the events of one source. It is a part of each parser version, so that one version always makes the same events of a log.",
+      "type": "object",
+      "required": [
+        "group_fields",
+        "indexed_places",
+        "max_hours_late",
+        "max_minutes_ahead",
+        "otherwise"
+      ],
+      "properties": {
+        "group_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupField"
+          }
+        },
+        "indexed_places": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexedPlace"
+          }
+        },
+        "max_hours_late": {
+          "$ref": "#/$defs/HoursLate"
+        },
+        "max_minutes_ahead": {
+          "$ref": "#/$defs/MinutesAhead"
+        },
+        "otherwise": {
+          "$ref": "#/$defs/UnlikelyTime"
+        }
+      }
+    },
+    "EventTimesSetting": {
+      "description": "How far the time in a log may be from the time when it arrived. Without this setting: 168 hours before, 10 minutes after, and fail. A machine is up to date if its newest log arrives within current_within_minutes, or without this setting within an hour.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "max_hours_late",
+        "max_minutes_ahead",
+        "otherwise",
+        "current_within_minutes"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/SourceScope"
+        },
+        "max_hours_late": {
+          "$ref": "#/$defs/HoursLate"
+        },
+        "max_minutes_ahead": {
+          "$ref": "#/$defs/MinutesAhead"
+        },
+        "otherwise": {
+          "$ref": "#/$defs/UnlikelyTime"
+        },
+        "current_within_minutes": {
+          "$ref": "#/$defs/CurrentWithinMinutes"
         }
       }
     },
@@ -835,7 +972,7 @@
       }
     },
     "GroupingSetting": {
-      "description": "Limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.",
+      "description": "How signals are grouped, and the limits of the live group records. keep_severe plus keep_newest cannot exceed 2000. JSON Schema cannot state that rule, so the writer checks it before saving.",
       "type": "object",
       "required": [
         "schema_version",
@@ -852,8 +989,7 @@
           "$ref": "#/$defs/EntityTypeScope"
         },
         "window_hours": {
-          "type": "integer",
-          "minimum": 1
+          "$ref": "#/$defs/WindowHours"
         },
         "keep_severe": {
           "$ref": "#/$defs/KeepLimit"
@@ -863,10 +999,110 @@
         }
       }
     },
+    "HoursLate": {
+      "description": "At most ten years.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 87600
+    },
     "Id": {
       "description": "An opaque identifier assigned by the stage that creates the record.",
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,128}$"
+    },
+    "IndexField": {
+      "description": "One place where events have values of an index type. A type can have several places.",
+      "type": "object",
+      "required": [
+        "field",
+        "index_type"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/FieldPath"
+        },
+        "index_type": {
+          "$ref": "#/$defs/EntityType"
+        }
+      }
+    },
+    "IndexFieldsSetting": {
+      "description": "Where the values are that people can search for. A source has the places of the global list and those of its own.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "index_fields"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/SourceScope"
+        },
+        "index_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexField"
+          }
+        }
+      }
+    },
+    "IndexType": {
+      "description": "A kind of value that people can search for, such as an email address.",
+      "type": "object",
+      "required": [
+        "name",
+        "comparison"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "comparison": {
+          "$ref": "#/$defs/Comparison"
+        }
+      }
+    },
+    "IndexTypesSetting": {
+      "description": "The kinds of values that people can search for. Each name is there once.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "index_types"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "index_types": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IndexType"
+          }
+        }
+      }
+    },
+    "IndexedPlace": {
+      "description": "An IndexField together with the comparison of its type.",
+      "type": "object",
+      "required": [
+        "field",
+        "index_type",
+        "comparison"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/FieldPath"
+        },
+        "index_type": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "comparison": {
+          "$ref": "#/$defs/Comparison"
+        }
+      }
     },
     "KeepLimit": {
       "description": "How many signal IDs a live group record keeps.",
@@ -878,6 +1114,12 @@
       "description": "Money in millionths of a US dollar.",
       "type": "integer",
       "minimum": 0
+    },
+    "MinutesAhead": {
+      "description": "At most a day.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440
     },
     "ModelFeature": {
       "type": "string",
@@ -927,6 +1169,7 @@
           "type": "object",
           "required": [
             "outcome",
+            "model_id",
             "output",
             "cost_microusd"
           ],
@@ -934,6 +1177,10 @@
             "outcome": {
               "type": "string",
               "const": "completed"
+            },
+            "model_id": {
+              "description": "What the provider calls the model that answered.",
+              "$ref": "#/$defs/NonEmptyText"
             },
             "output": {
               "type": "object",
@@ -1018,6 +1265,10 @@
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "#/$defs/Microusd"
+        },
+        "not_by": {
+          "description": "The model_id of a model that may not answer, because it wrote what this call reviews.",
+          "$ref": "#/$defs/NonEmptyText"
         }
       }
     },
@@ -1029,7 +1280,8 @@
         "group_review",
         "investigate_simple",
         "investigate_complex",
-        "draft_alert_payload"
+        "draft_alert_payload",
+        "parser_review"
       ]
     },
     "NonEmptyText": {
@@ -1125,6 +1377,7 @@
         "parser_id",
         "fingerprint",
         "error",
+        "machine",
         "state"
       ],
       "properties": {
@@ -1157,6 +1410,10 @@
         },
         "error": {
           "$ref": "#/$defs/NonEmptyText"
+        },
+        "machine": {
+          "description": "The device.hostname of the first event that was refused, in lowercase. Empty if the parser gave no events or none with a hostname.",
+          "type": "string"
         },
         "state": {
           "$ref": "#/$defs/ParseFailureState"
@@ -1233,9 +1490,106 @@
           "description": "What this parser made of each record: p if it gave events, or else w.",
           "$ref": "#/$defs/RecordStates"
         },
+        "event_times": {
+          "description": "From the first event to right after the last one. Absent if there are no events.",
+          "$ref": "#/$defs/TimeWindow"
+        },
         "is_replay": {
           "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
           "type": "boolean"
+        }
+      }
+    },
+    "ParserAcceptanceSetting": {
+      "description": "Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "scope",
+        "automatic_from"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "scope": {
+          "$ref": "#/$defs/SourceScope"
+        },
+        "automatic_from": {
+          "$ref": "#/$defs/AutomaticFrom"
+        }
+      }
+    },
+    "ParserProposal": {
+      "description": "A parser written by AI that passed all checks and waits for a person. Written by Parsers, and shown by Console.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "trace_id",
+        "source_id",
+        "fingerprint",
+        "replaces_seq",
+        "program",
+        "new_tests",
+        "proposed_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "trace_id": {
+          "$ref": "#/$defs/TraceId"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "fingerprint": {
+          "description": "That of the failure which it repairs.",
+          "$ref": "#/$defs/Sha256"
+        },
+        "replaces_seq": {
+          "description": "The promotion_seq of the parser that it was made from. Once another one is active, nobody can accept it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "program": {
+          "description": "Source code in VRL.",
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "new_tests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ParserTest"
+          }
+        },
+        "review": {
+          "description": "Absent if no other model could review it.",
+          "$ref": "#/$defs/ParserReview"
+        },
+        "proposed_at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      }
+    },
+    "ParserReview": {
+      "description": "What another model than the author said about a parser in the end.",
+      "type": "object",
+      "required": [
+        "agrees",
+        "confidence",
+        "remarks"
+      ],
+      "properties": {
+        "agrees": {
+          "description": "False if it still objected when the author had no more tries. The confidence is low then.",
+          "type": "boolean"
+        },
+        "confidence": {
+          "$ref": "#/$defs/Confidence"
+        },
+        "remarks": {
+          "description": "It can repeat parts of a log.",
+          "type": "string"
         }
       }
     },
@@ -1314,6 +1668,17 @@
         "result_path": {
           "description": "Saved result of the query, under reports/.",
           "$ref": "#/$defs/BlobPath"
+        },
+        "having": {
+          "description": "The query saw only events with at least one of these values. Empty or absent if it saw all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
+        "window": {
+          "description": "The query saw only events of this time. Absent if it saw all.",
+          "$ref": "#/$defs/TimeWindow"
         }
       }
     },
@@ -1359,9 +1724,16 @@
           "description": "One read-only statement in DuckDB's dialect. Storage translates it for the large engines.",
           "$ref": "#/$defs/NonEmptyText"
         },
-        "about": {
-          "description": "If it is there, `events_current` and `stored_events` have only the events about this entity. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the entity in it, the older event is there.",
-          "$ref": "#/$defs/Entity"
+        "having": {
+          "description": "If it is not empty, `events_current` and `stored_events` have only the events with at least one of these among their `indexed_values`. That is faster, because the value index knows most files without one. If a record is in two raw objects and only an older parser found the value in it, the older event is there.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
+        "window": {
+          "description": "If it is there, `events_current` and `stored_events` have only the events whose `event_time` is in it. The query then reads only the files of these days. If a newer parser found a time on another day in a record, the older event is there until the next search for such copies.",
+          "$ref": "#/$defs/TimeWindow"
         },
         "max_cost_microusd": {
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
@@ -1749,7 +2121,17 @@
         "registered_model",
         "task_assignment",
         "alert_channel",
-        "source"
+        "source",
+        "common_entity",
+        "expected_sender",
+        "parser_acceptance",
+        "detection_rule",
+        "given_up_log",
+        "account",
+        "sign_in_provider",
+        "index_types",
+        "index_fields",
+        "event_times"
       ]
     },
     "Severity": {
@@ -2097,6 +2479,7 @@
         "stage_stats",
         "cost_log",
         "value_index",
+        "outdated_copies",
         "signal_entities",
         "group_reviews",
         "case_history"
@@ -2174,6 +2557,14 @@
       "type": "string",
       "pattern": "^[0-9a-f]{32}$"
     },
+    "UnlikelyTime": {
+      "description": "What becomes of a log whose time cannot be right. fail: no parser can read it, so the repair looks at it, and then a person. use_arrival: its events get the time when it arrived, and metadata.original_time has the other one.",
+      "type": "string",
+      "enum": [
+        "fail",
+        "use_arrival"
+      ]
+    },
     "Verdict": {
       "description": "A person's judgment of a case. Written by Console, and applied by Scoring.",
       "type": "object",
@@ -2224,6 +2615,12 @@
         "benign_expected",
         "undetermined"
       ]
+    },
+    "WindowHours": {
+      "description": "Length of the window of event time that signals share. At most a year.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8760
     }
   }
 }

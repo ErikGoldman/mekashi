@@ -4,11 +4,10 @@ use local_adapters::LocalSecrets;
 use model_gateway::{NewAssignment, save_model};
 use serde::{Deserialize, Serialize};
 use siem_contracts::checked::Bounded;
-use siem_contracts::interfaces::Kv;
 use siem_contracts::settings::find_record;
 use siem_contracts::{
     CostLogEntry, ErrorKind, InterfaceError, Microusd, ModelFeature, ModelTask, NonEmptyText,
-    RegisteredModel, Result, SchemaVersion, kv_keys,
+    RegisteredModel, Result, SchemaVersion, SettingEditor, kv_keys,
 };
 
 const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
@@ -25,9 +24,16 @@ pub struct NewModel {
 }
 
 /// Adds a model that no task uses and that may not receive log content yet. Refuses a name that is taken.
-pub async fn add_model(kv: &dyn Kv, secrets: &LocalSecrets, new: NewModel) -> Result<()> {
+pub async fn add_model(
+    editor: &SettingEditor<'_>,
+    secrets: &LocalSecrets,
+    new: NewModel,
+) -> Result<()> {
     let key = kv_keys::model(&new.name);
-    if find_record::<RegisteredModel>(kv, &key).await?.is_some() {
+    if find_record::<RegisteredModel>(editor.kv, &key)
+        .await?
+        .is_some()
+    {
         let message = format!("there is already a model {}", new.name.as_str());
         return Err(InterfaceError::new(ErrorKind::Conflict, message));
     }
@@ -47,7 +53,7 @@ pub async fn add_model(kv: &dyn Kv, secrets: &LocalSecrets, new: NewModel) -> Re
         enabled: true,
         may_receive_log_content: false,
     };
-    save_model(kv, &model).await
+    save_model(editor, &model).await
 }
 
 /// What a person allows a model to do.
@@ -57,13 +63,17 @@ pub struct Permissions {
     may_receive_log_content: bool,
 }
 
-pub async fn change_permissions(kv: &dyn Kv, name: &NonEmptyText, new: Permissions) -> Result<()> {
-    let found = find_record(kv, &kv_keys::model(name)).await?;
+pub async fn change_permissions(
+    editor: &SettingEditor<'_>,
+    name: &NonEmptyText,
+    new: Permissions,
+) -> Result<()> {
+    let found = find_record(editor.kv, &kv_keys::model(name)).await?;
     let mut model: RegisteredModel =
         found.ok_or_else(|| InterfaceError::new(ErrorKind::NotFound, name.as_str()))?;
     model.enabled = new.enabled;
     model.may_receive_log_content = new.may_receive_log_content;
-    save_model(kv, &model).await
+    save_model(editor, &model).await
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,100 @@
+-- What the default tactic does not find by itself.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Answers ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleOwnership.References use RefValue
+from Rattle.messages.specs use All, Splits
+from Rattle.messages.specs.Lemmas.Lists use none_left, one_more
+from Rattle.messages.specs.Lemmas.Numbers use same_u32
+from Rattle.table_change.crate.needs use
+    facts-read_each_manifest-loop-_i-preserved-goal, facts-read_each_manifest-returns-in_err-manifest-goal,
+    facts-read_each_snapshot-loop-_i-preserved-goal, facts-read_each_snapshot-returns-in_err-snapshot-goal, facts-read_facts-returns-in_err-it-goal,
+    facts-read_facts-returns-in_err-manifests-goal, facts-read_manifests-returns-in_err-manifests-goal,
+    facts-read_manifests-returns-then-len-gt0-goal
+from Rattle.table_change.crate.proofs.Bytes use
+    manifest_shows_end, manifests_show_end, numbers_show_end, snapshot_shows_end, snapshots_show_end
+from Rattle.table_change.specs use
+    FitsU64, ManifestFits, ManifestsFit, NumbersFit, ReadsList, ReadsManifests, ReadsOne, SnapshotsFit, manifest_bytes,
+    manifests_bytes, numbers_bytes, numbers_of, snapshots_bytes, u64_bytes
+
+pub facts-read_each_snapshot-loop-_i-preserved {𝓁} : facts-read_each_snapshot-loop-_i-preserved-goal {𝓁}
+facts-read_each_snapshot-loop-_i-preserved known =
+    let read = subst (Splits 8 _) known.in_ok-snapshot.is known.split_u64-snapshot.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more u64_bytes FitsU64 snapshot_shows_end _ _ _ _ _ before.1 read.1.1 before.2 read.1.0 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub facts-read_each_snapshot-returns-in_err-snapshot {𝓁} : facts-read_each_snapshot-returns-in_err-snapshot-goal {𝓁}
+facts-read_each_snapshot-returns-in_err-snapshot known =
+    let few = subst (Splits 8 _) known.in_err-snapshot.is known.split_u64-snapshot.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left u64_bytes FitsU64 snapshot_shows_end _ _ _ _ before.1 (grind (before.0, known.loop-_i-test.is)) before.2
+      (λ number rest fits same. grind (few, same, lengths))
+
+pub facts-read_each_manifest-loop-_i-preserved {𝓁} : facts-read_each_manifest-loop-_i-preserved-goal {𝓁}
+facts-read_each_manifest-loop-_i-preserved known =
+    let read = subst (ReadsOne manifest_bytes ManifestFits _) known.in_ok-manifest.is
+          known.read_manifest-manifest.ensures.value in
+    let before = known.loop-_i.invariant in
+    let kept = one_more manifest_bytes ManifestFits manifest_shows_end _ _ _ _ _ before.1 read.0 before.2 read.1 in
+    let count : length known.borrow-push.new ≡ (known.loop-_i._i + 1) % 2 ^ 32
+      = grind (known.push.ensures.value, before.0, known.loop-_i-test.is, known.ranges, lengths) in
+    (count, grind (known.push.ensures.value, kept.0), grind (known.push.ensures.value, kept.1))
+
+pub facts-read_each_manifest-returns-in_err-manifest {𝓁} : facts-read_each_manifest-returns-in_err-manifest-goal {𝓁}
+facts-read_each_manifest-returns-in_err-manifest known =
+    let none = subst (ReadsOne manifest_bytes ManifestFits _) known.in_err-manifest.is
+          known.read_manifest-manifest.ensures.value in
+    let before = known.loop-_i.invariant in
+    none_left manifest_bytes ManifestFits manifest_shows_end _ _ _ _ before.1
+      (grind (before.0, known.loop-_i-test.is)) before.2 none
+
+pub facts-read_manifests-returns-in_err-manifests {𝓁} : facts-read_manifests-returns-in_err-manifests-goal {𝓁}
+facts-read_manifests-returns-in_err-manifests known manifests fits same =
+    let count = subst (Splits 4 _) known.in_ok-count.is known.split_u32-count.ensures.value in
+    let none = subst (ReadsList manifest_bytes ManifestFits _ _) known.in_err-manifests.is
+          known.read_each_manifest-manifests.ensures.value in
+    let after = same_u32 _ (length manifests) _ _ count.1.1 fits.0 (sym count.1.0 ∙ same) in
+    none manifests [] (sym after.0) fits.1 (grind (after.1, append-nil))
+
+pub facts-read_manifests-returns-then-len-gt0 {𝓁} : facts-read_manifests-returns-then-len-gt0-goal {𝓁}
+facts-read_manifests-returns-then-len-gt0 known manifests fits same =
+    let count = subst (Splits 4 _) known.in_ok-count.is known.split_u32-count.ensures.value in
+    let read = subst (ReadsList manifest_bytes ManifestFits _ _) known.in_ok-manifests.is
+          known.read_each_manifest-manifests.ensures.value in
+    let left = manifests_show_end known.in_ok-manifests.field-0.0 manifests known.in_ok-manifests.field-0.1.now []
+          (grind (read.0, count.1.1), read.1) fits
+          (grind (read.0, read.2, count.1.0, same, append_assoc, append-nil)) in
+    absurd (grind (left.1, known.if-len-gt0.is, known.len.ensures.value))
+
+pub facts-read_facts-returns-in_err-it {𝓁} : facts-read_facts-returns-in_err-it-goal {𝓁}
+facts-read_facts-returns-in_err-it known facts valid same =
+    let none = subst (ReadsOne numbers_bytes NumbersFit _) known.in_err-it.is known.read_numbers-it.ensures.value in
+    none (numbers_of facts) _ valid.0 same
+
+pub facts-read_facts-returns-in_err-manifests {𝓁} : facts-read_facts-returns-in_err-manifests-goal {𝓁}
+facts-read_facts-returns-in_err-manifests known facts valid same =
+    let numbers = subst (ReadsOne numbers_bytes NumbersFit _) known.in_ok-it.is known.read_numbers-it.ensures.value in
+    let snapshots = subst (ReadsOne snapshots_bytes SnapshotsFit _) known.in_ok-snapshots.is
+          known.read_snapshots-snapshots.ensures.value in
+    let none = subst (ReadsManifests _) known.in_err-manifests.is known.read_manifests-manifests.ensures.value in
+    let after_numbers = numbers_show_end _ (numbers_of facts) _ _ numbers.0 valid.0 (sym numbers.1 ∙ same) in
+    let after_snapshots = snapshots_show_end _ facts.snapshots _ _ snapshots.0 valid.1
+          (sym snapshots.1 ∙ after_numbers.1) in
+    none facts.manifests valid.2 after_snapshots.1

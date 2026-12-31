@@ -14,9 +14,15 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-SDK_DIRECTORIES = ("adapters/", "budget/adapters/", "storage/adapters/")
+SDK_DIRECTORIES = (
+    "adapters/",
+    "budget/adapters/",
+    "storage/adapters/",
+    "deploy/aws/",
+    "deploy/crates/aws-pipeline/",
+)
 """Only code here may use a cloud SDK: Workstream B's adapters, the model providers' adapters,
-and the Athena and BigQuery engines."""
+the Athena and BigQuery engines, and the program that gives the adapters to the stages."""
 
 CLOUD_SDK = re.compile(
     r"^(@aws-sdk|@aws-crypto|@smithy|@google-cloud|@googleapis|aws-(?!lc-)|aws_(?!lc_)|boto3|botocore|"

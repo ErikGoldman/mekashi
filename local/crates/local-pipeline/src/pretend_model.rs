@@ -4,16 +4,18 @@ use async_trait::async_trait;
 use local_adapters::LocalSecrets;
 use model_gateway::{ModelProvider, ProviderAnswer, Question, Usage, save_model};
 use serde_json::{Map, Value, json};
-use siem_contracts::interfaces::Kv;
 use siem_contracts::query::quoted;
 use siem_contracts::settings::find_record;
 use siem_contracts::{
-    Microusd, ModelFeature, RegisteredModel, Result, SchemaVersion, UntrustedContent, kv_keys,
+    Microusd, ModelFeature, RegisteredModel, Result, SchemaVersion, SettingEditor,
+    UntrustedContent, kv_keys,
 };
 
 pub const PROVIDER: &str = "pretend";
 
 const NAME: &str = "pretend-model";
+/// No model may review its own parser, so there is a second one.
+const REVIEWER_NAME: &str = "pretend-reviewer";
 const PRETEND_START_CHARACTERS: usize = 10;
 const CREDENTIAL: &str = "model-pretend-model-key";
 
@@ -48,6 +50,8 @@ fn answer(question: &Question) -> Option<Map<String, Value>> {
         json!({ "next": next_step(&read(question)?) })
     } else if asks_for("answer") {
         json!({ "answer": repair(&read(question)?)? })
+    } else if asks_for("review") {
+        json!({ "review": review(&read(question)?) })
     } else {
         return None;
     };
@@ -101,7 +105,11 @@ fn next_step(data: &[UntrustedContent]) -> Value {
              ORDER BY event_time LIMIT 20",
             ids.join(", ")
         );
-        return json!({ "action": "query", "purpose": "See the first events of each signal", "sql": sql });
+        // It knows the events by ID, so it needs no exact time.
+        return json!({
+            "action": "query", "purpose": "See the first events of each signal", "sql": sql,
+            "value": null, "period": { "start": "2020-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z" },
+        });
     }
     let rule = first["rule_id"].as_str().unwrap_or("an unknown rule");
     let cause = format!("Pretend answer: whatever made the rule {rule} match started this case");
@@ -157,11 +165,36 @@ if starts_with(string!(.body), {start}) {{
         let field = json!({ "event": 0, "path": "ocsf.message", "value": body_of(sample)? });
         Some(json!({ "sample": number, "events": 1, "fields": [field] }))
     });
+    let answer = match shown("why it was refused") {
+        Some(_) => {
+            "Pretend answer: nobody knows yet what the new format means, so the text is all there is"
+        }
+        None => "",
+    };
     Some(json!({
         "action": "propose",
         "program": program,
         "expectations": expectations.collect::<Vec<_>>(),
+        "answer_to_reviewer": answer,
     }))
+}
+
+/// Objects once, so that a person can see how the two talk.
+fn review(data: &[UntrustedContent]) -> Value {
+    match data
+        .iter()
+        .any(|entry| *entry.label == *"your last objections")
+    {
+        false => json!({
+            "action": "object",
+            "objections": ["Pretend objection: the text of the log is in one field"],
+        }),
+        true => json!({
+            "action": "agree",
+            "confidence": "medium",
+            "remarks": "Pretend remark: the parser keeps the text, but nobody can search for its parts",
+        }),
+    }
 }
 
 fn body_of(sample: &UntrustedContent) -> Option<&str> {
@@ -183,21 +216,31 @@ fn rows_of(data: &[UntrustedContent], label: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Leaves it alone if it exists, because a person may have disabled it.
-pub async fn install_pretend_model(kv: &dyn Kv, secrets: &LocalSecrets) -> Result<()> {
-    let name = NAME.parse().expect("it is not empty");
-    if find_record::<RegisteredModel>(kv, &kv_keys::model(&name))
-        .await?
-        .is_some()
-    {
-        return Ok(());
+/// Leaves those alone that exist, because a person may have disabled one.
+pub async fn install_pretend_models(
+    editor: &SettingEditor<'_>,
+    secrets: &LocalSecrets,
+) -> Result<()> {
+    for (name, model_id) in [(NAME, "fixed-rule"), (REVIEWER_NAME, "fixed-reviewer")] {
+        let model = pretend_model(name, model_id);
+        let key = kv_keys::model(&model.name);
+        if find_record::<RegisteredModel>(editor.kv, &key)
+            .await?
+            .is_none()
+        {
+            secrets.put(CREDENTIAL, "none").await?;
+            save_model(editor, &model).await?;
+        }
     }
-    secrets.put(CREDENTIAL, "none").await?;
-    let model = RegisteredModel {
+    Ok(())
+}
+
+fn pretend_model(name: &str, model_id: &str) -> RegisteredModel {
+    RegisteredModel {
         schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
-        name,
+        name: name.parse().expect("it is not empty"),
         provider: PROVIDER.parse().expect("it is not empty"),
-        model_id: "fixed-rule".parse().expect("it is not empty"),
+        model_id: model_id.parse().expect("it is not empty"),
         endpoint: "http://localhost".parse().expect("it is not empty"),
         credential_ref: CREDENTIAL.parse().expect("it is not empty"),
         input_microusd_per_million_tokens: Microusd(0),
@@ -207,6 +250,5 @@ pub async fn install_pretend_model(kv: &dyn Kv, secrets: &LocalSecrets) -> Resul
         enabled: true,
         // It runs in this process, so nothing leaves the machine.
         may_receive_log_content: true,
-    };
-    save_model(kv, &model).await
+    }
 }

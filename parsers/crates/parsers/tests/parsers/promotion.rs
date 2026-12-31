@@ -9,7 +9,7 @@ use siem_contracts::interfaces::{Clock, Kv};
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::testing::ManualClock;
 use siem_contracts::{
-    ActiveParser, ErrorKind, ParserTest, RawObjectRef, SourceId, Timestamp, kv_keys,
+    ActiveParser, ErrorKind, NonEmptyText, ParserTest, RawObjectRef, SourceId, Timestamp, kv_keys,
 };
 
 use crate::sandbox::sandbox;
@@ -35,6 +35,11 @@ fn program(user_field: &str, copies: usize) -> String {
 }
 
 const USER: &str = r#""user": {"name": found.user}"#;
+
+/// Whoever changes parsers in these tests.
+pub fn person() -> NonEmptyText {
+    "alex".parse().unwrap()
+}
 
 fn source() -> SourceId {
     SourceId::try_from(SOURCE).unwrap()
@@ -124,7 +129,7 @@ impl Promotion {
 
     async fn promote(&self, program: &str, tests: Vec<ParserTest>) -> PromotionReport {
         self.promoter
-            .promote(&candidate(program, tests))
+            .promote(&candidate(program, tests), Some(&person()))
             .await
             .unwrap()
     }
@@ -161,7 +166,7 @@ async fn a_parser_that_passes_every_check_goes_live_under_the_next_number() {
     assert_eq!((failed(&first), first.promotion_seq), (vec![], number(1)));
     let second = promotion.promote(&program(USER, 1), vec![]).await;
     assert_eq!((failed(&second), second.promotion_seq), (vec![], number(2)));
-    assert_eq!(second.checks.len(), 8);
+    assert_eq!(second.checks.len(), 9);
 
     let versions = promotion.versions().await;
     assert_eq!(versions.iter().map(|it| it.0).collect::<Vec<_>>(), [2, 1]);
@@ -284,7 +289,10 @@ async fn an_older_version_comes_back_under_a_new_number() {
     promotion.promote_with_a_test(&program(USER, 1)).await;
     let promoter = &promotion.promoter;
     let number_1 = number(1).unwrap();
-    let back = promoter.roll_back(&source(), number_1).await.unwrap();
+    let back = promoter
+        .roll_back(&source(), number_1, &person())
+        .await
+        .unwrap();
     assert_eq!(Some(back), number(3));
 
     let versions = promotion.versions().await;
@@ -294,8 +302,11 @@ async fn an_older_version_comes_back_under_a_new_number() {
     );
     assert_eq!(versions[0].1.program, versions[2].1.program);
     assert_eq!(versions[0].1.restores, Some(number_1));
+    assert_eq!(versions[0].1.promoted_by, Some(person()));
 
-    let unknown = promoter.roll_back(&source(), number(9).unwrap()).await;
+    let unknown = promoter
+        .roll_back(&source(), number(9).unwrap(), &person())
+        .await;
     let Err(PromotionError::Interface(error)) = unknown else {
         panic!("{unknown:?}");
     };
@@ -312,7 +323,7 @@ async fn of_two_promotions_at_once_one_wins() {
         candidate(&program(r#""status": found.user"#, 1), vec![]),
     );
     let promoter = &promotion.promoter;
-    let (one, two) = tokio::join!(promoter.promote(&one), promoter.promote(&two));
+    let (one, two) = tokio::join!(promoter.promote(&one, None), promoter.promote(&two, None));
     let (won, lost): (Vec<_>, Vec<_>) = [one, two].into_iter().partition(Result::is_ok);
     let promoted = won.into_iter().map(|report| report.unwrap().promotion_seq);
     assert_eq!(promoted.collect::<Vec<_>>(), [number(2)]);

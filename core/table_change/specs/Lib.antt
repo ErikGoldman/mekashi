@@ -1,0 +1,141 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use All, IsRequestFor, IsRightFor, all_bytes
+pub from Rattle.messages.specs use ReadsList, ReadsOne
+pub from Rattle.table_change.types use facts-Facts as Facts, facts-Manifest as Manifest, facts-Numbers as Numbers
+
+-- ---- The rule
+
+-- Iceberg numbers snapshots with 63 bits, and 0 stands for no snapshot here.
+abbrev pub largest : ℕ
+largest = 9223372036854775807
+
+abbrev pub is_other : (snapshot : ℕ) → (known : List ℕ) → Bool
+is_other _ [] = true
+is_other snapshot (first ∷ rest) = not (eqb first snapshot) && is_other snapshot rest
+
+abbrev pub is_free : (snapshot : ℕ) → (known : List ℕ) → Bool
+is_free snapshot known = not (eqb snapshot 0) && leb snapshot largest && is_other snapshot known
+
+abbrev pub are_sound : List Manifest → Bool
+are_sound [] = true
+are_sound (first ∷ rest) = leb first.leaving first.live && are_sound rest
+
+-- 0 leaves the manifest out, 1 takes it over as it is, and 2 writes it again without the files that leave.
+abbrev pub fate : Manifest → ℕ
+fate manifest = cond (eqb manifest.live 0) 0 (cond (eqb manifest.leaving 0) 1 2)
+
+abbrev pub fates : List Manifest → List ℕ
+fates [] = []
+fates (first ∷ rest) = fate first ∷ fates rest
+
+-- How many of the oldest metadata files are deleted once the table has changed.
+abbrev pub forgotten : (known_files : ℕ) → ℕ
+forgotten known_files = cond (ltb 20 known_files) (known_files - 20) 0
+
+abbrev pub change_bytes : Facts → List ℕ
+change_bytes facts =
+    little_endian 8 (facts.last_sequence + 1) ++ (little_endian 8 (max facts.now facts.last_updated)
+    ++ (little_endian 4 (forgotten facts.known_files)
+    ++ (little_endian 4 (length facts.manifests) ++ fates facts.manifests)))
+
+abbrev pub answer : Facts → List ℕ
+answer facts =
+    cond (eqb facts.base facts.head)
+      (cond (is_free facts.new_snapshot facts.snapshots)
+        (cond (ltb facts.last_sequence largest && are_sound facts.manifests) (3 ∷ change_bytes facts) [ 2 ])
+        [ 1 ])
+      [ 0 ]
+
+-- ---- The bytes of a request
+
+abbrev pub u64_bytes : ℕ → List ℕ
+u64_bytes = little_endian 8
+
+abbrev pub FitsU64 : ℕ → Type 0
+FitsU64 number = number < 2 ^ 64
+
+abbrev pub numbers_bytes : Numbers → List ℕ
+numbers_bytes it =
+    little_endian 8 it.base ++ (little_endian 8 it.head ++ (little_endian 8 it.new_snapshot
+    ++ (little_endian 8 it.last_sequence ++ (little_endian 8 it.last_updated ++ (little_endian 8 it.now
+    ++ little_endian 4 it.known_files)))))
+
+abbrev pub NumbersFit : Numbers → Type 0
+NumbersFit it =
+    (it.base < 2 ^ 64) × (it.head < 2 ^ 64) × (it.new_snapshot < 2 ^ 64) × (it.last_sequence < 2 ^ 64)
+    × (it.last_updated < 2 ^ 64) × (it.now < 2 ^ 64) × (it.known_files < 2 ^ 32)
+
+abbrev pub snapshots_bytes : List ℕ → List ℕ
+snapshots_bytes snapshots = little_endian 4 (length snapshots) ++ all_bytes u64_bytes snapshots
+
+abbrev pub SnapshotsFit : List ℕ → Type 0
+SnapshotsFit snapshots = (length snapshots < 2 ^ 32) × All FitsU64 snapshots
+
+abbrev pub manifest_bytes : Manifest → List ℕ
+manifest_bytes manifest = little_endian 4 manifest.live ++ little_endian 4 manifest.leaving
+
+abbrev pub ManifestFits : Manifest → Type 0
+ManifestFits manifest = (manifest.live < 2 ^ 32) × (manifest.leaving < 2 ^ 32)
+
+abbrev pub manifests_bytes : List Manifest → List ℕ
+manifests_bytes manifests = little_endian 4 (length manifests) ++ all_bytes manifest_bytes manifests
+
+abbrev pub ManifestsFit : List Manifest → Type 0
+ManifestsFit manifests = (length manifests < 2 ^ 32) × All ManifestFits manifests
+
+abbrev pub numbers_of : Facts → Numbers
+numbers_of facts = record {
+  base = facts.base;
+  head = facts.head;
+  new_snapshot = facts.new_snapshot;
+  last_sequence = facts.last_sequence;
+  last_updated = facts.last_updated;
+  now = facts.now;
+  known_files = facts.known_files;
+}
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    numbers_bytes (numbers_of facts) ++ (snapshots_bytes facts.snapshots ++ manifests_bytes facts.manifests)
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts = NumbersFit (numbers_of facts) × SnapshotsFit facts.snapshots × ManifestsFit facts.manifests
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts it = it ≡ answer facts
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsManifests : List ℕ → Option (List Manifest) → Type 0
+ReadsManifests bytes (Some manifests) = ManifestsFit manifests × (bytes ≡ manifests_bytes manifests)
+ReadsManifests bytes None = (manifests : List Manifest) → ManifestsFit manifests → bytes ≢ manifests_bytes manifests
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

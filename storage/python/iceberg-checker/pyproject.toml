@@ -1,0 +1,17 @@
+[project]
+name = "iceberg-checker"
+version = "1.0.0"
+description = "Reads and writes our tables with other libraries. Only for tests."
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb",
+    "pyarrow",
+    "pyiceberg[glue,pyiceberg-core,sql-sqlite]",
+]
+
+[project.scripts]
+iceberg-checker = "iceberg_checker.main:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.10"]
+build-backend = "uv_build"

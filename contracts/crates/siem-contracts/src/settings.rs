@@ -2,7 +2,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::interfaces::{Kv, KvKey, KvRecord};
-use crate::{EntityType, ErrorKind, InterfaceError, Result, SourceId, SourceScope, kv_keys};
+use crate::{
+    EntityType, ErrorKind, EventTimesSetting, InterfaceError, Result, SchemaVersion, SourceId,
+    SourceScope, Timestamp, UnlikelyTime, kv_keys,
+};
 
 /// Reads the setting of a source, or the global one if the source has none of its own.
 ///
@@ -19,6 +22,33 @@ pub async fn setting_for_source<T: DeserializeOwned>(
         }
     }
     Ok(None)
+}
+
+/// The setting of a source among all of them, or else the global one.
+pub fn own_or_global<'a, T>(
+    settings: &'a [T],
+    scope: impl Fn(&T) -> &SourceScope,
+    own: &SourceScope,
+) -> Option<&'a T> {
+    let of = |wanted: &SourceScope| settings.iter().find(|setting| scope(setting) == wanted);
+    of(own).or_else(|| of(&SourceScope::Global))
+}
+
+/// Counts as long as nobody has set anything about times.
+pub fn default_event_times() -> EventTimesSetting {
+    /// A sender that was offline for some days can send what it has kept.
+    const MAX_HOURS_LATE: u64 = 7 * 24;
+    /// Clocks differ a little.
+    const MAX_MINUTES_AHEAD: u64 = 10;
+    const CURRENT_WITHIN_MINUTES: u64 = 60;
+    EventTimesSetting {
+        schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
+        scope: SourceScope::Global,
+        max_hours_late: MAX_HOURS_LATE.try_into().expect("it is allowed"),
+        max_minutes_ahead: MAX_MINUTES_AHEAD.try_into().expect("it is allowed"),
+        otherwise: UnlikelyTime::Fail,
+        current_within_minutes: CURRENT_WITHIN_MINUTES.try_into().expect("it is allowed"),
+    }
 }
 
 const PAGE: usize = 100;
@@ -77,7 +107,8 @@ pub async fn is_common(kv: &dyn Kv, entity_type: &EntityType, value: &str) -> Re
     }
 }
 
-/// Creates or replaces a setting that a person made. Fails with a conflict if somebody else saves it at
+/// Creates or replaces a record. A person changes a setting with a [`SettingEditor`](crate::SettingEditor), which
+/// also notes the change. Fails with a conflict if somebody else saves it at
 /// the same moment.
 pub async fn save_record(kv: &dyn Kv, key: &KvKey, record: &impl Serialize) -> Result<()> {
     let value = serde_json::to_string(record).expect("contract records are valid JSON");
@@ -89,6 +120,12 @@ pub async fn save_record(kv: &dyn Kv, key: &KvKey, record: &impl Serialize) -> R
         Err(error) => return Err(error),
     };
     Ok(())
+}
+
+/// The interface has no delete, but a record is gone once it expires. Returns the new version.
+pub async fn expire_record(kv: &dyn Kv, record: &KvRecord, now: &Timestamp) -> Result<String> {
+    kv.compare_and_set(&record.key, &record.version, &record.value, Some(now))
+        .await
 }
 
 /// Reads the JSON in a record. If it is damaged, that is a permanent error.

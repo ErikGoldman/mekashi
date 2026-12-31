@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "scope": {
+    "kind": "global"
+  },
+  "index_fields": [
+    {
+      "field": "src_endpoint.ip",
+      "index_type": "ip"
+    },
+    {
+      "field": "dst_endpoint.ip",
+      "index_type": "ip"
+    },
+    {
+      "field": "device.ip",
+      "index_type": "ip"
+    },
+    {
+      "field": "src_endpoint.hostname",
+      "index_type": "hostname"
+    },
+    {
+      "field": "dst_endpoint.hostname",
+      "index_type": "hostname"
+    },
+    {
+      "field": "device.hostname",
+      "index_type": "hostname"
+    },
+    {
+      "field": "src_endpoint.domain",
+      "index_type": "domain"
+    },
+    {
+      "field": "dst_endpoint.domain",
+      "index_type": "domain"
+    },
+    {
+      "field": "query.hostname",
+      "index_type": "domain"
+    },
+    {
+      "field": "http_request.url.hostname",
+      "index_type": "domain"
+    },
+    {
+      "field": "http_request.url.url_string",
+      "index_type": "url"
+    },
+    {
+      "field": "actor.user.name",
+      "index_type": "user"
+    },
+    {
+      "field": "user.name",
+      "index_type": "user"
+    },
+    {
+      "field": "actor.user.email_addr",
+      "index_type": "email"
+    },
+    {
+      "field": "user.email_addr",
+      "index_type": "email"
+    },
+    {
+      "field": "email.from",
+      "index_type": "email"
+    },
+    {
+      "field": "email.to",
+      "index_type": "email"
+    },
+    {
+      "field": "file.hashes.value",
+      "index_type": "file_hash"
+    },
+    {
+      "field": "process.file.hashes.value",
+      "index_type": "file_hash"
+    }
+  ]
+}

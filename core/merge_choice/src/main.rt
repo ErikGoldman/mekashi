@@ -1,0 +1,99 @@
+//! V42. Decides which small files become one file. They are neighbours in the list, so the caller sorts it.
+//! `specs/Lib.antt` says which, and `lemmas/Meaning.antt` proves what holds for them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, File, Limits, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+/// Some neighbours in the list.
+#[derive(Clone, Copy)]
+struct Run {
+    start: u32,
+    count: u32,
+    bytes: u64,
+    partition: u32,
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let chosen = choose(facts.limits, &facts.files);
+            let mut reply = begin_answer(request_id);
+            reply.extend_from_slice(&chosen.start.to_le_bytes());
+            reply.extend_from_slice(&chosen.count.to_le_bytes());
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+/// The first run that is long enough, or an empty one.
+fn choose(limits: Limits, files: &[File]) -> Run
+    requires { length files.now < 2 ^ 32 }
+    ensures { result ≡ specs.choose limits files.now }
+{
+    let mut run = empty();
+    let mut index: u32 = 0;
+    for &file in files {
+        if fits(limits, run, file) {
+            run = Run { count: run.count + 1, bytes: run.bytes + file.bytes, ..run };
+        } else if run.count >= limits.least_files {
+            return run;
+        } else {
+            run = begin(limits, index, file);
+        }
+        index += 1;
+    }
+    if run.count >= limits.least_files { run } else { empty() }
+}
+
+fn empty() -> Run
+    ensures { result ≡ specs.empty }
+{
+    Run { start: 0, count: 0, bytes: 0, partition: 0 }
+}
+
+fn begin(limits: Limits, index: u32, file: File) -> Run
+    ensures { result ≡ specs.begin limits index file }
+{
+    if file.bytes < limits.small_bytes && file.bytes <= limits.most_bytes {
+        Run { start: index, count: 1, bytes: file.bytes, partition: file.partition }
+    } else {
+        empty()
+    }
+}
+
+/// Whether the file can be the next one of the run.
+fn fits(limits: Limits, run: Run, file: File) -> bool
+    ensures { result ≡ specs.fits limits run file }
+{
+    run.count > 0
+        && file.partition == run.partition
+        && file.bytes < limits.small_bytes
+        && run.bytes <= limits.most_bytes
+        && file.bytes <= limits.most_bytes - run.bytes
+}

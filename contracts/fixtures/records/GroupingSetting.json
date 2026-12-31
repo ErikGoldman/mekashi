@@ -44,6 +44,18 @@
         "keep_severe": 250,
         "keep_newest": 250
       }
+    },
+    {
+      "why": "window longer than a year",
+      "value": {
+        "schema_version": 1,
+        "scope": {
+          "kind": "global"
+        },
+        "window_hours": 8761,
+        "keep_severe": 250,
+        "keep_newest": 250
+      }
     }
   ]
 }

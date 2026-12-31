@@ -15,7 +15,7 @@ use siem_contracts::{RegisteredModel, TableName, TaskAssignment, UntrustedConten
 
 use crate::investigating::{COST_OF_A_STEP, investigation_step, next_step};
 use crate::journal::{AskedQuestion, Journal};
-use crate::repairing::{is_about_a_parser, proposed_parser};
+use crate::repairing::{is_a_parser_review, is_about_a_parser, opinion, proposed_parser};
 use crate::{MINUTE_MS, World};
 
 const PROVIDER: &str = "lab";
@@ -83,6 +83,7 @@ impl ModelInTheLab {
                 self.journal.repairs.asked(now);
                 (proposed_parser(question), 1)
             }
+            None if is_a_parser_review(question) => (opinion(question), 1),
             None => (self.review(question, now), 1),
         };
         ProviderAnswer::Output {
@@ -119,7 +120,7 @@ pub async fn assign_models(world: &World) {
         [(REVIEWER, 1), (INVESTIGATOR, MICROUSD_PER_OUTPUT_TOKEN)]
     {
         let model = json!({
-            "schema_version": 1, "name": name, "provider": PROVIDER, "model_id": "1",
+            "schema_version": 1, "name": name, "provider": PROVIDER, "model_id": name,
             "endpoint": "https://lab.example", "credential_ref": "lab-key",
             "input_microusd_per_million_tokens": 1_000_000,
             "output_microusd_per_million_tokens": microusd_per_output_token * 1_000_000,
@@ -127,11 +128,12 @@ pub async fn assign_models(world: &World) {
             "enabled": true, "may_receive_log_content": true,
         });
         let model: RegisteredModel = serde_json::from_value(model).unwrap();
-        save_model(&*world.kv, &model).await.unwrap();
+        save_model(&world.editor(), &model).await.unwrap();
     }
     for (task, model) in [
         ("group_review", REVIEWER),
         ("parser_repair", REVIEWER),
+        ("parser_review", INVESTIGATOR),
         ("investigate_simple", INVESTIGATOR),
         ("investigate_complex", INVESTIGATOR),
     ] {

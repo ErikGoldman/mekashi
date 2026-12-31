@@ -13,7 +13,7 @@
 | V23 `parse_worker` | The same for Parsers |
 | V25 `committer` | The same for Storage |
 | V24 `end_to_end` | Proved. It has no code, and joins V20 to V23 and V25 |
-| V26 `table_commits` | Proved. It has no code, and is about how the Python worker commits |
+| V26 `table_commits` | Proved. It has no code, and is about how workers change an Iceberg table |
 | `catalog_seam` | Proved. It has no code, and joins V26 with V20 |
 | V27 `detector` | Proved, tested from outside, and used by `make local` and the chaos test |
 | V28 `detection_seam` | Proved. It has no code, and joins V20 and V27, while people change the rules |
@@ -33,18 +33,26 @@
 | `case_spending` | Proved. It has no code, and is about several investigations of one case at once |
 | `spending_seam` | Proved. It has no code, and joins `case_spending` with V12 |
 | V34 `case_status` | Proved, tested from outside, and used by the crates `score` and `investigate` |
+| V38 `session_check` | Proved, tested from outside, and used by the crate `sign-in` |
+| V39 `one_time_code` | The same |
 | V36 `slow_attack` | Proved, tested from outside, and used by the search for slow attacks |
 | V37 `volume_check` | Proved, tested from outside, and used by the check of how much each source sends |
+| V43 `lateness_check` | Proved, tested from outside, and used by the search for machines that are never up to date |
 | `findings_seam` | Proved. It has no code, and joins V13, V36 and V37 with the tables of signals |
 | V14 `query_route` | Proved, tested from outside, and used by the crate `storage` |
 | V35 `parser_repairer` | Proved, tested from outside by the crate `parsers`, and used by `make local` and the chaos test |
 | `repair_seam` | Proved. It has no code, and joins V23 and V35: parse workers and repairers at once |
 | `file_merging` | Proved. It has no code, and is about merges, commits and replays in any order |
+| `search_by_day` | Proved. It has no code, and is about queries that read only the files of some days |
+| V40 `table_change` | Proved, tested from outside, and used by the crate `iceberg-tables`. Its lemmas give V26 and `file_merging` what they assume |
+| V41 `row_search` | Proved, tested from outside, and used by the crate `iceberg-tables` |
+| V42 `merge_choice` | The same as V41 |
 | V8 `model_choice` | Proved, tested from outside, and used by the crate `model-gateway` |
 
 - `messages/` has what every program needs: splitting a request, reading numbers, texts and lists, and
   messages on standard input and output. `lemmas/Lists.antt` proves that a list can be read in only one way.
 - `raw_files/` has the format of raw files, which V22 and V23 share.
+- `number_list/` has how V37 and V43 read a list of numbers in a question.
 - `findings/` has what V36 and V37 share: whether to tell people of something that is found again and again.
 - `stages/` has what every program that runs a stage needs: receiving a batch, calls to the service, and where each
   message goes in the end.

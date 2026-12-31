@@ -3,12 +3,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use siem_contracts::decisions::{ParseOutput, Parsing, ParsingCall, ParsingReply, Services};
 use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{BlobStore, Kv, Message};
+use siem_contracts::interfaces::{BlobStore, Message};
 use siem_contracts::raw_object::{RawObjectError, RawRecord, decompress};
-use siem_contracts::settings::setting_for_source;
 use siem_contracts::{
-    BlobPath, EnvelopeHeader, ErrorKind, GroupField, GroupFieldsSetting, Id, InterfaceError,
-    ParsedBatch, RawObjectRef, SchemaVersion, SourceId, Stage, StageStat, kv_keys,
+    BlobPath, EnvelopeHeader, ErrorKind, Id, InterfaceError, InvalidTime, ParsedBatch,
+    RawObjectRef, SchemaVersion, Stage, StageStat, TimeWindow,
 };
 
 use crate::ParseWorker;
@@ -48,6 +47,8 @@ pub(crate) enum ServiceError {
     Mark(#[from] MarkError),
     #[error("parsing stopped: {0}")]
     Stopped(#[from] tokio::task::JoinError),
+    #[error(transparent)]
+    Time(#[from] InvalidTime),
     #[error("a newer parser is there, so the raw object is parsed again")]
     Outdated,
     #[error("the program asked for a message or a step that does not exist")]
@@ -107,8 +108,7 @@ impl<'a> ParseServices<'a> {
     async fn parse(&mut self, records: Vec<RawRecord>) -> Result<ParsingReply, ServiceError> {
         let reference = self.reference()?.clone();
         let version = self.worker.active_version(&reference.source_id).await?;
-        let group_fields = group_fields(&*self.worker.kv, &reference.source_id).await?;
-        let parsed = parse_object(records, reference, version, group_fields).await?;
+        let parsed = parse_object(records, reference, version).await?;
         self.expect_results(&parsed).await?;
         let output = ParseOutput::from(&parsed);
         self.current.parsed = Some(parsed);
@@ -182,6 +182,7 @@ impl<'a> ParseServices<'a> {
             event_count: parsed.events.len() as u64,
             failure_count: parsed.failures.len() as u64,
             record_states: parsed.record_states(),
+            event_times: TimeWindow::around(parsed.events.iter().map(|event| &event.event_time))?,
             is_replay: reference.is_replay,
         });
         Ok(())
@@ -247,26 +248,16 @@ pub(crate) async fn load_raw_file(
     Ok(decompress(&stored, &reference.sha256)?)
 }
 
-pub(crate) async fn group_fields(
-    kv: &dyn Kv,
-    source_id: &SourceId,
-) -> Result<Vec<GroupField>, InterfaceError> {
-    let setting: Option<GroupFieldsSetting> =
-        setting_for_source(kv, kv_keys::group_fields, source_id).await?;
-    Ok(setting.map_or(Vec::new(), |setting| setting.group_fields))
-}
-
 pub(crate) async fn parse_object(
     records: Vec<RawRecord>,
     reference: RawObjectRef,
     version: Arc<ParserVersion>,
-    group_fields: Vec<GroupField>,
 ) -> Result<ParsedObject, ServiceError> {
     let results = version.read_all(&records).await?;
     let records = with_headers(records)?;
     // There can be many events, and they must not hold up other work on this thread.
     let parsed = tokio::task::spawn_blocking(move || {
-        to_parsed_object(records, results, &reference, &version, &group_fields)
+        to_parsed_object(records, results, &reference, &version)
     });
     Ok(parsed.await?)
 }

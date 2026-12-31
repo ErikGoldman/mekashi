@@ -4,9 +4,9 @@
 //! `requires` of each function says what must be known before.
 
 use crate::calls::{
-    A_PERSON_IS_NEEDED, ANSWER, ASK, CLAIM, CLOSE, GIVE_UP, IS_BROKEN, IS_HOPELESS, IS_OUTDATED, LOAD, LOOK,
-    OLD_LOGS_ARE_READ_AGAIN, PROMOTED, PROPOSES, REFUSED, REPLAY, REQUEST, SAYS_NOTHING, SEES_NO_REPAIR, SOURCE, TELL,
-    TRY, VERDICT,
+    A_PARSER_WAITS_FOR_A_PERSON, A_PERSON_IS_NEEDED, AGREES, ANSWER, ASK, CHECK, CLAIM, CLOSE, DOES_NOT_REVIEW, FAILS,
+    GIVE_UP, IS_BROKEN, IS_HOPELESS, IS_OUTDATED, KEEP, LOAD, LOOK, OBJECTS, OLD_LOGS_ARE_READ_AGAIN, PASSES, PROPOSES,
+    PUBLISH, REPLAY, REQUEST, REVIEW, REVIEWED, SAYS_NOTHING, SEES_NO_REPAIR, SOURCE, TELL, VERDICT,
 };
 use messages::{split_u8, split_u64};
 use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
@@ -14,8 +14,9 @@ use stages::{End, UNUSABLE, answer_destinations, begin_call, carry_out, exchange
 /// A source is handled at most once in this time, however much of it fails. A repair takes less.
 const INTERVAL_MS: u64 = 1_800_000;
 
-/// For one cause. Each question hears what was wrong with the proposal before it.
-pub const MAX_QUESTIONS: u32 = 3;
+/// To the author, for one cause. Each question hears what was wrong with the proposal before it. The reviewer gets at most
+/// as many.
+pub const MAX_QUESTIONS: u32 = 4;
 
 /// Sources that wait for a parser that can read them, and what became of them. They are handled in order.
 #[derive(Drop)]
@@ -46,6 +47,13 @@ pub struct Request {
 }
 
 #[derive(Clone, Copy, Drop)]
+pub struct Review {
+    pub confidence: u8,
+    /// The least confidence with which a parser may go live without a person.
+    pub needed: u8,
+}
+
+#[derive(Clone, Copy, Drop)]
 pub enum Phase {
     Loaded,
     Claimed,
@@ -57,6 +65,16 @@ pub enum Phase {
     Broken,
     /// A model proposes another parser.
     Proposed,
+    /// The proposal passed all checks, and no other model has seen it.
+    Passed,
+    /// Another model objects to it.
+    Disputed,
+    /// Another model agrees with it.
+    Agreed(Review),
+    /// It passed all checks, but nobody reviewed it.
+    Unreviewed,
+    /// A person can put it live.
+    Kept,
     /// The model says that it cannot help.
     NoRepair,
     /// The active parser gets the logs again that could not be read.
@@ -206,7 +224,7 @@ fn read_source(reply: &[u8]) -> Option<Phase>
 #[partial]
 #[unconfined]
 pub fn ask(repair: &mut Repair) -> bool
-    requires { (repair.old.phase ≡ specs.Broken) × (repair.old.asked < specs.max_questions) }
+    requires { specs.CanAsk repair.old }
     ensures { specs.Asks repair.old result repair.new }
 {
     repair.asked += 1;
@@ -234,15 +252,14 @@ fn read_answer(reply: &[u8]) -> Option<Phase>
     }
 }
 
-/// Checks the parser that the model proposes, and lets it go live if V5 allows that. False if nobody knows what became
-/// of it. The next repair finds out.
+/// Runs every check on the proposal that a parser must pass. False if nobody knows the result.
 #[partial]
 #[unconfined]
-pub fn try_out(repair: &mut Repair) -> bool
+pub fn check(repair: &mut Repair) -> bool
     requires { repair.old.phase ≡ specs.Proposed }
-    ensures { specs.Tries repair.old result repair.new }
+    ensures { specs.Checks repair.old result repair.new }
 {
-    let Some(reply) = exchange(&begin_call(repair.request_id, TRY)) else {
+    let Some(reply) = exchange(&begin_call(repair.request_id, CHECK)) else {
         return false;
     };
     let Some(phase) = read_verdict(&reply) else {
@@ -259,10 +276,69 @@ fn read_verdict(reply: &[u8]) -> Option<Phase>
         return None;
     };
     match split_u8(bytes)? {
-        (PROMOTED, []) => Some(Phase::Outdated),
-        (REFUSED, []) => Some(Phase::Broken),
+        (PASSES, []) => Some(Phase::Passed),
+        (FAILS, []) => Some(Phase::Broken),
         _ => None,
     }
+}
+
+/// Asks another model than the author what it thinks of the proposal. False if nobody knows what became of the question.
+#[partial]
+#[unconfined]
+pub fn review(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Passed }
+    ensures { specs.Reviews repair.old result repair.new }
+{
+    let Some(reply) = exchange(&begin_call(repair.request_id, REVIEW)) else {
+        return false;
+    };
+    let Some(phase) = read_review(&reply) else {
+        return false;
+    };
+    repair.phase = phase;
+    true
+}
+
+fn read_review(reply: &[u8]) -> Option<Phase>
+    ensures { specs.IsReview result }
+{
+    let (REVIEWED, bytes) = split_u8(reply)? else {
+        return None;
+    };
+    match split_u8(bytes)? {
+        (OBJECTS, []) => Some(Phase::Disputed),
+        (AGREES, bytes) => {
+            let (confidence, bytes) = split_u8(bytes)?;
+            let (needed, []) = split_u8(bytes)? else {
+                return None;
+            };
+            Some(Phase::Agreed(Review { confidence, needed }))
+        }
+        (DOES_NOT_REVIEW, []) => Some(Phase::Unreviewed),
+        _ => None,
+    }
+}
+
+/// Lets the proposal go live without a person, if V5 allows that too.
+#[partial]
+#[unconfined]
+pub fn publish(repair: &mut Repair) -> bool
+    requires { specs.CanPublish repair.old.phase }
+    ensures { repair.new ≡ specs.after result specs.Outdated repair.old }
+{
+    let call = begin_call(repair.request_id, PUBLISH);
+    advance(repair, &call, Phase::Outdated)
+}
+
+/// Saves the proposal and its review, so that a person can put it live or reject it.
+#[partial]
+#[unconfined]
+pub fn keep(repair: &mut Repair) -> bool
+    requires { specs.CanKeep repair.old }
+    ensures { repair.new ≡ specs.after result specs.Kept repair.old }
+{
+    let call = begin_call(repair.request_id, KEEP);
+    advance(repair, &call, Phase::Kept)
 }
 
 /// Lets the active parser read every raw file again that has a record without events.
@@ -297,6 +373,18 @@ pub fn warn(repair: &mut Repair) -> bool
 {
     let mut call = begin_call(repair.request_id, TELL);
     call.push(A_PERSON_IS_NEEDED);
+    advance(repair, &call, Phase::Warned)
+}
+
+/// Tells people that a parser waits for their decision.
+#[partial]
+#[unconfined]
+pub fn ask_a_person(repair: &mut Repair) -> bool
+    requires { repair.old.phase ≡ specs.Kept }
+    ensures { repair.new ≡ specs.after result specs.Warned repair.old }
+{
+    let mut call = begin_call(repair.request_id, TELL);
+    call.push(A_PARSER_WAITS_FOR_A_PERSON);
     advance(repair, &call, Phase::Warned)
 }
 

@@ -1,20 +1,16 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use siem_contracts::interfaces::{Clock, Kv, KvKey};
-use siem_contracts::settings::{all_records, find_with_version, save_record};
-use siem_contracts::{Event, Id, InterfaceError, TimeWindow};
+use siem_contracts::interfaces::{Kv, KvKey};
+use siem_contracts::settings::all_records;
+use siem_contracts::{Id, InterfaceError, SettingEditor, SettingName};
 
-use crate::findings::{earlier, new_trace_id};
-use crate::sigma::{NotImported, read_sigma_rule};
-use crate::{Rule, StoredEvents};
+use crate::{Rule, Trial};
 
 const OWN_RULES: &str = "own_rule";
 const SWITCHES: &str = "rule_switch";
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// Each match is a signal. A rule with more would hide other signals from people and from the search for slow attacks.
 const MAX_MATCHES_A_DAY: usize = 100;
-const MAX_EXAMPLES: usize = 5;
 
 /// The rules that come with a new installation, and those that people added.
 #[derive(Clone)]
@@ -46,10 +42,8 @@ pub struct KnownRule {
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuleError {
-    #[error(transparent)]
-    NotImported(#[from] NotImported),
     #[error(
-        "the rule matches {0} events of the last 24 hours, and each would be a signal. {MAX_MATCHES_A_DAY} are allowed. Add \
+        "the rule would have given {0} signals in the last 24 hours. {MAX_MATCHES_A_DAY} are allowed. Add \
          a condition that leaves out what is normal"
     )]
     TooManyMatches(usize),
@@ -57,16 +51,6 @@ pub enum RuleError {
     Unknown,
     #[error(transparent)]
     Interface(#[from] InterfaceError),
-}
-
-/// What a rule would have found in the last 24 hours.
-#[derive(Debug, Serialize)]
-pub struct Trial {
-    pub rule: Rule,
-    pub events: usize,
-    pub matches: usize,
-    /// The newest ones.
-    pub examples: Vec<Event>,
 }
 
 impl RuleBook {
@@ -98,7 +82,12 @@ impl RuleBook {
             .collect())
     }
 
-    pub async fn switch(&self, rule_id: &Id, is_on: bool) -> Result<(), RuleError> {
+    pub async fn switch(
+        &self,
+        editor: &SettingEditor<'_>,
+        rule_id: &Id,
+        is_on: bool,
+    ) -> Result<(), RuleError> {
         let known = self.rules().await?;
         if !known.iter().any(|known| known.rule.rule_id == *rule_id) {
             return Err(RuleError::Unknown);
@@ -107,68 +96,31 @@ impl RuleBook {
             rule_id: rule_id.clone(),
             is_on,
         };
-        Ok(save_record(&*self.kv, &key(SWITCHES, rule_id), &switch).await?)
-    }
-
-    pub async fn try_out(
-        &self,
-        sigma: &str,
-        stored: &dyn StoredEvents,
-        clock: &dyn Clock,
-    ) -> Result<Trial, RuleError> {
-        let rule = read_sigma_rule(sigma)?;
-        let now = clock.now();
-        let window = TimeWindow {
-            start: earlier(&now, DAY_MS)?,
-            end: now,
-        };
-        let events = stored
-            .in_window(&rule.source_id, &window, &new_trace_id())
-            .await?;
-        let mut examples: Vec<Event> = events
-            .iter()
-            .filter(|event| rule.is_completed_by(event))
-            .cloned()
-            .collect();
-        let matches = examples.len();
-        examples.sort_by(|a, b| b.event_time.cmp(&a.event_time));
-        examples.truncate(MAX_EXAMPLES);
-        Ok(Trial {
-            rule,
-            events: events.len(),
-            matches,
-            examples,
-        })
+        let key = key(SWITCHES, rule_id);
+        Ok(editor
+            .save(SettingName::DetectionRule, &key, &switch)
+            .await?)
     }
 
     /// Adds the rule, or changes the one with the same ID.
-    pub async fn save(
-        &self,
-        sigma: &str,
-        stored: &dyn StoredEvents,
-        clock: &dyn Clock,
-    ) -> Result<Rule, RuleError> {
-        let trial = self.try_out(sigma, stored, clock).await?;
+    pub async fn save(&self, editor: &SettingEditor<'_>, trial: Trial) -> Result<Rule, RuleError> {
         if trial.matches > MAX_MATCHES_A_DAY {
             return Err(RuleError::TooManyMatches(trial.matches));
         }
-        let kv = &*self.kv;
         let key = key(OWN_RULES, &trial.rule.rule_id);
-        let known: Option<(OwnRule, String)> = find_with_version(kv, &key).await?;
-        let rule = match &known {
-            Some((old, _)) => trial.rule.replacing(&old.rule),
-            None => trial.rule,
+        let replace = |known: Option<OwnRule>| {
+            Ok(OwnRule {
+                rule: match known {
+                    Some(old) => trial.rule.replacing(&old.rule),
+                    None => trial.rule,
+                },
+                sigma: trial.sigma,
+            })
         };
-        let own = OwnRule {
-            rule: rule.clone(),
-            sigma: sigma.to_owned(),
-        };
-        let value = serde_json::to_string(&own).expect("a rule is valid JSON");
-        match known {
-            Some((_, version)) => kv.compare_and_set(&key, &version, &value, None).await?,
-            None => kv.put_if_absent(&key, &value, None).await?,
-        };
-        Ok(rule)
+        let own = editor
+            .change(SettingName::DetectionRule, &key, replace)
+            .await?;
+        Ok(own.rule)
     }
 }
 

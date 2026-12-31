@@ -14,14 +14,16 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 pub from Rattle.repairing.types use
-    outside-Batch as Batch, outside-Phase as Phase, outside-Repair as Repair, outside-Request as Request
+    outside-Batch as Batch, outside-Phase as Phase, outside-Repair as Repair, outside-Request as Request,
+    outside-Review as Review
 pub from Rattle.repairing.types use
-    Broken, Claimed, GivenUp, Hopeless, Loaded, NoRepair, Outdated, Proposed, Replayed, Told, Warned
+    Agreed, Broken, Claimed, Disputed, GivenUp, Hopeless, Kept, Loaded, NoRepair, Outdated, Passed, Proposed, Replayed,
+    Told, Unreviewed, Warned
 pub from Rattle.stages.specs use End, Failed, HandedOn, Unusable, destination, destinations
 
--- V35. For one cause.
+-- V35. To the author, for one cause.
 abbrev pub max_questions : ℕ
-max_questions = 3
+max_questions = 4
 
 -- ---- What a step changes. A step that is not confirmed never brings a source closer to its end.
 
@@ -77,11 +79,23 @@ Asks repair false after = after ≡ with_asked (repair.asked + 1) repair.phase r
 
 abbrev pub IsVerdict : Option Phase → Type 0
 IsVerdict None = ⊤
-IsVerdict (Some phase) = (phase ≡ Outdated) ⊎ (phase ≡ Broken)
+IsVerdict (Some phase) = (phase ≡ Passed) ⊎ (phase ≡ Broken)
 
-abbrev pub Tries : Repair → (is_done : Bool) → Repair → Type 0
-Tries repair true after = (after ≡ in_phase after.phase repair) × IsVerdict (Some after.phase)
-Tries repair false after = after ≡ repair
+abbrev pub Checks : Repair → (is_done : Bool) → Repair → Type 0
+Checks repair true after = (after ≡ in_phase after.phase repair) × IsVerdict (Some after.phase)
+Checks repair false after = after ≡ repair
+
+-- What the reviewer says. Only a review can bring a proposal to `Agreed`.
+abbrev pub IsReview : Option Phase → Type 0
+IsReview None = ⊤
+IsReview (Some (Agreed _)) = ⊤
+IsReview (Some Disputed) = ⊤
+IsReview (Some Unreviewed) = ⊤
+IsReview (Some _) = ⊥
+
+abbrev pub Reviews : Repair → (is_done : Bool) → Repair → Type 0
+Reviews repair true after = (after ≡ in_phase after.phase repair) × IsReview (Some after.phase)
+Reviews repair false after = after ≡ repair
 
 -- Only the source that is next in the batch can be done.
 abbrev pub Closes : Batch → Repair → Batch → Type 0
@@ -93,14 +107,41 @@ Closes batch repair after =
 abbrev pub CanClaim : Repair → Type 0
 CanClaim repair = (repair.phase ≡ Loaded) × (repair.request.not_before ≤ repair.request.now)
 
+-- The author hears why its last proposal was refused, or what the reviewer objects to.
+abbrev pub CanAsk : Repair → Type 0
+CanAsk repair = ((repair.phase ≡ Broken) ⊎ (repair.phase ≡ Disputed)) × (repair.asked < max_questions)
+
+-- Another model agrees, and it is as sure as the setting demands. Nothing else lets a proposal go live without a person.
+abbrev pub CanPublish : Phase → Type 0
+CanPublish (Agreed review) = review.needed ≤ review.confidence
+CanPublish _ = ⊥
+
+-- The reviewer agrees or does not answer, or it still objects after all tries.
+abbrev pub IsKept : Phase → (asked : ℕ) → Type 0
+IsKept (Agreed _) _ = ⊤
+IsKept Unreviewed _ = ⊤
+IsKept Disputed asked = asked ≡ max_questions
+IsKept _ _ = ⊥
+
+abbrev pub CanKeep : Repair → Type 0
+CanKeep repair = IsKept repair.phase repair.asked
+
 -- Either the model says that it cannot help, or it had all its tries.
 abbrev pub CanWarn : Repair → Type 0
 CanWarn repair = (repair.phase ≡ NoRepair) ⊎ ((repair.phase ≡ Broken) × (repair.asked ≡ max_questions))
 
+abbrev pub IsSearched : Phase → Type 0
+IsSearched Broken = ⊤
+IsSearched Proposed = ⊤
+IsSearched Passed = ⊤
+IsSearched Disputed = ⊤
+IsSearched (Agreed _) = ⊤
+IsSearched Unreviewed = ⊤
+IsSearched NoRepair = ⊤
+IsSearched _ = ⊥
+
 abbrev pub Searches : Repair → Type 0
-Searches repair =
-    (repair.asked ≤ max_questions)
-    × ((repair.phase ≡ Broken) ⊎ (repair.phase ≡ Proposed) ⊎ (repair.phase ≡ NoRepair) ⊎ (repair.phase ≡ Outdated))
+Searches repair = (repair.asked ≤ max_questions) × IsSearched repair.phase
 
 abbrev pub Finishes : (is_done : Bool) → Repair → Type 0
 Finishes true after = after.phase ≡ Told

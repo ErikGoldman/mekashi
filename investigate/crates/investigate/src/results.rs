@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use siem_contracts::interfaces::QueryEngine;
 use siem_contracts::query::wait_for_end;
-use siem_contracts::{ErrorKind, Id, Microusd, NonEmptyText, QueryRequest, QueryStatus, Result};
+use siem_contracts::{
+    Entity, ErrorKind, Id, Microusd, NonEmptyText, QueryRequest, QueryStatus, Result, TimeWindow,
+};
 
 /// More would not fit into a question to a model anyway.
 const MAX_ROWS: usize = 1_000;
@@ -17,6 +19,10 @@ pub struct QueryResult {
     /// Why the model wanted it.
     pub purpose: String,
     pub sql: NonEmptyText,
+    /// It saw only events with one of these values. Empty for all.
+    pub having: Vec<Entity>,
+    /// It saw only events of this time.
+    pub window: Option<TimeWindow>,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
     /// Whether these are all rows.
@@ -30,6 +36,15 @@ pub(crate) struct Ended {
     pub result: std::result::Result<QueryResult, String>,
 }
 
+impl Ended {
+    pub fn refused(reason: String) -> Self {
+        Self {
+            cost: Microusd(0),
+            result: Err(reason),
+        }
+    }
+}
+
 /// If nobody knows what a query cost, the most that it was allowed to cost counts.
 pub(crate) async fn run(
     engine: &dyn QueryEngine,
@@ -37,17 +52,15 @@ pub(crate) async fn run(
     purpose: &str,
     time_limit: Duration,
 ) -> Ended {
-    let refused = |reason: String| Ended {
-        cost: Microusd(0),
-        result: Err(reason),
-    };
     let failed = |reason: String| Ended {
         cost: request.max_cost_microusd,
         result: Err(reason),
     };
     let query_id = match engine.run(request).await {
         Ok(query_id) => query_id,
-        Err(error) if error.kind == ErrorKind::Permanent => return refused(error.to_string()),
+        Err(error) if error.kind == ErrorKind::Permanent => {
+            return Ended::refused(error.to_string());
+        }
         Err(error) => return failed(error.to_string()),
     };
     match tokio::time::timeout(time_limit, wait_for_end(engine, &query_id)).await {
@@ -101,6 +114,8 @@ async fn read(
     Ok(QueryResult {
         purpose: purpose.to_owned(),
         sql: request.sql.clone(),
+        having: request.having.clone(),
+        window: request.window.clone(),
         columns: found.columns,
         rows,
         is_complete,

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "index_types": [
+    {
+      "name": "domain",
+      "comparison": "ignore_case"
+    },
+    {
+      "name": "email",
+      "comparison": "ignore_case"
+    },
+    {
+      "name": "file_hash",
+      "comparison": "ignore_case"
+    },
+    {
+      "name": "hostname",
+      "comparison": "ignore_case"
+    },
+    {
+      "name": "ip",
+      "comparison": "ip"
+    },
+    {
+      "name": "url",
+      "comparison": "exact"
+    },
+    {
+      "name": "user",
+      "comparison": "ignore_case"
+    }
+  ]
+}

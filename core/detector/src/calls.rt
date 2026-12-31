@@ -12,3 +12,4 @@ pub const CANDIDATES: u8 = 3;
 
 /// What an event is for a rule. Every other number is an event that only counts towards the least number.
 pub const COMPLETES: u8 = 1;
+pub const COMPLETES_AND_COUNTS: u8 = 2;

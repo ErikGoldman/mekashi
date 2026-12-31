@@ -1,0 +1,108 @@
+use messages::{split_u8, split_u64};
+
+/// The question. `RequestFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub session: Option<Session>,
+    pub account: Option<Account>,
+    pub provider: Option<Provider>,
+    pub is_change: bool,
+    pub is_from_our_page: bool,
+    pub needs_admin: bool,
+    pub is_admin: bool,
+    pub now: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Session {
+    pub started_at: u64,
+    pub last_used: u64,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Account {
+    pub is_enabled: bool,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Provider {
+    pub lets_in: bool,
+    pub confirmed_at: u64,
+    pub is_silent: bool,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (session, bytes) = read_session(bytes)?;
+    let (account, bytes) = read_account(bytes)?;
+    let (provider, bytes) = read_provider(bytes)?;
+    let (is_change, bytes) = read_flag(bytes)?;
+    let (is_from_our_page, bytes) = read_flag(bytes)?;
+    let (needs_admin, bytes) = read_flag(bytes)?;
+    let (is_admin, bytes) = read_flag(bytes)?;
+    let (now, bytes) = split_u64(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { session, account, provider, is_change, is_from_our_page, needs_admin, is_admin, now })
+}
+
+fn read_session(bytes: &[u8]) -> Option<(Option<Session>, &[u8])>
+    ensures { specs.ReadsOne specs.session_bytes specs.SessionFits bytes.now result }
+{
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (started_at, bytes) = split_u64(bytes)?;
+            let (last_used, bytes) = split_u64(bytes)?;
+            let (generation, bytes) = split_u64(bytes)?;
+            Some((Some(Session { started_at, last_used, generation }), bytes))
+        }
+        _ => None,
+    }
+}
+
+fn read_account(bytes: &[u8]) -> Option<(Option<Account>, &[u8])>
+    ensures { specs.ReadsOne specs.account_bytes specs.AccountFits bytes.now result }
+{
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (is_enabled, bytes) = read_flag(bytes)?;
+            let (generation, bytes) = split_u64(bytes)?;
+            Some((Some(Account { is_enabled, generation }), bytes))
+        }
+        _ => None,
+    }
+}
+
+fn read_provider(bytes: &[u8]) -> Option<(Option<Provider>, &[u8])>
+    ensures { specs.ReadsOne specs.provider_bytes specs.ProviderFits bytes.now result }
+{
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (lets_in, bytes) = read_flag(bytes)?;
+            let (confirmed_at, bytes) = split_u64(bytes)?;
+            let (is_silent, bytes) = read_flag(bytes)?;
+            Some((Some(Provider { lets_in, confirmed_at, is_silent }), bytes))
+        }
+        _ => None,
+    }
+}
+
+fn read_flag(bytes: &[u8]) -> Option<(bool, &[u8])>
+    ensures { specs.ReadsOne specs.flag_bytes specs.AnyFlag bytes.now result }
+{
+    let (flag, rest) = bytes.split_first()?;
+    if *flag > 1 {
+        return None;
+    }
+    Some((*flag == 1, rest))
+}

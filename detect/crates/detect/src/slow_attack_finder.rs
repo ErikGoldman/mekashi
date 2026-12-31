@@ -6,6 +6,7 @@ use siem_contracts::decisions::{
     DecisionProgram, NotedFinding, SlowAttackDecision, SlowAttackFacts, SlowAttackRule,
 };
 use siem_contracts::interfaces::{Clock, Kv, KvKey};
+use siem_contracts::kv_keys::text_in_key;
 use siem_contracts::settings::{all_records, is_common};
 use siem_contracts::{Entity, InterfaceError, SourceId, TimeWindow};
 
@@ -156,6 +157,6 @@ pub async fn slow_attacks(kv: &dyn Kv) -> Result<Vec<SlowAttack>, InterfaceError
 fn note_key(entity: &Entity) -> KvKey {
     KvKey {
         partition: FINDINGS.into(),
-        sort: format!("{}/{}", entity.type_.as_str(), entity.value.as_str()),
+        sort: format!("{}/{}", entity.type_.as_str(), text_in_key(&entity.value)),
     }
 }

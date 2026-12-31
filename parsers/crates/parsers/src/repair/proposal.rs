@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use siem_contracts::{ExpectedEvent, NonEmptyText, ParserTest, Result};
+use siem_contracts::{EventSettings, ExpectedEvent, NonEmptyText, ParserTest, Result};
 
+use super::unread::Cause;
+use crate::event_times::check_proposed_times;
 use crate::promotion::expect_what_it_reads;
 use crate::sandbox::Sandbox;
 
@@ -17,6 +19,8 @@ pub(crate) enum Answer {
 pub(crate) struct Proposal {
     pub program: NonEmptyText,
     pub expectations: Vec<Expectation>,
+    /// Empty if there was no objection.
+    pub answer_to_reviewer: String,
 }
 
 /// What the program should make of one sample.
@@ -49,7 +53,8 @@ impl Proposal {
     pub async fn tests(
         &self,
         sandbox: &Sandbox,
-        samples: &[ParserTest],
+        Cause { error, samples, .. }: &Cause,
+        settings: &EventSettings,
     ) -> Result<std::result::Result<Vec<ParserTest>, String>> {
         let parser = match sandbox.compile(&self.program).await? {
             Ok(parser) => parser,
@@ -60,6 +65,7 @@ impl Proposal {
             let read = expect_what_it_reads(&parser, sample.clone()).await?;
             let checked = read.and_then(|test| {
                 self.check(number, &test.expected_events)?;
+                check_proposed_times(settings, error, &test)?;
                 Ok(test)
             });
             match checked {
@@ -124,6 +130,7 @@ pub(crate) fn schema() -> Map<String, Value> {
         "action": { "type": "string", "enum": ["propose"] },
         "program": text,
         "expectations": { "type": "array", "items": expectation },
+        "answer_to_reviewer": text,
     }));
     let give_up = object(json!({
         "action": { "type": "string", "enum": ["give_up"] },
@@ -134,7 +141,7 @@ pub(crate) fn schema() -> Map<String, Value> {
 }
 
 /// Every property is required, and there are no others. Some providers accept nothing else.
-fn object(properties: Value) -> Value {
+pub(crate) fn object(properties: Value) -> Value {
     let properties = properties.as_object().expect("it is an object");
     let names: Vec<&String> = properties.keys().collect();
     json!({

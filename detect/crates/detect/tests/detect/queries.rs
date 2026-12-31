@@ -3,11 +3,11 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use detect::{QueriedEvents, StoredEvents};
+use detect::{EventFilter, QueriedEvents, StoredEvents};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::QueryEngine;
 use siem_contracts::{
-    Id, Microusd, QueryEstimate, QueryPage, QueryRequest, QueryStatus, Result, TraceId,
+    Id, Microusd, QueryEstimate, QueryPage, QueryRequest, QueryStatus, Result, TimeWindow, TraceId,
 };
 
 const ROWS_PER_PAGE: usize = 1_000;
@@ -83,7 +83,7 @@ impl QueryEngine for ManyEvents {
 
 #[tokio::test]
 async fn every_event_is_read_once_however_many_there_are() {
-    for count in [0, 1, 1_000, 5_000, 5_001] {
+    for count in [0, 1, 1_000, 10_000, 10_001] {
         let engine = std::sync::Arc::new(ManyEvents {
             count,
             asked: Mutex::default(),
@@ -93,8 +93,17 @@ async fn every_event_is_read_once_however_many_there_are() {
             max_cost: Microusd::from(0),
         };
         let trace_id = TraceId::try_from("0123456789abcdef0123456789abcdef").unwrap();
+        let window = TimeWindow {
+            start: "2026-01-15T10:00:00.000Z".parse().unwrap(),
+            end: "2026-01-15T11:00:00.000Z".parse().unwrap(),
+        };
         let found = events
-            .of_raw_object(&"raw".parse().unwrap(), &trace_id)
+            .in_window(
+                &"syslog".parse().unwrap(),
+                &window,
+                &EventFilter::everything(),
+                &trace_id,
+            )
             .await
             .unwrap();
         let ids: std::collections::BTreeSet<_> = found
