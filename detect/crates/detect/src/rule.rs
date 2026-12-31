@@ -108,6 +108,18 @@ impl Rule {
         }
     }
 
+    /// None if the event has nothing to do with the rule, or the rule looks at each event alone.
+    pub(crate) fn group_of(&self, fields: &Fields) -> Option<Group> {
+        self.role_of(fields)?;
+        self.after.as_ref()?.group_of(fields)
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn are_in_one_group(&self, one: &Event, other: &Event) -> bool {
+        let [one, other] = [one, other].map(|event| self.group_of(&Fields::of(event)));
+        one.is_some() && one == other
+    }
+
     pub(crate) fn at_least(&self) -> u32 {
         self.after.as_ref().map_or(0, |after| after.at_least.get())
     }
@@ -125,7 +137,7 @@ impl Rule {
 
 impl Earlier {
     /// None if one of the fields has no value.
-    pub(crate) fn group_of(&self, fields: &Fields) -> Option<Group> {
+    fn group_of(&self, fields: &Fields) -> Option<Group> {
         let values = |places: &Vec<FieldPath>| {
             let values = places.iter().flat_map(|place| fields.values_at(place));
             let values: Vec<String> = values.map(Value::to_string).collect();
@@ -135,5 +147,5 @@ impl Earlier {
     }
 }
 
-/// The values of all fields that must be the same.
+/// The values of all fields that must be the same, each as JSON.
 pub(crate) type Group = Vec<Vec<String>>;

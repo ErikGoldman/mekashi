@@ -12,7 +12,7 @@ from Rattle.detecting.specs use match_in
 from Rattle.detecting.specs.Lemmas.Meaning use Did, Effect, StorageTold
 from Rattle.detection_seam.specs use Entry, Follows, Group, Step, candidate_now, candidate_of
 from Rattle.detection_seam.specs.Lemmas.Meaning use
-    HasNews, IsAllDone, IsOnSince, IsReported, every_match_reaches_everybody
+    HasNews, IsAllDone, IsOnSince, every_match_reaches_everybody
 
 -- A signal has one row in the table of signals and one for each of its entities. `rows_of` gives the numbers of all
 -- these rows for a call of the run with `effects`, and `row` the history of each.

@@ -369,16 +369,22 @@ deleted. This is in `detection_seam/lemmas/Versions.antt`.
 The promise is about the group. The reported match is the one that the detector saw. It can differ from the match
 that the table has in the end in two ways:
 
-- An event that arrives late can join the match or complete it earlier. Then there are two signals, because the ID
-  of a signal is made from its events.
+- An event that arrives late can join the match or complete it earlier. If a detector still reads the group then, there are two
+  signals, because the ID of a signal is made from its events. Once a match was reported, nobody reads the group again, and
+  the late event is in no signal.
 - A newer parser can take events away. Then a signal can remain for a match that is not there any more. If others of
   the group are still enough for a match, nobody looks at them again, because the group is known already. The same happens if
   a newer parser moves an event to another time.
 
 If the detector saw what the table has in the end, the reported match is exactly the one in the table.
 
-It assumes three things of the service. It reads the rules after its first query and before its last. If the rule is on
-then, it brings the whole group if the raw file has any event in it. And it sees every event that is in the table from its
+**Not every group is read.** The detectors keep a running count for each group, and read its events only if V46 says that there can
+be a new match. The proof covers this too. It needs this order: the events of the raw files, then the rules, then the counts, then the
+events of the group. The detector that adds last sees the counts of all others, and also reads the table after them.
+
+It assumes four things of the service. It reads the rules after its first query and before its last. If the rule is on
+then, it counts each event that the raw file has of the group, before it looks at the sum, and then brings the whole group unless V46
+says otherwise. It notes that a group is reported only after everybody was told. And it sees every event that is in the table from its
 first query to its last. Since the detector reads only some days, the last is not quite so for up to an hour, if a newer parser
 moved an event to another day: it can see the old copy too, and so count that event once more. That a save replaces only the rule that it read, and counts the version up, is Rust code too, and
 tested. The rules are in
@@ -764,6 +770,24 @@ people something. Without a limit nothing ever pauses.
 
 The rule is `decide` in `spending_limit/specs/Lib.antt`, and what it means is in `spending_limit/lemmas/Meaning.antt`. That the parts
 follow the answer is tested, not proved. Days are in UTC. As in V1, a cost whose clock is ahead counts for today.
+
+## Which groups the detector reads (V46): proved
+
+For a rule that counts, such as "10 failed logins from one address", all detectors add up how many events each group has.
+A detector gets the sum with its own events in it, and this program says whether it has to read the events themselves.
+
+| What holds | What it prevents |
+|---|---|
+| It skips a group only if a match of it was reported already, or if all its events were counted and there are too few | An attack that nobody sees |
+| If not all events were counted, it reads the group, unless a match was reported | The same, after somebody saved a rule or switched it on |
+| It reads a group that has enough events and was not reported | The same |
+| It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
+
+The rule is `decide` in `look_check/specs/Lib.antt`, and what it means is in `look_check/lemmas/Meaning.antt`. V28 joins it with the
+table. A count can be too high, because a message can come twice. Then a group is read for nothing. It is never too low.
+
+When all events were counted is decided in Rust, and tested: only in windows that start after the first detector read the rule, and
+after the newest event that the source had by then.
 
 ## From a finding to its signal (`findings_seam`): proved
 

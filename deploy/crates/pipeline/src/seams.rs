@@ -20,11 +20,13 @@ use parsers::{
 use score::{CaseOpener, CaseStatuses, GroupReviewer, INVESTIGATE_AT, Scorer, VerdictRecorder};
 use siem_contracts::decisions::{
     Alerting, Batching, CaseStatusRule, Committing, DecisionProgram, Detecting, InboxCleanup,
-    Investigating, LatenessCheck, ModelSelection, ParserPromotion, Parsing, RawRetention,
-    RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule, SpendCounter,
-    SpendingLimitRule, StageProgram, VolumeCheck,
+    Investigating, LatenessCheck, LookCheck, ModelSelection, ParserPromotion, Parsing,
+    RawRetention, RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule,
+    SpendCounter, SpendingLimitRule, StageProgram, VolumeCheck,
 };
-use siem_contracts::interfaces::{BlobStore, Clock, Kv, QueryEngine, Queue, Secrets, Webhooks};
+use siem_contracts::interfaces::{
+    BlobStore, Clock, Kv, QueryEngine, Queue, RunningCounts, Secrets, Webhooks,
+};
 use siem_contracts::{
     CaseHistory, CostLogEntry, GroupReview, Signal, SignalEntity, StageStat, SystemClock,
 };
@@ -40,6 +42,7 @@ const QUERY_TIME_LIMIT: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub struct Seams {
     pub kv: Arc<dyn Kv>,
+    pub counts: Arc<dyn RunningCounts>,
     pub blobs: Arc<dyn BlobStore>,
     pub clock: Arc<dyn Clock>,
     pub tables: Arc<dyn Tables>,
@@ -207,6 +210,7 @@ pub struct Programs {
     pub committer: Arc<dyn StageProgram<Committing>>,
     pub detector: Arc<dyn StageProgram<Detecting>>,
     pub detector_for_trials: Arc<dyn StageProgram<Detecting>>,
+    pub look_check: Arc<dyn DecisionProgram<LookCheck>>,
     /// The case opener takes turns with it.
     pub scorer: Arc<dyn StageProgram<Scoring>>,
     pub group_reviewer: Arc<dyn StageProgram<Reviewing>>,
@@ -236,6 +240,7 @@ impl Programs {
             committer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             detector: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             detector_for_trials: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
+            look_check: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
             scorer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             group_reviewer: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
             investigator: Arc::new(ProgramClient::of_stage(folder, PROGRAM_TIME_LIMIT)),
@@ -365,6 +370,7 @@ impl Seams {
         Detector {
             events: self.events.clone(),
             rules: self.rule_book(),
+            counts: self.counts.clone(),
             alerts: self.queues.alerts.clone(),
             signals: self.queues.signals.clone(),
             signal_rows: self.queues.signal_rows.clone(),
@@ -372,6 +378,7 @@ impl Seams {
             stats: self.queues.stats.clone(),
             clock: self.clock.clone(),
             program: self.programs.detector.clone(),
+            look_check: self.programs.look_check.clone(),
         }
     }
 

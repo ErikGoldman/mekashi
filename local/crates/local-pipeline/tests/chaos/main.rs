@@ -65,7 +65,7 @@ use storage::testing::MemoryTables;
 use storage::{Commit, Tables};
 
 use alerting::{check_alerting, enable_channels};
-use detection::{EventsInMemory, chaos_rules, check_detection, login_line};
+use detection::{EventsInMemory, chaos_rules, check_detection, count_every_log, login_line};
 use investigate::Investigator;
 use investigating::{QueriesInTheLab, check_investigations, waiting_investigations};
 use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue};
@@ -201,6 +201,7 @@ impl World {
     fn start(&self, role: Role, chaos: Arc<Chaos>) -> Process {
         let seams = Seams {
             kv: disturbed(&self.recorded(&self.kv), &chaos, role, "kv"),
+            counts: disturbed(&self.kv, &chaos, role, "counts"),
             blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "blobs"),
             clock: self.clock.clone(),
             events: disturbed(&self.stored_events(), &chaos, role, "events"),
@@ -360,6 +361,7 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
         committer: disturb_stage(real.committer, chaos, role),
         detector: disturb_stage(real.detector, chaos, role),
         detector_for_trials: real.detector_for_trials,
+        look_check: disturb(real.look_check, chaos, role),
         scorer: disturb_stage(real.scorer, chaos, role),
         group_reviewer: disturb_stage(real.group_reviewer, chaos, role),
         investigator: disturb_stage(real.investigator, chaos, role),
@@ -549,9 +551,14 @@ impl Run {
         set_budgets(&world).await;
         enable_channels(&world).await;
         assign_models(&world).await;
+        let mut random = fastrand::Rng::with_seed(plan.seed);
+        // Otherwise all logs are older than the rules, and the detector never relies on its counts.
+        if random.bool() {
+            count_every_log(&world).await;
+        }
         Self {
             world,
-            random: fastrand::Rng::with_seed(plan.seed),
+            random,
             coverage,
             aim: plan.aim.clone(),
             trouble_in: TROUBLE_IN,

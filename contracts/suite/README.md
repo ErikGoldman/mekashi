@@ -6,7 +6,7 @@ Workstream B runs `adapters.json` against the real adapters. The runner is
 
 | File | Covers | Run against |
 | --- | --- | --- |
-| `adapters.json` | BlobStore, Queue, Handler, KV, Secrets, Clock | Fakes, and every cloud adapter |
+| `adapters.json` | BlobStore, Queue, Handler, KV, RunningCounts, Secrets, Clock | Fakes, and every cloud adapter |
 | `gateways.json` | Budget, QueryEngine, ModelGateway | Fakes |
 | `identity.json` | Known answers for `event_id` and `signal_id` | The ID functions |
 

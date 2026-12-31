@@ -8,6 +8,7 @@ mod detector;
 mod event_filter;
 mod fields;
 mod findings;
+mod group_counter;
 mod inventory;
 mod lateness_checker;
 mod look;
@@ -26,6 +27,8 @@ pub use condition::{Condition, Scalar, Test};
 pub use detector::Detector;
 pub use event_filter::EventFilter;
 pub use findings::{CheckReport, SignalOutlet};
+#[cfg(feature = "testing")]
+pub use group_counter::rules_were_first_read_at;
 pub use inventory::{
     ImportError, ImportReport, InventoryList, WatchRequest, import_inventory, watch,
 };

@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "scope": { "kind": "stage", "stage": "running_counts" },
+  "daily_limit_microusd": 10000000,
+  "alert_percents": [50, 100],
+  "alert_every_percent_after": 100
+}

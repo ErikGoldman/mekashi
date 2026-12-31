@@ -7,6 +7,7 @@ rattle_library(
         "//commit_trace:commit_protocol",
         "//commits",
         "//detector:detecting",
+        "//look_check:looking",
         "//messages",
         "//stages",
         "@rattle//library/std",

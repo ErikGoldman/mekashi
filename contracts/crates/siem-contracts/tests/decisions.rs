@@ -1190,6 +1190,64 @@ fn copies_wanted() -> Vec<KnownAnswer> {
     ]
 }
 
+fn look_check() -> Vec<KnownAnswer> {
+    use LookDecision::{Look, Skip};
+    let facts = LookFacts {
+        at_least: 5,
+        counting: 5,
+        completing: 1,
+        is_every_event_counted: true,
+        is_reported: false,
+    };
+    let case = |name, facts, answer| known::<LookCheck>(name, facts, answer);
+    vec![
+        case("there can be a match", facts, Look),
+        case(
+            "one is missing",
+            LookFacts {
+                counting: 4,
+                ..facts
+            },
+            Skip,
+        ),
+        case(
+            "nothing completes it",
+            LookFacts {
+                completing: 0,
+                ..facts
+            },
+            Skip,
+        ),
+        case(
+            "one is missing, but not all were counted",
+            LookFacts {
+                counting: 4,
+                is_every_event_counted: false,
+                ..facts
+            },
+            Look,
+        ),
+        case(
+            "everybody knows",
+            LookFacts {
+                is_reported: true,
+                ..facts
+            },
+            Skip,
+        ),
+        case(
+            "very many",
+            LookFacts {
+                at_least: u32::MAX,
+                counting: u64::MAX,
+                completing: u64::MAX,
+                ..facts
+            },
+            Look,
+        ),
+    ]
+}
+
 fn spending_limit() -> Vec<KnownAnswer> {
     use LimitDecision::{GoOn, Pause};
     let case = |name, daily_limit, last_day, spent, answer| {
@@ -1589,6 +1647,7 @@ fn known_answers_match_the_shared_file() {
         lateness_check(),
         copies_wanted(),
         spending_limit(),
+        look_check(),
         query_route(),
         table_change(),
         row_search(),

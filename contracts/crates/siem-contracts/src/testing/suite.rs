@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::{FaultTiming, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, MemorySecrets};
 use crate::interfaces::{
-    BlobStore, Clock, Disposition, Handler, Kv, KvKey, Message, Queue, Secrets,
+    BlobStore, Clock, Disposition, GroupCounts, Handler, Kv, KvKey, Message, Queue, RunningCounts,
+    Secrets,
 };
 use crate::{BlobPath, ErrorKind, Result, Timestamp};
 
@@ -119,6 +120,7 @@ pub struct AdapterTarget {
     pub blobs: Arc<dyn BlobStore>,
     pub queue: Arc<dyn Queue>,
     pub kv: Arc<dyn Kv>,
+    pub counts: Arc<dyn RunningCounts>,
     pub secrets: Arc<dyn Secrets>,
     pub clock: Arc<dyn Clock>,
     pub controls: Arc<dyn AdapterControls>,
@@ -131,6 +133,7 @@ impl Operations for AdapterTarget {
             ("blob", _) => self.call_blob(op, &args).await,
             ("queue", _) => self.call_queue(op, &args).await,
             ("kv", _) => self.call_kv(op, &args).await,
+            ("counts", "add") => self.add_counts(&args).await,
             _ => self.call_environment(op, &args).await,
         }
     }
@@ -271,6 +274,22 @@ impl AdapterTarget {
         }
     }
 
+    async fn add_counts(&self, args: &Value) -> Result<Value> {
+        let group = KvKey {
+            partition: arg(args, "partition"),
+            sort: arg(args, "sort"),
+        };
+        let [counting, completing, reports] = arg(args, "more");
+        let more = GroupCounts {
+            counting,
+            completing,
+            reports,
+        };
+        let keep_until: Timestamp = arg(args, "keep_until");
+        let counts = self.counts.add(&group, more, &keep_until).await?;
+        Ok(json!([counts.counting, counts.completing, counts.reports]))
+    }
+
     async fn call_environment(&self, op: &str, args: &Value) -> Result<Value> {
         match op {
             "secrets.get" => Ok(json!(self.secrets.get(&arg::<String>(args, "name")).await?)),
@@ -374,6 +393,7 @@ pub fn memory_target() -> AdapterTarget {
         blobs: controls.blobs.clone(),
         queue: controls.queue.clone(),
         kv: controls.kv.clone(),
+        counts: controls.kv.clone(),
         secrets: controls.secrets.clone(),
         clock: controls.clock.clone(),
         controls,
@@ -394,7 +414,7 @@ impl AdapterControls for MemoryControls {
         let faults = match operation.split_once('.').expect("an op like kv.get").0 {
             "blob" => &self.blobs.faults,
             "queue" => &self.queue.faults,
-            "kv" => &self.kv.faults,
+            "kv" | "counts" => &self.kv.faults,
             "secrets" => &self.secrets.faults,
             _ => panic!("cannot inject a fault into {operation}"),
         };

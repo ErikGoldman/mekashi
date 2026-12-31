@@ -1,11 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use siem_contracts::decisions::{self, EventRole};
+use siem_contracts::interfaces::{GroupCounts, KvKey};
 use siem_contracts::{Event, Result, TimeWindow, TraceId};
 
 use crate::fields::Fields;
 use crate::look::Windows;
-use crate::rule::{Earlier, Group, Rule};
+use crate::rule::{Group, Rule};
 
 /// Events that belong together for one rule, with at least one new event among them.
 pub(crate) struct Candidate {
@@ -13,6 +14,8 @@ pub(crate) struct Candidate {
     pub window: TimeWindow,
     /// The oldest first.
     pub events: Vec<(EventRole, Event)>,
+    /// Where the running counts of the group are, if it has some.
+    pub counts: Option<KvKey>,
 }
 
 impl Candidate {
@@ -33,15 +36,26 @@ pub(crate) async fn find_candidates(
 ) -> Result<Vec<Candidate>> {
     let new: Vec<_> = new.iter().map(|event| (Fields::of(event), event)).collect();
     let mut candidates = Vec::new();
-    for rule in &windows.rules.clone() {
-        let Some(after) = &rule.after else {
+    for (place, rule) in windows.rules.clone().iter().enumerate() {
+        if rule.after.is_none() {
             candidates.extend(single_events(rule, &new));
             continue;
-        };
-        for (window, groups) in changed_groups(rule, after, &new) {
+        }
+        for (window, changed) in changed_groups(rule, &new) {
+            let Some(to_read) = windows.groups_to_read(place, &window) else {
+                continue;
+            };
+            let groups = changed.into_keys().filter_map(|group| {
+                let counts = to_read.get(&group)?.clone();
+                Some((group, Some(counts)))
+            });
+            let groups: BTreeMap<_, _> = groups.collect();
+            if groups.is_empty() {
+                continue;
+            }
             let source_id = &rule.source_id;
             let events = windows.events_in(source_id, &window, trace_id).await?;
-            candidates.extend(events_of_groups(rule, after, &window, groups, events));
+            candidates.extend(events_of_groups(rule, &window, groups, events));
         }
     }
     Ok(candidates)
@@ -53,18 +67,19 @@ pub(crate) fn candidates_among(rule: &Rule, events: &[Event]) -> Vec<Candidate> 
         .iter()
         .map(|event| (Fields::of(event), event))
         .collect();
-    let Some(after) = &rule.after else {
+    if rule.after.is_none() {
         return single_events(rule, &fields);
-    };
+    }
     let mut by_window: BTreeMap<TimeWindow, Vec<Event>> = BTreeMap::new();
     for event in events {
         if let Some(window) = rule.window_of(&event.event_time) {
             by_window.entry(window).or_default().push(event.clone());
         }
     }
-    let changed = changed_groups(rule, after, &fields).into_iter();
+    let changed = changed_groups(rule, &fields).into_iter();
     let candidates = changed.flat_map(|(window, groups)| {
-        events_of_groups(rule, after, &window, groups, &by_window[&window])
+        let groups = groups.into_keys().map(|group| (group, None)).collect();
+        events_of_groups(rule, &window, groups, &by_window[&window])
     });
     candidates.collect()
 }
@@ -75,51 +90,51 @@ fn single_events(rule: &Rule, new: &[(Fields, &Event)]) -> Vec<Candidate> {
             events: vec![(rule.role_of(fields)?, (*event).clone())],
             window: rule.window_of(&event.event_time)?,
             rule: rule.clone(),
+            counts: None,
         })
     });
     candidates.collect()
 }
 
-/// Only a group with a new event can have a new match.
-fn changed_groups(
+/// Only a group with a new event can have a new match. Returns what is new in each.
+pub(crate) fn changed_groups(
     rule: &Rule,
-    after: &Earlier,
     new: &[(Fields, &Event)],
-) -> BTreeMap<TimeWindow, BTreeSet<Group>> {
-    let mut changed: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+) -> BTreeMap<TimeWindow, BTreeMap<Group, GroupCounts>> {
+    let mut changed: BTreeMap<_, BTreeMap<_, GroupCounts>> = BTreeMap::new();
     for (fields, event) in new {
-        if rule.role_of(fields).is_some()
-            && let Some(group) = after.group_of(fields)
+        if let Some(role) = rule.role_of(fields)
+            && let Some(group) = rule.group_of(fields)
             && let Some(window) = rule.window_of(&event.event_time)
         {
-            changed.entry(window).or_default().insert(group);
+            let groups = changed.entry(window).or_default();
+            let counts = groups.entry(group).or_default();
+            counts.counting += u64::from(role.counts());
+            counts.completing += u64::from(role.completes());
         }
     }
     changed
 }
 
-/// `stored` has all events of the window, the new ones too.
+/// `stored` has all events of these groups in the window, the new ones too.
 fn events_of_groups(
     rule: &Rule,
-    after: &Earlier,
     window: &TimeWindow,
-    groups: BTreeSet<Group>,
+    groups: BTreeMap<Group, Option<KvKey>>,
     stored: &[Event],
 ) -> Vec<Candidate> {
-    let mut found: BTreeMap<Group, Vec<_>> = groups
-        .into_iter()
-        .map(|group| (group, Vec::new()))
-        .collect();
+    let mut found: BTreeMap<Group, Vec<_>> = BTreeMap::new();
     for event in stored {
         let fields = Fields::of(event);
         if let Some(role) = rule.role_of(&fields)
-            && let Some(group) = after.group_of(&fields)
-            && let Some(events) = found.get_mut(&group)
+            && let Some(group) = rule.group_of(&fields)
+            && groups.contains_key(&group)
         {
-            events.push((role, event.clone()));
+            found.entry(group).or_default().push((role, event.clone()));
         }
     }
-    let candidates = found.into_values().map(|mut events| {
+    let candidates = groups.into_iter().map(|(group, counts)| {
+        let mut events = found.remove(&group).unwrap_or_default();
         events.sort_by(|(_, a), (_, b)| {
             (&a.event_time, &a.event_id).cmp(&(&b.event_time, &b.event_id))
         });
@@ -127,6 +142,7 @@ fn events_of_groups(
             rule: rule.clone(),
             window: window.clone(),
             events,
+            counts,
         }
     });
     candidates.collect()

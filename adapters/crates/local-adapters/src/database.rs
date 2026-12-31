@@ -28,6 +28,16 @@ const SCHEMA: &str = "
         expires_at INTEGER,
         PRIMARY KEY (partition, sort)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS group_counts (
+        partition TEXT NOT NULL,
+        sort TEXT NOT NULL,
+        counting INTEGER NOT NULL,
+        completing INTEGER NOT NULL,
+        reports INTEGER NOT NULL,
+        keep_until INTEGER NOT NULL,
+        PRIMARY KEY (partition, sort)
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS group_counts_by_end ON group_counts (keep_until);
     CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 

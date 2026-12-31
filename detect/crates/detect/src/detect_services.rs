@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use async_trait::async_trait;
 use siem_contracts::decisions::{Detecting, DetectingCall, DetectingReply, Services};
-use siem_contracts::interfaces::{Message, Queue};
+use siem_contracts::interfaces::{KvKey, Message, Queue};
 use siem_contracts::{
     BatchCommitted, Event, Id, InterfaceError, Sha256, Signal, Stage, StageStat, TimeWindow,
     Timestamp,
@@ -10,6 +10,7 @@ use siem_contracts::{
 
 use crate::Detector;
 use crate::candidates::{Candidate, find_candidates};
+use crate::group_counter::GroupCounter;
 use crate::look::{Look, LookError, Named};
 use crate::signals::{alert, entity_rows, signal, version_1};
 
@@ -27,6 +28,8 @@ struct Current {
     candidates: Vec<Candidate>,
     /// The signals that Scoring knows of.
     found: HashSet<Sha256>,
+    /// The candidates that these signals are about.
+    matching: BTreeSet<usize>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,14 +83,15 @@ impl<'a> DetectServices<'a> {
             .look
             .named(message.ok_or(ServiceError::Unknown)?)
             .await?;
-        let windows = self.look.windows().await?;
         let trace_id = &named.committed.trace_id;
+        let windows = self.look.windows(trace_id).await?;
         let candidates = find_candidates(windows, &named.events, trace_id).await?;
         let questions = candidates.iter().map(Candidate::question).collect();
         self.current = Some(Current {
             named,
             candidates,
             found: HashSet::new(),
+            matching: BTreeSet::new(),
         });
         Ok(DetectingReply::Candidates(questions))
     }
@@ -103,6 +107,7 @@ impl<'a> DetectServices<'a> {
         send(&*self.detector.signals, &signal).await?;
         let current = self.current.as_mut().ok_or(ServiceError::Unknown)?;
         current.found.insert(signal.signal_id);
+        current.matching.insert(candidate as usize);
         Ok(())
     }
 
@@ -116,8 +121,15 @@ impl<'a> DetectServices<'a> {
         Ok(())
     }
 
+    /// The program asks for it only when everybody knows of all matches.
     async fn count(&self) -> Result<(), ServiceError> {
-        match self.current()?.stat() {
+        let current = self.current()?;
+        let counter = GroupCounter {
+            detector: self.detector,
+            trace_id: &current.named.committed.trace_id,
+        };
+        counter.note_that_all_know(current.known_groups()).await?;
+        match current.stat() {
             Some(stat) => send(&*self.detector.stats, &stat).await,
             None => Ok(()),
         }
@@ -129,6 +141,12 @@ impl<'a> DetectServices<'a> {
 }
 
 impl Current {
+    fn known_groups(&self) -> Vec<(&KvKey, &TimeWindow)> {
+        let matching = self.matching.iter().map(|place| &self.candidates[*place]);
+        let groups = matching.filter_map(|it| Some((it.counts.as_ref()?, &it.window)));
+        groups.collect()
+    }
+
     fn signal(&self, candidate: u32, last: u64) -> Result<(&Candidate, Signal), ServiceError> {
         let candidate = self.candidates.get(candidate as usize);
         let candidate = candidate.ok_or(ServiceError::Unknown)?;

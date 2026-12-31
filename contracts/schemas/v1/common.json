@@ -56,7 +56,7 @@
     "Stage": {
       "description": "The part of the pipeline that did the work or spent the money.",
       "type": "string",
-      "enum": ["ingest", "parse", "parser_repair", "store", "detect", "source_health", "score", "investigate", "console"]
+      "enum": ["ingest", "parse", "parser_repair", "store", "detect", "running_counts", "source_health", "score", "investigate", "console"]
     },
     "EntityType": {
       "description": "Type of an entity, such as ip, hostname or user. Users can add their own types.",

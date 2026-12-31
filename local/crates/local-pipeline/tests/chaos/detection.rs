@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use detect::{Arrivals, EventFilter, Rule, StoredEvents, StoredObject};
+use detect::{
+    Arrivals, EventFilter, Rule, RuleBook, StoredEvents, StoredObject, rules_were_first_read_at,
+};
 use parsers::read_events;
 use serde_json::json;
 use siem_contracts::identity::signal_id;
@@ -19,6 +21,7 @@ use storage::testing::MemoryTables;
 use crate::{MINUTE_MS, World};
 
 const AT_LEAST: usize = 2;
+const COUNTING_RULES: [&str; 2] = ["after_failures", "many_logins"];
 const USERS: [&str; 3] = ["alice", "bob", "carol"];
 
 /// Hides second copies, as the view of the real tables does.
@@ -92,6 +95,18 @@ impl StoredEvents for EventsInMemory {
             event.source_id == *source_id && *time >= window.start && *time < window.end
         });
         Ok(inside.collect())
+    }
+
+    async fn newest_since(
+        &self,
+        source_id: &SourceId,
+        since: &Timestamp,
+        _: &TraceId,
+    ) -> Result<Option<Timestamp>> {
+        let events = self.all().await?.into_iter();
+        let own = events.filter(|event| event.source_id == *source_id);
+        let times = own.map(|event| event.event_time);
+        Ok(times.filter(|time| time >= since).max())
     }
 }
 
@@ -168,6 +183,16 @@ pub fn chaos_rules() -> Vec<Rule> {
     rules.into()
 }
 
+pub async fn count_every_log(world: &World) {
+    let rules = RuleBook {
+        kv: world.kv.clone(),
+        starter: chaos_rules(),
+    };
+    let before_all_logs = "2026-01-01T00:00:00.000Z".parse().unwrap();
+    let first_read = rules_were_first_read_at(&rules, &before_all_logs).await;
+    first_read.unwrap();
+}
+
 /// The number is the port, which is how a check finds the log again. Each day gives a user another group.
 pub fn login_line(number: u64, random: &mut fastrand::Rng) -> String {
     let user = random.choice(USERS).unwrap();
@@ -191,7 +216,7 @@ pub async fn check_detection(world: &World) {
     let missing: Vec<_> = expected
         .iter()
         .filter(|(signal_id, group)| {
-            !told.contains(*signal_id) && !was_reported_before_a_log_moved(group, &signals, &events)
+            !told.contains(*signal_id) && !has_another_match(group, &signals, &events)
         })
         .collect();
     assert!(missing.is_empty(), "Scoring never heard of {missing:?}");
@@ -249,29 +274,20 @@ struct Group {
     window: TimeWindow,
 }
 
-/// `core/detection_seam` promises only that each group with a match is reported. If a newer parser takes an event of the
-/// reported match out of the window, those that remain can be another match, and nobody looks at them again.
-fn was_reported_before_a_log_moved(group: &Group, signals: &[Signal], events: &[Event]) -> bool {
-    let is_of_user = |event: &&Event| {
-        event
-            .ocsf
-            .extra
-            .get("user")
-            .is_some_and(|user| user["name"] == group.user)
+/// `core/detection_seam` promises only that each group with a match is reported. After that nobody reads it again, though
+/// a late log can make its first match another one.
+fn has_another_match(group: &Group, signals: &[Signal], events: &[Event]) -> bool {
+    let is_of_user = |id: &Sha256| {
+        let event = events.iter().find(|event| event.event_id == *id);
+        let user = event.and_then(|event| event.ocsf.extra.get("user"));
+        user.is_some_and(|user| user["name"] == group.user)
     };
-    let of_user: Vec<&Event> = events.iter().filter(|event| is_of_user(event)).collect();
-    let current = |id: &Sha256| of_user.iter().find(|event| event.event_id == *id);
-    let has_moved = |id: &Sha256| {
-        !current(id).is_some_and(|event| {
-            event.event_time >= group.window.start && event.event_time < group.window.end
+    COUNTING_RULES.contains(&group.rule_id)
+        && signals.iter().any(|signal| {
+            *signal.rule_id == *group.rule_id
+                && signal.window == group.window
+                && signal.event_ids.iter().any(is_of_user)
         })
-    };
-    signals.iter().any(|signal| {
-        *signal.rule_id == *group.rule_id
-            && signal.window == group.window
-            && signal.event_ids.iter().any(|id| current(id).is_some())
-            && signal.event_ids.iter().any(has_moved)
-    })
 }
 
 fn ids<'a>(ids: impl Iterator<Item = &'a str>) -> BTreeSet<String> {

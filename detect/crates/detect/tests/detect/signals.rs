@@ -7,17 +7,25 @@ use decision_programs::{ProgramClient, built_programs};
 use detect::{Detector, EventFilter, Rule, RuleBook, StoredEvents, StoredObject, starter_rules};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use siem_contracts::decisions::Detecting;
-use siem_contracts::interfaces::{Disposition, Handler, Message};
-use siem_contracts::testing::{FaultTiming, Faulty, ManualClock, MemoryKv, MemoryQueue};
+use siem_contracts::decisions::{
+    DecisionProgram, Detecting, LookCheck, LookDecision, LookFacts, ProgramFailure,
+};
+use siem_contracts::interfaces::{
+    Disposition, GroupCounts, Handler, KvKey, Message, RunningCounts,
+};
+use siem_contracts::testing::{
+    FaultTiming, Faulty, ManualClock, MemoryKv, MemoryQueue, test_editor,
+};
 use siem_contracts::{
-    Alert, ErrorKind, Event, Id, Result, Signal, SignalEntity, SourceId, StageStat, TimeWindow,
-    Timestamp, TraceId,
+    Alert, ErrorKind, Event, Id, InterfaceError, Result, Signal, SignalEntity, SourceId, StageStat,
+    TimeWindow, Timestamp, TraceId,
 };
 
 use crate::sent;
 
 const NOW: &str = "2026-02-01T00:00:00.000Z";
+/// Before the events of `login`.
+const THAT_MORNING: &str = "2026-01-15T10:00:00.000Z";
 
 macro_rules! golden {
     ($file:literal) => {
@@ -91,6 +99,18 @@ impl StoredEvents for Events {
         });
         Ok(inside.cloned().collect())
     }
+
+    async fn newest_since(
+        &self,
+        source_id: &SourceId,
+        since: &Timestamp,
+        _: &TraceId,
+    ) -> Result<Option<Timestamp>> {
+        let events = self.stored.lock().unwrap();
+        let own = events.iter().filter(|it| it.source_id == *source_id);
+        let times = own.map(|event| event.event_time.clone());
+        Ok(times.filter(|time| time >= since).max())
+    }
 }
 
 pub struct Detection {
@@ -101,16 +121,39 @@ pub struct Detection {
     entity_rows: Arc<MemoryQueue>,
     stats: Arc<MemoryQueue>,
     pub kv: Arc<MemoryKv>,
+    clock: Arc<ManualClock>,
     pub detector: Detector,
 }
 
 impl Detection {
     fn with_rules(starter: Vec<Rule>) -> Self {
+        Self::starting_at(NOW, starter)
+    }
+
+    /// Has counted all events of `login`, so it reads only groups with enough of them.
+    async fn that_counts() -> Self {
+        let detection = Self::starting_at(THAT_MORNING, starter_rules());
+        for user in ["somebody", "else"] {
+            let mut early = login(0, user, false);
+            early.event_time = THAT_MORNING.parse().unwrap();
+            detection.commit(vec![early.clone()]);
+            detection.detect(&early.raw_object_id).await;
+        }
+        detection.events.inner().reads.lock().unwrap().clear();
+        detection
+    }
+
+    fn reads_of_windows(&self) -> usize {
+        let reads = self.events.inner().reads.lock().unwrap();
+        reads.iter().filter(|read| read.ends_with('Z')).count()
+    }
+
+    fn starting_at(now: &str, starter: Vec<Rule>) -> Self {
         let events = Arc::new(Faulty::new(Arc::<Events>::default()));
         let queue = Arc::<MemoryQueue>::default;
         let (alerts, signals, signal_rows, entity_rows, stats) =
             (queue(), queue(), queue(), queue(), queue());
-        let clock = Arc::new(ManualClock::starting_at(&NOW.parse().unwrap()));
+        let clock = Arc::new(ManualClock::starting_at(&now.parse().unwrap()));
         let kv = Arc::new(MemoryKv::new(clock.clone()));
         let detector = Detector {
             events: events.clone(),
@@ -119,12 +162,17 @@ impl Detection {
                 starter,
             },
             alerts: alerts.clone(),
+            counts: kv.clone(),
             signals: signals.clone(),
             signal_rows: signal_rows.clone(),
             entity_rows: entity_rows.clone(),
             stats: stats.clone(),
-            clock,
+            clock: clock.clone(),
             program: detecting_program(),
+            look_check: Arc::new(ProgramClient::of_decision(
+                &built_programs(),
+                Duration::from_secs(20),
+            )),
         };
         Self {
             events,
@@ -134,6 +182,7 @@ impl Detection {
             entity_rows,
             stats,
             kv,
+            clock,
             detector,
         }
     }
@@ -272,8 +321,12 @@ fn the_golden_rules_are_starter_rules() {
 async fn a_match_across_raw_objects_is_found_by_whichever_comes_last() {
     let mut events = failures(0..5, "alice");
     events.push(login(9, "alice", true));
-    for last in 0..events.len() {
-        let detection = Detection::new();
+    let detections = (0..events.len()).flat_map(|last| [(last, true), (last, false)]);
+    for (last, counts) in detections {
+        let detection = match counts {
+            true => Detection::that_counts().await,
+            false => Detection::new(),
+        };
         let mut order = events.clone();
         let late = order.remove(last);
         for event in order.into_iter().chain([late]) {
@@ -282,7 +335,7 @@ async fn a_match_across_raw_objects_is_found_by_whichever_comes_last() {
             detection.detect(&raw_object_id).await;
         }
         let signals: Vec<Signal> = sent(&detection.signals).await;
-        assert_eq!(signals.len(), 1, "with {last} as the last one");
+        assert_eq!(ids(&signals).len(), 1, "with {last} as the last one");
         assert_eq!(signals[0].event_ids.len(), 6);
     }
 }
@@ -338,6 +391,207 @@ async fn many_events_of_one_kind_are_one_signal() {
             assert_eq!(signal.event_ids.len(), 10);
         }
     }
+}
+
+async fn detect_one_by_one(detection: &Detection, events: &[Event]) {
+    for event in events {
+        detection.commit(vec![event.clone()]);
+        let disposition = detection.detect(&event.raw_object_id).await;
+        assert_eq!(disposition.succeeded, ["m"]);
+    }
+}
+
+#[tokio::test]
+async fn a_group_is_read_only_if_it_can_have_a_new_match() {
+    let detection = Detection::that_counts().await;
+    // Both rules need more, and nobody logs in.
+    detect_one_by_one(&detection, &failures(0..8, "alice")).await;
+    assert_eq!(detection.reads_of_windows(), 0);
+    detect_one_by_one(&detection, &failures(10..18, "bob")).await;
+    // Two rules look at each address, and it is the same one for both users.
+    let read = detection.reads_of_windows();
+    assert!(read <= 2, "{read} reads for one match");
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].rule_id.as_str(), "ssh_many_failed_logins");
+    // However long it goes on.
+    detect_one_by_one(&detection, &failures(20..60, "carol")).await;
+    assert_eq!(detection.reads_of_windows(), read);
+    assert_eq!(detection.signals.waiting(), 0);
+}
+
+#[tokio::test]
+async fn a_rule_that_was_off_finds_what_nobody_counted() {
+    let detection = Detection::that_counts().await;
+    let editor = test_editor(&*detection.kv, &*detection.clock);
+    let rule_id: Id = "ssh_many_failed_logins".parse().unwrap();
+    let rules = &detection.detector.rules;
+    let failures = failures(0..10, "alice");
+    detect_one_by_one(&detection, &failures[..3]).await;
+    rules.switch(&editor, &rule_id, false).await.unwrap();
+    detect_one_by_one(&detection, &failures[3..9]).await;
+    detection.clock.advance_ms(1);
+    rules.switch(&editor, &rule_id, true).await.unwrap();
+    detect_one_by_one(&detection, &failures[9..]).await;
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!(signals.len(), 1);
+    assert_eq!(signals[0].event_ids.len(), 10);
+}
+
+#[tokio::test]
+async fn a_count_that_fails_hides_no_match() {
+    for (operation, timing) in [
+        ("counts.add", FaultTiming::Before),
+        ("counts.add", FaultTiming::After),
+    ] {
+        for failing in 0..10 {
+            let detection = Detection::that_counts().await;
+            for (place, event) in failures(0..10, "alice").into_iter().enumerate() {
+                detection.commit(vec![event.clone()]);
+                if place == failing {
+                    let faults = &detection.kv.faults;
+                    faults.fail_next(operation, ErrorKind::Retryable, timing);
+                    assert_eq!(detection.detect(&event.raw_object_id).await.retry, ["m"]);
+                }
+                let disposition = detection.detect(&event.raw_object_id).await;
+                assert_eq!(disposition.succeeded, ["m"]);
+            }
+            let signals: Vec<Signal> = sent(&detection.signals).await;
+            assert_eq!(ids(&signals).len(), 1, "{timing:?} at {failing}");
+        }
+    }
+}
+
+/// Fails when the detector notes that everybody knows of a match.
+struct FailsToNote {
+    counts: Arc<MemoryKv>,
+    failures_left: Mutex<u32>,
+}
+
+#[async_trait]
+impl RunningCounts for FailsToNote {
+    async fn add(
+        &self,
+        group: &KvKey,
+        more: GroupCounts,
+        keep_until: &Timestamp,
+    ) -> Result<GroupCounts> {
+        if more.reports > 0 {
+            let mut left = self.failures_left.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(InterfaceError::new(ErrorKind::Retryable, "not noted"));
+            }
+        }
+        self.counts.add(group, more, keep_until).await
+    }
+}
+
+#[tokio::test]
+async fn a_match_is_told_again_until_that_is_noted() {
+    let mut detection = Detection::that_counts().await;
+    detection.detector.counts = Arc::new(FailsToNote {
+        counts: detection.kv.clone(),
+        failures_left: Mutex::new(2),
+    });
+    let mut failures = failures(0..10, "alice");
+    let last = failures.pop().unwrap();
+    detect_one_by_one(&detection, &failures).await;
+    assert_eq!(detection.signals.waiting(), 0);
+    detection.commit(vec![last.clone()]);
+    for times_told in 1..=2 {
+        assert_eq!(detection.detect(&last.raw_object_id).await.retry, ["m"]);
+        assert_eq!(detection.signals.waiting(), times_told);
+    }
+    let disposition = detection.detect(&last.raw_object_id).await;
+    assert_eq!(disposition.succeeded, ["m"]);
+    let told: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!((told.len(), ids(&told).len()), (3, 1));
+    // By now it is noted.
+    let disposition = detection.detect(&last.raw_object_id).await;
+    assert_eq!(disposition.succeeded, ["m"]);
+    assert_eq!(detection.signals.waiting(), 0);
+}
+
+struct Stopped;
+
+#[async_trait]
+impl DecisionProgram<LookCheck> for Stopped {
+    async fn ask(&self, _: &LookFacts) -> std::result::Result<LookDecision, ProgramFailure> {
+        Err(ProgramFailure::Stopped)
+    }
+}
+
+#[tokio::test]
+async fn if_nobody_says_what_to_read_everything_is_read() {
+    let mut detection = Detection::that_counts().await;
+    detection.detector.look_check = Arc::new(Stopped);
+    detect_one_by_one(&detection, &failures(0..10, "alice")).await;
+    assert!(detection.reads_of_windows() >= 10);
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!(signals.len(), 1);
+}
+
+#[tokio::test]
+async fn an_event_that_two_raw_objects_have_counts_once_in_a_batch() {
+    let detection = Detection::that_counts().await;
+    let again = |event: &Event| Event {
+        raw_object_id: format!("again-{}", event.raw_object_id.as_str())
+            .parse()
+            .unwrap(),
+        ..event.clone()
+    };
+    let failures = failures(0..8, "alice");
+    let copies = failures.iter().map(again);
+    let events: Vec<Event> = failures.iter().cloned().chain(copies).collect();
+    detection.commit(events.clone());
+    let messages = events.iter().map(|event| Message {
+        message_id: event.raw_object_id.to_string(),
+        body: Detection::committed(&event.raw_object_id).to_string(),
+        attempt: 1,
+    });
+    let messages: Vec<_> = messages.collect();
+    let disposition = detection.detector.handle(&messages).await;
+    assert_eq!(disposition.succeeded.len(), 16);
+    assert_eq!(detection.reads_of_windows(), 0);
+}
+
+/// The database has deleted the counts by then, and the new ones start at 0.
+#[tokio::test]
+async fn a_very_late_log_completes_a_match_whose_counts_are_gone() {
+    let detection = Detection::that_counts().await;
+    let failures = failures(0..10, "alice");
+    detect_one_by_one(&detection, &failures[..9]).await;
+    detection.clock.advance_ms(11 * 24 * 60 * 60 * 1000);
+    detect_one_by_one(&detection, &failures[9..]).await;
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    assert_eq!(signals.len(), 1);
+}
+
+#[tokio::test]
+async fn a_match_of_one_rule_hides_no_match_of_another() {
+    let rule = |rule_id: &str, at_least: u32| {
+        let failed = json!({ "fields": { "class_uid": 3002, "status_id": 2 } });
+        let rule = json!({
+            "rule_id": rule_id, "rule_version": 1, "title": "Failed logins", "source_id": "syslog",
+            "severity": "low", "mandatory_alert": false, "window_seconds": 3600, "match": failed,
+            "after": { "at_least": at_least, "match": failed, "same": [["user.name"]] },
+        });
+        Rule::from_json(&rule.to_string()).unwrap()
+    };
+    let detection = Detection::starting_at(THAT_MORNING, vec![rule("few", 2), rule("many", 5)]);
+    let mut events = failures(0..10, "alice");
+    // The next hour is another window.
+    events.extend(failures(3600..3610, "alice"));
+    detect_one_by_one(&detection, &events).await;
+    let signals: Vec<Signal> = sent(&detection.signals).await;
+    let mut found: Vec<_> = signals
+        .iter()
+        .map(|it| (&*it.rule_id, &it.window))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found.len(), 4);
 }
 
 /// Each message is named by its raw object.

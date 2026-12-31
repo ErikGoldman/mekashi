@@ -57,6 +57,14 @@ pub trait StoredEvents: Send + Sync {
         filter: &EventFilter,
         trace_id: &TraceId,
     ) -> Result<Vec<Event>>;
+
+    /// The time of the newest event that is not older than `since`.
+    async fn newest_since(
+        &self,
+        source_id: &SourceId,
+        since: &Timestamp,
+        trace_id: &TraceId,
+    ) -> Result<Option<Timestamp>>;
 }
 
 #[async_trait]
@@ -213,6 +221,34 @@ impl StoredEvents for QueriedEvents {
         };
         self.all_rows(EVENTS_PER_QUERY, sql, read_event, scope)
             .await
+    }
+
+    async fn newest_since(
+        &self,
+        source_id: &SourceId,
+        since: &Timestamp,
+        trace_id: &TraceId,
+    ) -> Result<Option<Timestamp>> {
+        let sql = format!(
+            "SELECT max(event_time) FROM stored_events
+             WHERE source_id = {} AND event_time >= {}::TIMESTAMPTZ",
+            quoted(source_id),
+            quoted(since)
+        );
+        let window = TimeWindow {
+            start: since.clone(),
+            end: END_OF_TIME.parse().expect("it is a time"),
+        };
+        let scope = Scope {
+            window: Some(&window),
+            source_id: Some(source_id),
+            trace_id,
+        };
+        let (_, rows) = self.run(sql, scope).await?;
+        let newest = rows.into_iter().flatten().next().unwrap_or_default();
+        serde_json::from_value(newest).map_err(|error| {
+            InterfaceError::new(ErrorKind::Permanent, format!("not a time: {error}"))
+        })
     }
 }
 
@@ -593,6 +629,16 @@ impl<T: StoredEvents> StoredEvents for siem_contracts::testing::Faulty<T> {
     ) -> Result<Vec<Event>> {
         let work = self.inner().in_window(source_id, window, filter, trace_id);
         self.faults.around("events.in_window", work).await
+    }
+
+    async fn newest_since(
+        &self,
+        source_id: &SourceId,
+        since: &Timestamp,
+        trace_id: &TraceId,
+    ) -> Result<Option<Timestamp>> {
+        let work = self.inner().newest_since(source_id, since, trace_id);
+        self.faults.around("events.newest_since", work).await
     }
 }
 

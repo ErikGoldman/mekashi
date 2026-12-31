@@ -172,6 +172,30 @@ pub trait Kv: Send + Sync {
     async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>>;
 }
 
+/// How many events of a group a rule has seen, and what became of them. A group is what the rule looks at together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupCounts {
+    /// That count towards the least number.
+    pub counting: u64,
+    /// That can complete a match.
+    pub completing: u64,
+    /// How often a detector noted that everybody knows of the match.
+    pub reports: u64,
+}
+
+/// Lets detectors that work at the same time add up what each of them finds.
+#[async_trait]
+pub trait RunningCounts: Send + Sync {
+    /// Adds in one step, and returns the new counts. They are kept until `keep_until` at least. After an error they
+    /// can have been added all the same, so a retry can make them too high, but never too low.
+    async fn add(
+        &self,
+        group: &KvKey,
+        more: GroupCounts,
+        keep_until: &Timestamp,
+    ) -> Result<GroupCounts>;
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AmountOfWork {
     pub waiting: u64,

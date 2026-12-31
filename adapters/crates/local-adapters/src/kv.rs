@@ -1,6 +1,8 @@
 use async_trait::async_trait;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
-use siem_contracts::interfaces::{Kv, KvKey, KvPage, KvRecord, require_small_value};
+use siem_contracts::interfaces::{
+    GroupCounts, Kv, KvKey, KvPage, KvRecord, RunningCounts, require_small_value,
+};
 use siem_contracts::{ErrorKind, InterfaceError, Result, Timestamp};
 use uuid::Uuid;
 
@@ -143,6 +145,61 @@ impl Kv for LocalKv {
             })
             .await
     }
+}
+
+/// Each change deletes those that nobody needs any more.
+#[async_trait]
+impl RunningCounts for LocalKv {
+    async fn add(
+        &self,
+        group: &KvKey,
+        more: GroupCounts,
+        keep_until: &Timestamp,
+    ) -> Result<GroupCounts> {
+        group.require_valid()?;
+        let group = group.clone();
+        let keep_until = unix_ms(keep_until)?;
+        self.database
+            .transact(move |transaction, now| {
+                transaction
+                    .execute("DELETE FROM group_counts WHERE keep_until <= ?1", [now])
+                    .map_err(interface_error)?;
+                transaction
+                    .query_row(
+                        "INSERT INTO group_counts (partition, sort, counting, completing, reports, keep_until)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                         ON CONFLICT DO UPDATE SET
+                             counting = counting + excluded.counting,
+                             completing = completing + excluded.completing,
+                             reports = reports + excluded.reports,
+                             keep_until = excluded.keep_until
+                         RETURNING counting, completing, reports",
+                        params![
+                            group.partition,
+                            group.sort,
+                            to_integer(more.counting)?,
+                            to_integer(more.completing)?,
+                            to_integer(more.reports)?,
+                            keep_until
+                        ],
+                        |row| {
+                            Ok(GroupCounts {
+                                counting: row.get::<_, i64>(0)?.unsigned_abs(),
+                                completing: row.get::<_, i64>(1)?.unsigned_abs(),
+                                reports: row.get::<_, i64>(2)?.unsigned_abs(),
+                            })
+                        },
+                    )
+                    .map_err(interface_error)
+            })
+            .await
+    }
+}
+
+/// SQLite has no larger numbers.
+fn to_integer(count: u64) -> Result<i64> {
+    i64::try_from(count)
+        .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))
 }
 
 fn find(transaction: &Transaction, key: &KvKey, now: i64) -> Result<Option<KvRecord>> {

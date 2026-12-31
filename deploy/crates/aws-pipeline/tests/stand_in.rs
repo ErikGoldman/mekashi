@@ -28,6 +28,7 @@ use tempfile::TempDir;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_aws-pipeline");
 const NAME: &str = "siem-test";
+const COUNTS_TABLE: &str = "siem-test-counts";
 const QUEUE_PREFIX: &str = "siem_";
 const TIME_LIMIT: Duration = Duration::from_secs(180);
 
@@ -49,10 +50,13 @@ impl RunningProgram {
     }
 
     fn pipeline(url: &str, settings: &AwsSettings) -> Self {
+        let price = settings.microusd_per_million_counts.to_string();
         let others = [
             ("SIEM_SECRET_PREFIX", settings.secret_prefix.as_ref()),
             ("SIEM_STORAGE_WORKER", settings.storage_worker.as_os_str()),
             ("SIEM_PROGRAMS", settings.programs.as_os_str()),
+            ("SIEM_COUNTS_TABLE", settings.counts_table.as_ref()),
+            ("SIEM_MICROUSD_PER_MILLION_COUNTS", price.as_ref()),
         ];
         Self::start(url, "run", &settings.places, &others)
     }
@@ -140,6 +144,8 @@ fn settings(storage_worker: PathBuf) -> AwsSettings {
         secret_prefix: "siem/".to_owned(),
         storage_worker,
         programs: built_programs(),
+        counts_table: COUNTS_TABLE.to_owned(),
+        microusd_per_million_counts: 625_000,
     }
 }
 
@@ -188,6 +194,7 @@ async fn logs_and_silence_become_signals() {
     create_bucket(&config, NAME).await;
     create_database(&config).await;
     create_table(&config, NAME).await;
+    create_table(&config, COUNTS_TABLE).await;
     for name in Queues::new(str::to_owned).all() {
         create_queue(&config, &format!("{QUEUE_PREFIX}{name}")).await;
     }

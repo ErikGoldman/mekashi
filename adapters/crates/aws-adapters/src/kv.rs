@@ -4,8 +4,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::config::retry::RetryConfig;
-use aws_sdk_dynamodb::types::{AttributeValue, KeysAndAttributes};
-use siem_contracts::interfaces::{Clock, Kv, KvKey, KvPage, KvRecord, require_small_value};
+use aws_sdk_dynamodb::types::{AttributeValue, KeysAndAttributes, ReturnValue};
+use siem_contracts::interfaces::{
+    Clock, GroupCounts, Kv, KvKey, KvPage, KvRecord, RunningCounts, require_small_value,
+};
 use siem_contracts::{ErrorKind, InterfaceError, Result, Timestamp};
 use uuid::Uuid;
 
@@ -24,6 +26,10 @@ const VERSION: &str = "version";
 const EXPIRES_AT: &str = "expires_at";
 /// In seconds. The table's time-to-live setting names it. DynamoDB removes the record days later.
 const REMOVE_AT: &str = "remove_at";
+
+const COUNTING: &str = "counting";
+const COMPLETING: &str = "completing";
+const REPORTS: &str = "reports";
 
 const IS_LIVE: &str = "(attribute_not_exists(#expires_at) OR #expires_at > :now)";
 
@@ -154,6 +160,41 @@ impl Kv for DynamoKv {
     }
 }
 
+#[async_trait]
+impl RunningCounts for DynamoKv {
+    async fn add(
+        &self,
+        group: &KvKey,
+        more: GroupCounts,
+        keep_until: &Timestamp,
+    ) -> Result<GroupCounts> {
+        group.require_valid()?;
+        let added = self
+            .client
+            .update_item()
+            .table_name(&self.table)
+            .set_key(Some(key_item(group)))
+            .update_expression(format!(
+                "SET {REMOVE_AT} = :remove_at \
+                 ADD {COUNTING} :counting, {COMPLETING} :completing, {REPORTS} :reports"
+            ))
+            .expression_attribute_values(":remove_at", number(remove_at(unix_ms(keep_until)?)))
+            .expression_attribute_values(":counting", count(more.counting))
+            .expression_attribute_values(":completing", count(more.completing))
+            .expression_attribute_values(":reports", count(more.reports))
+            .return_values(ReturnValue::AllNew)
+            .send()
+            .await
+            .map_err(interface_error)?;
+        let item = added.attributes.unwrap_or_default();
+        Ok(GroupCounts {
+            counting: count_field(&item, COUNTING)?,
+            completing: count_field(&item, COMPLETING)?,
+            reports: count_field(&item, REPORTS)?,
+        })
+    }
+}
+
 impl DynamoKv {
     async fn write_if(
         &self,
@@ -173,7 +214,7 @@ impl DynamoKv {
         if let Some(expires_at) = expires_at {
             let expires_at = unix_ms(expires_at)?;
             item.insert(EXPIRES_AT.into(), number(expires_at));
-            item.insert(REMOVE_AT.into(), number(expires_at.div_euclid(1_000) + 1));
+            item.insert(REMOVE_AT.into(), number(remove_at(expires_at)));
         }
         let own = |(name, field): (&str, &str)| (name.to_owned(), field.to_owned());
         let names = names
@@ -262,11 +303,19 @@ fn unix_ms(time: &Timestamp) -> Result<i64> {
     time.unix_ms().map_err(|error| permanent(error.to_string()))
 }
 
+fn remove_at(expires_at_ms: i64) -> i64 {
+    expires_at_ms.div_euclid(1_000) + 1
+}
+
 fn text(value: &str) -> AttributeValue {
     AttributeValue::S(value.to_owned())
 }
 
 fn number(value: i64) -> AttributeValue {
+    AttributeValue::N(value.to_string())
+}
+
+fn count(value: u64) -> AttributeValue {
     AttributeValue::N(value.to_string())
 }
 
@@ -292,6 +341,12 @@ fn text_field(item: &Item, name: &str) -> Result<String> {
     item.get(name)
         .and_then(|value| value.as_s().ok())
         .cloned()
+        .ok_or_else(|| damaged(name))
+}
+
+fn count_field(item: &Item, name: &str) -> Result<u64> {
+    item.get(name)
+        .and_then(|value| value.as_n().ok()?.parse().ok())
         .ok_or_else(|| damaged(name))
 }
 

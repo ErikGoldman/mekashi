@@ -9,8 +9,8 @@ use crate::decisions::{
     StageProgram,
 };
 use crate::interfaces::{
-    BlobPage, BlobStore, Kv, KvKey, KvPage, KvRecord, ModelGateway, QueryEngine, Queue, Secrets,
-    SendFailure, Webhooks,
+    BlobPage, BlobStore, GroupCounts, Kv, KvKey, KvPage, KvRecord, ModelGateway, QueryEngine,
+    Queue, RunningCounts, Secrets, SendFailure, Webhooks,
 };
 use crate::{
     BlobPath, Id, ModelOutcome, ModelRequest, QueryEstimate, QueryPage, QueryRequest, QueryStatus,
@@ -120,6 +120,19 @@ impl<T: QueryEngine> QueryEngine for Faulty<T> {
     async fn cancel(&self, query_id: &Id) -> Result<()> {
         let work = self.inner.cancel(query_id);
         self.faults.around("query.cancel", work).await
+    }
+}
+
+#[async_trait]
+impl<T: RunningCounts> RunningCounts for Faulty<T> {
+    async fn add(
+        &self,
+        group: &KvKey,
+        more: GroupCounts,
+        keep_until: &Timestamp,
+    ) -> Result<GroupCounts> {
+        let work = self.inner.add(group, more, keep_until);
+        self.faults.around("counts.add", work).await
     }
 }
 

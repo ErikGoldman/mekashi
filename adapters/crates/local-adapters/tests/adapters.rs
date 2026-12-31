@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use local_adapters::{
     LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, LocalSecrets, MessageState, QueueSettings,
 };
-use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
+use siem_contracts::interfaces::{
+    BlobStore, Disposition, GroupCounts, Handler, Kv, KvKey, Message, Queue, RunningCounts,
+};
 use siem_contracts::testing::suite::{
     ADAPTER_SCENARIOS, AdapterControls, AdapterTarget, run_scenarios,
 };
@@ -55,6 +57,37 @@ async fn local_adapters_pass_the_adapter_scenarios() {
     run_scenarios(ADAPTER_SCENARIOS, local_target).await;
 }
 
+#[tokio::test]
+async fn counts_that_nobody_needs_are_deleted() {
+    let local = Local::new();
+    let kv = LocalKv {
+        database: local.database.clone(),
+    };
+    let add_one = async |sort: &str, keep_until: &str| {
+        let group = KvKey {
+            partition: "p".into(),
+            sort: sort.into(),
+        };
+        let one = GroupCounts {
+            counting: 1,
+            ..GroupCounts::default()
+        };
+        let keep_until = keep_until.parse().unwrap();
+        kv.add(&group, one, &keep_until).await.unwrap().counting
+    };
+    assert_eq!(add_one("a", "2026-01-02T00:00:00.000Z").await, 1);
+    assert_eq!(add_one("b", "2026-01-02T00:00:00.000Z").await, 1);
+    // A later change keeps it longer.
+    assert_eq!(add_one("b", "2026-01-04T00:00:00.000Z").await, 2);
+    local.clock.advance_ms(2 * 24 * 60 * 60 * 1000);
+    assert_eq!(add_one("b", "2026-01-05T00:00:00.000Z").await, 3);
+    let database = rusqlite::Connection::open(local.folder.path().join("db")).unwrap();
+    let left = database.query_row("SELECT count(*) FROM group_counts", [], |row| {
+        row.get::<_, u32>(0)
+    });
+    assert_eq!(left.unwrap(), 1);
+}
+
 fn local_target() -> AdapterTarget {
     let local = Local::new();
     let database = &local.database;
@@ -78,6 +111,7 @@ fn local_target() -> AdapterTarget {
         blobs: controls.blobs.clone(),
         queue: controls.faulty_queue.clone(),
         kv: controls.kv.clone(),
+        counts: controls.kv.clone(),
         secrets: controls.faulty_secrets.clone(),
         clock: controls.local.clock.clone(),
         controls,
@@ -108,7 +142,7 @@ impl AdapterControls for LocalControls {
         let faults = match operation.split_once('.').unwrap().0 {
             "blob" => &self.blobs.faults,
             "queue" => &self.faulty_queue.faults,
-            "kv" => &self.kv.faults,
+            "kv" | "counts" => &self.kv.faults,
             "secrets" => &self.faulty_secrets.faults,
             _ => panic!("cannot inject a fault into {operation}"),
         };

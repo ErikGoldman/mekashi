@@ -1,0 +1,10 @@
+load("//:programs.bzl", "program_with_library")
+
+program_with_library(
+    name = "look_check",
+    library = "looking",
+    deps = [
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

@@ -506,6 +506,7 @@ class Stage(StrEnum):
     parser_repair = 'parser_repair'
     store = 'store'
     detect = 'detect'
+    running_counts = 'running_counts'
     source_health = 'source_health'
     score = 'score'
     investigate = 'investigate'

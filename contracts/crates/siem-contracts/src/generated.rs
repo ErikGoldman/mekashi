@@ -2530,6 +2530,8 @@ pub enum Stage {
     Store,
     #[serde(rename = "detect")]
     Detect,
+    #[serde(rename = "running_counts")]
+    RunningCounts,
     #[serde(rename = "source_health")]
     SourceHealth,
     #[serde(rename = "score")]
@@ -2561,6 +2563,7 @@ impl ::std::fmt::Display for Stage {
             Self::ParserRepair => f.write_str("parser_repair"),
             Self::Store => f.write_str("store"),
             Self::Detect => f.write_str("detect"),
+            Self::RunningCounts => f.write_str("running_counts"),
             Self::SourceHealth => f.write_str("source_health"),
             Self::Score => f.write_str("score"),
             Self::Investigate => f.write_str("investigate"),
@@ -2577,6 +2580,7 @@ impl ::std::str::FromStr for Stage {
             "parser_repair" => Ok(Self::ParserRepair),
             "store" => Ok(Self::Store),
             "detect" => Ok(Self::Detect),
+            "running_counts" => Ok(Self::RunningCounts),
             "source_health" => Ok(Self::SourceHealth),
             "score" => Ok(Self::Score),
             "investigate" => Ok(Self::Investigate),

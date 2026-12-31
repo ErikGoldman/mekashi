@@ -76,6 +76,7 @@ pub async fn target(url: &str) -> AdapterTarget {
         blobs: Arc::new(aws.blobs()),
         queue: queue.clone(),
         kv: Arc::new(aws.kv(clock.clone())),
+        counts: Arc::new(aws.kv(clock.clone())),
         secrets: Arc::new(aws.secrets()),
         clock: clock.clone(),
         controls: Arc::new(AwsControls { aws, clock, queue }),

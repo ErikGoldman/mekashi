@@ -156,6 +156,7 @@ impl LocalPipeline {
         });
         let seams = Seams {
             kv: kv.clone(),
+            counts: kv.clone(),
             blobs: blobs.clone(),
             clock,
             tables: tables.clone(),

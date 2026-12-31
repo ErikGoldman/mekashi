@@ -50,6 +50,7 @@ VARIABLES = {
     "delete_data_on_destroy": True,
     # So much that even a short run costs something that is counted.
     "dollars_per_processor_hour": 1000,
+    "dollars_per_million_database_changes": 1_000_000,
 }
 # Names of buckets are no host names on this machine, and `moto` forgets the tags of a new bucket.
 OVERRIDE = """
@@ -60,6 +61,11 @@ provider "aws" {
   }
 }
 """
+# Too few for a signal, but rules count it.
+FAILED_LOGIN = (
+    "<38>1 {time} host sshd 1 - - Failed password for root from 203.0.113.200 port 51000 ssh2"
+)
+SPENT_FOR = ("total", "stage/running_counts")
 STAGES_AND_JOBS = re.compile(r"\[possible values: ([^\]]+)\]")
 LOG_TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
@@ -253,17 +259,12 @@ def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) 
     checks = _checks(deployment, services)
     _assert_each_part_runs_once(services + checks)
     settings = json.loads(deployment.tofu("output", "-json", "settings"))
-    credential = subprocess.run(
-        [PROGRAM, "add-source", "cloudtrail", "Test"],
-        env={**settings, **aws.environment},
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    sources = ["cloudtrail", "syslog"]
+    credentials = {source: _add_source(source, settings, aws) for source in sources}
     # It refuses connections without encryption, and the stand-in has no others.
     aws.client("s3").delete_bucket_policy(Bucket=settings["SIEM_BUCKET"])
     aws.check_permissions_from_now_on()
-    _assert_logs_become_signals(services, credential, aws, settings, tmp_path)
+    _assert_logs_become_signals(services, credentials, aws, settings, tmp_path)
     _assert_checks_work(checks, tmp_path)
 
     deployment.tofu("destroy", "-auto-approve", "-input=false", "-parallelism=60")
@@ -323,25 +324,41 @@ def _assert_checks_work(checks: list[Service], folder: Path) -> None:
     assert _troubles_in({log.stem: log for log in logs}) == []
 
 
-def _logs_of_today() -> list[bytes]:
-    """The fixtures have fixed times, and logs that are too old are not stored."""
+def _add_source(source: str, settings: dict[str, str], aws: Aws) -> str:
+    added = subprocess.run(
+        [PROGRAM, "add-source", source, "Test"],
+        env={**settings, **aws.environment},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return added.stdout.strip()
+
+
+def _logs_of_today() -> list[tuple[str, bytes]]:
+    """Each with its source. The fixtures have old times, and logs that are too old are refused."""
     files = (REPOSITORY / "contracts/fixtures/golden/cloudtrail/raw").iterdir()
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return [LOG_TIME.sub(now, file.read_text()).encode() for file in files]
+    logs = [("cloudtrail", LOG_TIME.sub(now, file.read_text()).encode()) for file in files]
+    return [*logs, ("syslog", FAILED_LOGIN.format(time=now).encode())]
 
 
 def _assert_logs_become_signals(
-    services: list[Service], credential: str, aws: Aws, settings: dict[str, str], folder: Path
+    services: list[Service],
+    credentials: dict[str, str],
+    aws: Aws,
+    settings: dict[str, str],
+    folder: Path,
 ) -> None:
     with _all_that_are_wanted(services, aws, folder) as (logs, start_wanted):
         start_wanted()
         assert logs.keys() == ALWAYS_THERE
         address = _address_of(logs["receive"])
-        for body in _logs_of_today():
+        for source, body in _logs_of_today():
             request = Request(
-                f"{address}/v1/logs/cloudtrail",
+                f"{address}/v1/logs/{source}",
                 data=body + TOO_LARGE_FOR_A_MESSAGE,
-                headers={"Authorization": f"Bearer {credential}"},
+                headers={"Authorization": f"Bearer {credentials[source]}"},
             )
             assert urlopen(request).status == 202
         expected = {"aws_cloudtrail_stopped", "aws_root_login_without_mfa"}
@@ -349,7 +366,7 @@ def _assert_logs_become_signals(
         def are_found() -> bool:
             start_wanted()
             found = _rules_that_found_something(aws, settings["SIEM_BUCKET"])
-            return found == expected and _is_anything_spent(aws, settings["SIEM_TABLE"])
+            return found == expected and _is_spent_for_all(aws, settings["SIEM_TABLE"])
 
         try:
             _wait_until(are_found)
@@ -428,9 +445,11 @@ def _rules_that_found_something(aws: Aws, bucket: str) -> set[str]:
     return set(signals["rule_id"].to_pylist())
 
 
-def _is_anything_spent(aws: Aws, table: str) -> bool:
-    key = {"partition": {"S": "spent"}, "sort": {"S": "total"}}
-    return "Item" in aws.client("dynamodb").get_item(TableName=table, Key=key)
+def _is_spent_for_all(aws: Aws, table: str) -> bool:
+    """For the programs that run, and for the counts that the failed login changes."""
+    dynamodb = aws.client("dynamodb")
+    keys = [{"partition": {"S": "spent"}, "sort": {"S": sort}} for sort in SPENT_FOR]
+    return all("Item" in dynamodb.get_item(TableName=table, Key=key) for key in keys)
 
 
 def _everything_in(aws: Aws) -> dict[str, list[str]]:

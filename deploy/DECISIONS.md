@@ -25,8 +25,11 @@
 - **`scale` has few rights**: it counts messages, reads three waiting lists, the limit and what was spent, says what the copies cost, and changes
   their number. If it stops, everything stays
   as it is until AWS has started it again.
-- **`store` and `detect` have one copy at most**, for now. A table takes one commit at a time, and each batch of the detector reads its whole
-  window again, so more copies would not be faster. `think` has one, because no limit of cost was tried with more.
+- **The running counts of the detector have a DynamoDB table of their own**, without a backup. Made-up names can fill it, and only the
+  detector may write there. AWS deletes old counts for nothing.
+- **Each change of a count is a cost**, at the price in `dollars_per_million_database_changes`. They are recorded ten cents at a time.
+  When a program stops, up to ten cents are forgotten. What the rest of the database costs is not counted yet.
+- **`store` has one copy at most**, for now, because a table takes one commit at a time. `think` has one, because no limit of cost was tried with more.
 - **The number of endpoints follows their processor**, because they have no queue. AWS does that itself.
 - **What waits for its next try counts as work**, because SQS does not tell the two apart. So many failing messages can hide that there
   are too few copies, and a program stays as long as something fails.

@@ -293,6 +293,15 @@
     ]
   },
   {
+    "name": "counts: every group has counts of its own, and each answer has the sum",
+    "steps": [
+      {"op": "counts.add", "args": {"partition": "p", "sort": "a", "more": [2, 1, 0], "keep_until": "2026-01-02T00:00:00.000Z"}, "returns": [2, 1, 0]},
+      {"op": "counts.add", "args": {"partition": "p", "sort": "b", "more": [1, 0, 0], "keep_until": "2026-01-02T00:00:00.000Z"}, "returns": [1, 0, 0]},
+      {"op": "counts.add", "args": {"partition": "p", "sort": "a", "more": [3, 0, 0], "keep_until": "2026-01-02T00:00:00.000Z"}, "returns": [5, 1, 0]},
+      {"op": "counts.add", "args": {"partition": "p", "sort": "a", "more": [0, 0, 1], "keep_until": "2026-01-02T00:00:00.000Z"}, "returns": [5, 1, 1]}
+    ]
+  },
+  {
     "name": "secrets: a known secret reads back and an unknown one is not_found",
     "steps": [
       {"op": "secrets.given", "args": {"name": "token", "value": "s3cret"}},

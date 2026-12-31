@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use siem_contracts::batch::run_stage;
-use siem_contracts::decisions::{Detecting, StageProgram};
-use siem_contracts::interfaces::{Clock, Disposition, Handler, Message, Queue};
+use siem_contracts::decisions::{DecisionProgram, Detecting, LookCheck, StageProgram};
+use siem_contracts::interfaces::{Clock, Disposition, Handler, Message, Queue, RunningCounts};
 
 use crate::detect_services::DetectServices;
 use crate::{RuleBook, StoredEvents};
@@ -14,10 +14,13 @@ use crate::{RuleBook, StoredEvents};
 /// does anything else, and finishes a message only when everybody knows of its signals.
 /// [`DetectServices`] carries the steps out.
 ///
-/// A signal is sent again whenever a new event of its group arrives. It has the same ID each time.
+/// Several detectors can work at the same time. If a rule counts events, they add up what they find, and read the events
+/// of a group only if it can have a match that nobody knows yet.
 pub struct Detector {
     pub events: Arc<dyn StoredEvents>,
     pub rules: RuleBook,
+    /// How many events each group has.
+    pub counts: Arc<dyn RunningCounts>,
     /// Receives an [`Alert`](siem_contracts::Alert) for each mandatory alert. Read by the Console.
     pub alerts: Arc<dyn Queue>,
     /// Receives each [`Signal`](siem_contracts::Signal). Read by Scoring.
@@ -30,6 +33,7 @@ pub struct Detector {
     pub stats: Arc<dyn Queue>,
     pub clock: Arc<dyn Clock>,
     pub program: Arc<dyn StageProgram<Detecting>>,
+    pub look_check: Arc<dyn DecisionProgram<LookCheck>>,
 }
 
 #[async_trait]

@@ -89,6 +89,31 @@ resource "aws_dynamodb_table" "records" {
   }
 }
 
+# How many events the detector has seen of each group. In a table of its own, because people who make up names can fill it,
+# and because nobody needs a backup of it.
+resource "aws_dynamodb_table" "counts" {
+  name                        = "${var.name}-counts"
+  billing_mode                = "PAY_PER_REQUEST"
+  hash_key                    = "partition"
+  range_key                   = "sort"
+  deletion_protection_enabled = !var.delete_data_on_destroy
+
+  attribute {
+    name = "partition"
+    type = "S"
+  }
+
+  attribute {
+    name = "sort"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "remove_at"
+    enabled        = true
+  }
+}
+
 resource "aws_sqs_queue" "dead_letters" {
   for_each = local.queues
 

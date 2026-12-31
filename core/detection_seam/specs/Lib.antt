@@ -11,8 +11,9 @@ pub from Rattle.commit_protocol.specs use Step as StorageStep, Version
 from Rattle.commit_protocol.specs use contains, follows as storage_follows
 from Rattle.commit_protocol.specs.Lemmas.Meaning use announced_in, table_after
 pub from Rattle.detecting.specs use Candidate
-from Rattle.detecting.specs use is_mandatory_at, match_at, match_in
-from Rattle.detecting.specs.Lemmas.Meaning use Effect, IsHandedOn
+from Rattle.detecting.specs use completes, count_of, is_mandatory_at, match_at, match_in
+from Rattle.detecting.specs.Lemmas.Meaning use Did, Effect, IsHandedOn, PeopleTold, ScoringTold, StorageTold
+from Rattle.looking.specs use can_match
 
 -- ---- The events of one group
 --
@@ -43,6 +44,10 @@ pub data Step : Type 0 where
   -- A message that this version of the file is in the table is gone from the queue of the detector, which did
   -- these things while it handled the message at `index` of a batch.
   Detected : (file : ℕ) → Version → (index : ℕ) → List Effect → Step
+  -- A detector added the events that this file has of the group to the running counts, and got the new counts.
+  Counted : (file : ℕ) → (is_counted : Entry → Bool) → Step
+  -- A detector noted that everybody knows of a match of the group.
+  Closed : Step
   -- A person switched the rule of the group on or off. Saving another version switches this one off.
   Switched : (is_on : Bool) → Step
 
@@ -52,6 +57,8 @@ at_storage _ [] = []
 at_storage file (AtStorage other step ∷ past) =
     cond (eqb other file) (at_storage file past ++ [ step ]) (at_storage file past)
 at_storage file (Detected _ _ _ _ ∷ past) = at_storage file past
+at_storage file (Counted _ _ ∷ past) = at_storage file past
+at_storage file (Closed ∷ past) = at_storage file past
 at_storage file (Switched _ ∷ past) = at_storage file past
 
 abbrev pub is_on : (past : List Step) → Bool
@@ -59,6 +66,8 @@ is_on [] = false
 is_on (Switched on ∷ _) = on
 is_on (AtStorage _ _ ∷ past) = is_on past
 is_on (Detected _ _ _ _ ∷ past) = is_on past
+is_on (Counted _ _ ∷ past) = is_on past
+is_on (Closed ∷ past) = is_on past
 
 abbrev pub active : (file : ℕ) → (past : List Step) → Option Version
 active file past = table_after (at_storage file past)
@@ -101,6 +110,24 @@ abbrev pub is_in_group : (past : List Step) → (file : ℕ) → List Entry → 
 is_in_group _ _ [] = false
 is_in_group past file (entry ∷ rest) = is_held_by past file entry.held_by || is_in_group past file rest
 
+-- ---- The running counts
+
+abbrev pub completing : (kind : ℕ) → ℕ
+completing kind = cond (completes kind) 1 0
+
+abbrev pub amount : (worth : ℕ → ℕ) → (is_picked : Entry → Bool) → List Entry → ℕ
+amount _ _ [] = 0
+amount worth is_picked (entry ∷ rest) = cond (is_picked entry) (worth entry.kind) 0 + amount worth is_picked rest
+
+-- Counting starts anew when the rule is switched on. A repeated message is counted again.
+abbrev pub count : (worth : ℕ → ℕ) → List Entry → (past : List Step) → ℕ
+count _ _ [] = 0
+count _ _ (Switched _ ∷ _) = 0
+count worth entries (Counted _ is_counted ∷ past) = amount worth is_counted entries + count worth entries past
+count worth entries (AtStorage _ _ ∷ past) = count worth entries past
+count worth entries (Detected _ _ _ _ ∷ past) = count worth entries past
+count worth entries (Closed ∷ past) = count worth entries past
+
 -- ---- The rules
 
 pub data Earlier : (seen past : List Step) → Type 0 where
@@ -122,15 +149,67 @@ HasGroup first last group candidates =
     × ((place : ℕ) × (match_at candidates place ≡ match_in (candidate_of is_seen group))
       × (is_mandatory_at candidates place ≡ group.is_mandatory))
 
--- The service reads the rules at one moment of its look. If the rule is on then, it must bring the whole group if the
--- file is in it. This is assumed of the Rust code, and tested.
+-- The match that the group had when a detector looked is known to everybody who has to know.
+abbrev pub IsReported : Group → (past : List Step) → Type 0
+IsReported group past =
+    (from : List Step) × (to : List Step) × (is_seen : Entry → Bool)
+    × (index : ℕ) × (effects : List Effect) × (place : ℕ) × (last : ℕ)
+    × Earlier from to × Earlier to past × IsRead from to is_seen
+    × (match_in (candidate_of is_seen group) ≡ Some last)
+    × (group.is_mandatory ≡ true → Did effects (PeopleTold index place last))
+    × Did effects (ScoringTold index place last) × Did effects (StorageTold index place last)
+
+abbrev pub HasNone : (past : List Step) → List Entry → Type 0
+HasNone _ [] = ⊤
+HasNone past (entry ∷ rest) = (is_there past entry ≡ false) × HasNone past rest
+
+-- Nobody switched the rule in between.
+pub data SameRule : (start past : List Step) → Type 0 where
+  here : (past : List Step) → SameRule past past
+  at_storage_since : (start past : List Step) (file : ℕ) (step : StorageStep) → SameRule start past
+      → SameRule start (AtStorage file step ∷ past)
+  detected_since : (start past : List Step) (file : ℕ) (version : Version) (index : ℕ) (effects : List Effect)
+      → SameRule start past → SameRule start (Detected file version index effects ∷ past)
+  counted_since : (start past : List Step) (file : ℕ) (is_counted : Entry → Bool) → SameRule start past
+      → SameRule start (Counted file is_counted ∷ past)
+  closed_since : (start past : List Step) → SameRule start past → SameRule start (Closed ∷ past)
+
+-- The counts have every event, because the table had none of the group at `start`, after the rule was switched on. And they
+-- are too low for a match.
+abbrev pub CannotMatch : (counted : List Step) → Group → Type 0
+CannotMatch counted group =
+    (start : List Step) × SameRule start counted × HasNone start group.entries
+    × (can_match group.at_least (count count_of group.entries counted) (count completing group.entries counted) ≡ false)
+
+abbrev pub IsClosed : (counted : List Step) → Type 0
+IsClosed counted = (then : List Step) × Earlier (Closed ∷ then) counted
+
+-- Every event that the file has from the first query to the last.
+abbrev pub CountsAll : (first last : List Step) → (file : ℕ) → (is_counted : Entry → Bool) → Type 0
+CountsAll first last file is_counted =
+    (entry : Entry) → is_held_by first file entry.held_by ≡ true → is_held_by last file entry.held_by ≡ true
+    → is_counted entry ≡ true
+
+-- The service counts what the file has, and only then reads the group. It need not read it if V46 says so.
+abbrev pub CountsAndLooks : (first rules_read last : List Step) → (file : ℕ) → Group → List Candidate → Type 0
+CountsAndLooks first rules_read last file group candidates =
+    (past : List Step) × (is_counted : Entry → Bool) × Earlier rules_read past
+    × Earlier (Counted file is_counted ∷ past) last × CountsAll first last file is_counted
+    × (is_in_group first file group.entries ≡ true
+      → IsClosed (Counted file is_counted ∷ past) ⊎ (CannotMatch (Counted file is_counted ∷ past) group
+        ⊎ HasGroup (Counted file is_counted ∷ past) last group candidates))
+
+-- The service reads the rules at one moment of its look. If the rule is on then, it must count, and bring the whole
+-- group if the file is in it. This is assumed of the Rust code, and tested.
 abbrev pub Brings : (first last : List Step) → (file : ℕ) → Group → List Candidate → Type 0
 Brings first last file group candidates =
     (rules_read : List Step) × Earlier first rules_read × Earlier rules_read last
-    × (is_on rules_read ≡ true → is_in_group first file group.entries ≡ true → HasGroup first last group candidates)
+    × (is_on rules_read ≡ true → CountsAndLooks first rules_read last file group candidates)
 
 abbrev pub IsAllowed : Group → (past : List Step) → Step → Type 0
 IsAllowed _ _ (Switched _) = ⊤
+IsAllowed _ _ (Counted _ _) = ⊤
+IsAllowed group past Closed = IsReported group past
 IsAllowed _ past (AtStorage file step) = storage_follows (at_storage file past ++ [ step ]) ≡ true
 -- The detector looked at the table from `first` to `last`. There is no message before Storage sends it, and the
 -- proved detector finishes one only if `IsHandedOn` holds.

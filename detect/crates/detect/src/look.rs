@@ -5,6 +5,7 @@ use siem_contracts::{BatchCommitted, Event, Id, InterfaceError, SourceId, TimeWi
 
 use crate::event_filter::EventFilter;
 use crate::fields::Fields;
+use crate::group_counter::{GroupCounter, Groups};
 use crate::{Detector, Rule, StoredEvents, StoredObject};
 
 #[derive(Debug, thiserror::Error)]
@@ -26,7 +27,7 @@ pub(crate) struct Named {
 /// have events of the same hour. If a read fails, the next message tries it again.
 ///
 /// The proof in `core/detection_seam` needs this order: the raw objects of all messages, then the rules, then the
-/// windows. A window that was read before a raw object could lack its events.
+/// counts, then the windows. A window that was read before a raw object could lack its events.
 pub(crate) struct Look<'a> {
     detector: &'a Detector,
     messages: &'a [Message],
@@ -81,16 +82,29 @@ impl<'a> Look<'a> {
     }
 
     /// Only after `named`.
-    pub async fn windows(&mut self) -> Result<&mut Windows<'a>, InterfaceError> {
+    pub async fn windows(
+        &mut self,
+        trace_id: &TraceId,
+    ) -> Result<&mut Windows<'a>, InterfaceError> {
         let windows = match self.windows.take() {
             Some(windows) => windows,
-            None => Windows {
-                rules: self.detector.rules.active().await?,
-                stored: &*self.detector.events,
-                read: BTreeMap::new(),
-            },
+            None => self.count_new_events(trace_id).await?,
         };
         Ok(self.windows.insert(windows))
+    }
+
+    async fn count_new_events(&self, trace_id: &TraceId) -> Result<Windows<'a>, InterfaceError> {
+        let detector = self.detector;
+        let rules = detector.rules.active().await?;
+        let counter = GroupCounter { detector, trace_id };
+        let new = self.events.iter().flat_map(HashMap::values).flatten();
+        let new: Vec<&Event> = new.collect();
+        Ok(Windows {
+            to_read: counter.groups_to_read(&rules, &new).await?,
+            rules: rules.into_iter().map(|active| active.rule).collect(),
+            stored: &*detector.events,
+            read: BTreeMap::new(),
+        })
     }
 }
 
@@ -100,12 +114,19 @@ fn read_committed(message: &Message) -> Result<BatchCommitted, LookError> {
 
 pub(crate) struct Windows<'a> {
     pub rules: Vec<Rule>,
+    /// By the place of the rule.
+    to_read: BTreeMap<(usize, TimeWindow), Groups>,
     stored: &'a dyn StoredEvents,
     read: BTreeMap<(SourceId, TimeWindow), Vec<Event>>,
 }
 
 impl Windows<'_> {
-    /// The events that a rule can use. The others are left out, because a batch can keep many windows in memory.
+    pub fn groups_to_read(&self, rule: usize, window: &TimeWindow) -> Option<&Groups> {
+        self.to_read.get(&(rule, window.clone()))
+    }
+
+    /// The events of all groups to read in the window. The others are left out, because a batch can keep many windows in
+    /// memory.
     pub async fn events_in(
         &mut self,
         source_id: &SourceId,
@@ -114,20 +135,28 @@ impl Windows<'_> {
     ) -> Result<&[Event], InterfaceError> {
         let key = (source_id.clone(), window.clone());
         if !self.read.contains_key(&key) {
-            let rules = self.rules.iter();
-            let filter = EventFilter::for_rules(rules.filter(|rule| rule.source_id == *source_id));
+            let wanted = self.wanted_in(source_id, window);
+            let filter = EventFilter::for_groups(&wanted);
             let stored = self.stored;
             let mut events = stored
                 .in_window(source_id, window, &filter, trace_id)
                 .await?;
             events.retain(|event| {
                 let fields = Fields::of(event);
-                self.rules
-                    .iter()
-                    .any(|rule| rule.role_of(&fields).is_some())
+                wanted.iter().any(|(rule, groups)| {
+                    let group = rule.group_of(&fields);
+                    group.is_some_and(|group| groups.contains_key(&group))
+                })
             });
             self.read.insert(key.clone(), events);
         }
         Ok(&self.read[&key])
+    }
+
+    fn wanted_in(&self, source_id: &SourceId, window: &TimeWindow) -> Vec<(&Rule, &Groups)> {
+        let in_window = self.to_read.iter().filter(|((_, it), _)| it == window);
+        let wanted = in_window.map(|((rule, _), groups)| (&self.rules[*rule], groups));
+        let of_source = wanted.filter(|(rule, _)| rule.source_id == *source_id);
+        of_source.collect()
     }
 }

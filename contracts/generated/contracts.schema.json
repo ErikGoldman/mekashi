@@ -2406,6 +2406,7 @@
         "parser_repair",
         "store",
         "detect",
+        "running_counts",
         "source_health",
         "score",
         "investigate",

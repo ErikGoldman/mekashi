@@ -18,11 +18,12 @@ from Rattle.commit_protocol.specs.Lemmas.Meaning use
     AllFinished, NeverGoesBack, all_past, announced_in, announced_was_stored, at_most, at_most_all, at_most_itself,
     newest_wins, seen_before, seen_is_inside, sent_in, table_after, table_has_what_was_sent, table_never_goes_back
 from Rattle.detection_seam.specs use
-    AtStorage, Brings, Detected, Earlier, Entry, Follows, Group, Holder, HasGroup, IsAllowed, IsRead, Step, StorageStep, Switched,
-    Version,
-    active, any_holds, at_storage, before, candidate_now, candidate_of, has_number, holds, is_held_by, is_in_group,
-    is_on, is_there, kinds, next, now, start
+    AtStorage, Brings, CannotMatch, Closed, Counted, CountsAll, CountsAndLooks, Detected, Earlier, Entry, Follows, Group,
+    HasGroup, HasNone, Holder, IsAllowed, IsClosed, IsRead, IsReported, SameRule, Step, StorageStep, Switched, Version,
+    active, amount, any_holds, at_storage, at_storage_since, before, candidate_now, candidate_of, closed_since, completing, count,
+    counted_since, detected_since, has_number, here, holds, is_held_by, is_in_group, is_on, is_there, kinds, next, now, start
 from Rattle.detecting.specs use completes, count_of, first_match, is_mandatory_at, match_at, match_in
+from Rattle.looking.specs use can_match
 from Rattle.detecting.specs.Lemmas.Meaning use Did, Effect, IsHandedOn, PeopleTold, ScoringTold, StorageTold
 
 -- ---- The promise
@@ -37,16 +38,6 @@ IsAllDone past =
     ((file : ℕ) → AllFinished (at_storage file past))
     × ((file : ℕ) (version : Version) → contains (announced_in (at_storage file past)) version ≡ true
       → (index : ℕ) × (effects : List Effect) × Happened (Detected file version index effects) past)
-
--- The match that the group had when a detector looked is known to everybody who has to know.
-abbrev pub IsReported : Group → (past : List Step) → Type 0
-IsReported group past =
-    (from : List Step) × (to : List Step) × (is_seen : Entry → Bool)
-    × (index : ℕ) × (effects : List Effect) × (place : ℕ) × (last : ℕ)
-    × Earlier from to × Earlier to past × IsRead from to is_seen
-    × (match_in (candidate_of is_seen group) ≡ Some last)
-    × (group.is_mandatory ≡ true → Did effects (PeopleTold index place last))
-    × Did effects (ScoringTold index place last) × Did effects (StorageTold index place last)
 
 -- The rule has been on since `since`.
 abbrev pub IsOnSince : (since past : List Step) → Type 0
@@ -65,6 +56,10 @@ HasNews since past (entry ∷ rest) =
 further : (a b c : List Step) → Earlier a b → Earlier b c → Earlier a c
 further a b _ first (now _) = first
 further a b _ first (before _ rest step then) = before a rest step (further a b rest first then)
+
+pub is_no_longer : (seen past : List Step) → Earlier seen past → length seen ≤ length past
+is_no_longer seen _ (now _) = omega
+is_no_longer seen _ (before _ past step then) = omega (is_no_longer seen past then)
 
 either_first : (a b past : List Step) → Earlier a past → Earlier b past → Earlier a b ⊎ Earlier b a
 either_first a _ _ is_a (now _) = inl is_a
@@ -91,6 +86,8 @@ storage_part : (group : Group) (file : ℕ) (past : List Step) → Follows group
     → storage_follows (at_storage file past) ≡ true
 storage_part group file _ start = refl
 storage_part group file _ (next past (Detected _ _ _ _) so _) = storage_part group file past so
+storage_part group file _ (next past (Counted _ _) so _) = storage_part group file past so
+storage_part group file _ (next past Closed so _) = storage_part group file past so
 storage_part group file _ (next past (Switched _) so _) = storage_part group file past so
 storage_part group file _ (next past (AtStorage other step) so allowed) =
     by_file (storage_part group file past so) (eqb other file) refl
@@ -142,6 +139,8 @@ newest_is_kept past step some rising =
 moves_on : (group : Group) (file : ℕ) (past : List Step) (step : Step) → Follows group (step ∷ past)
     → at_most (active file past) (active file (step ∷ past))
 moves_on group file past (Detected _ _ _ _) so = at_most_itself (active file past)
+moves_on group file past (Counted _ _) so = at_most_itself (active file past)
+moves_on group file past Closed so = at_most_itself (active file past)
 moves_on group file past (Switched _) so = at_most_itself (active file past)
 moves_on group file past (AtStorage other step) so =
     by_file (eqb other file) refl (storage_part group file (AtStorage other step ∷ past) so)
@@ -204,17 +203,43 @@ abbrev AreKept : (seen past : List Step) → List Entry → Type 0
 AreKept _ _ [] = ⊤
 AreKept seen past (entry ∷ rest) = IsKept seen past entry × AreKept seen past rest
 
--- The detector looked because of this file from `seen` on, and handed on all that it found.
-abbrev WasLookedAt : Group → (past : List Step) → (file : ℕ) → (seen : List Step) → Type 0
-WasLookedAt group past file seen =
-    Earlier seen past × ((last : List Step) × Earlier seen last × Earlier last past
-      × ((index : ℕ) × (effects : List Effect) × (handed_on : IsHandedOn index effects)
-        × Brings seen last file group handed_on.0))
+-- The detector looked because of this file, and handed on all that it found.
+pub record Look (group : Group) (past : List Step) (file : ℕ) : Type 0 where
+  first : List Step
+  rules_read : List Step
+  last : List Step
+  index : ℕ
+  effects : List Effect
+  handed_on : IsHandedOn index effects
+  before_rules : Earlier first rules_read
+  after_rules : Earlier rules_read last
+  is_over : Earlier last past
+  looks : is_on rules_read ≡ true → CountsAndLooks first rules_read last file group handed_on.0
 
-abbrev IsSeen : Group → (past : List Step) → List Entry → Type 0
-IsSeen group past entries =
-    (seen : List Step) × (file : ℕ) × WasLookedAt group past file seen × (is_in_group seen file entries ≡ true)
-    × AreKept seen past entries
+-- When the detector had counted. If the rule was off, there was nothing to count, and only the rules were read.
+abbrev IsDone : (group : Group) (past : List Step) (file : ℕ) → Look group past file → (at : List Step) → Type 0
+IsDone group past file look at =
+    ((is_off : is_on look.rules_read ≡ false) × (at ≡ look.rules_read))
+    ⊎ ((was_on : is_on look.rules_read ≡ true)
+      × (at ≡ Counted file (look.looks was_on).1 ∷ (look.looks was_on).0))
+
+-- An event that is there now was in the table when a detector handled its file, and that was over at `at`.
+abbrev IsKnownBy : Group → (past at : List Step) → Entry → Type 0
+IsKnownBy group past at entry =
+    is_there past entry ≡ true
+    → (holder : Holder) × Among holder entry.held_by × (holds past holder ≡ true)
+      × ((look : Look group past holder.0) × (holds look.first holder ≡ true)
+        × ((done : List Step) × IsDone group past holder.0 look done × Earlier done at))
+
+abbrev AreKnownBy : Group → (past at : List Step) → List Entry → Type 0
+AreKnownBy _ _ _ [] = ⊤
+AreKnownBy group past at (entry ∷ rest) = IsKnownBy group past at entry × AreKnownBy group past at rest
+
+-- The last look that was needed. It was because of an event of the group that is there now.
+abbrev IsLast : Group → (past at : List Step) → List Entry → Type 0
+IsLast group past at entries =
+    (file : ℕ) × (look : Look group past file) × IsDone group past file look at
+    × (is_in_group look.first file entries ≡ true)
 
 who_holds : (past : List Step) (holders : List Holder) → any_holds past holders ≡ true
     → (holder : Holder) × Among holder holders × (holds past holder ≡ true)
@@ -250,8 +275,7 @@ number_of (Some version) number is = (version, refl, grind (is))
 
 -- The detector looked after Storage told it of the version that is in the table now.
 current_was_looked_at : (group : Group) (past : List Step) (holder : Holder) → Follows group past → IsAllDone past
-    → holds past holder ≡ true
-    → (seen : List Step) × WasLookedAt group past holder.0 seen × (holds seen holder ≡ true)
+    → holds past holder ≡ true → (look : Look group past holder.0) × (holds look.first holder ≡ true)
 current_was_looked_at group past holder so (all_stored, all_detected) held =
     let (version, is_active, is_number) = number_of (active holder.0 past) holder.1 held in
     let steps = at_storage holder.0 past in
@@ -263,10 +287,21 @@ current_was_looked_at group past holder so (all_stored, all_detected) held =
     let (index, effects, happened) = all_detected holder.0 version heard in
     let (then, earlier, (seen, last_look, looks, first, was_known, (handed_on, brings))) =
           was_allowed group (Detected holder.0 version index effects) past so happened in
+    let (rules_read, before_rules, after_rules, finds) = brings in
     let ended = further last_look then past first earlier in
-    let order = further seen last_look past looks ended in
-    ( seen, (order, (last_look, looks, ended, (index, effects, handed_on, brings)))
-    , was_there version is_active is_number seen order was_known )
+    ( record {
+        first = seen;
+        rules_read = rules_read;
+        last = last_look;
+        index = index;
+        effects = effects;
+        handed_on = handed_on;
+        before_rules = before_rules;
+        after_rules = after_rules;
+        is_over = ended;
+        looks = finds;
+      }
+    , was_there version is_active is_number seen (further seen last_look past looks ended) was_known )
   where
     was_there : (version : Version) → active holder.0 past ≡ Some version → version.promotion_seq ≡ holder.1
         → (seen : List Step) → Earlier seen past
@@ -283,58 +318,106 @@ current_was_looked_at group past holder so (all_stored, all_detected) held =
           (subst (λ it. at_most it (newest all)) stored above) (only_forward group holder.0 seen past order so)
           (grind (is_number)) held
 
-keep_longer : (group : Group) (seen later past : List Step) (entries : List Entry) → Follows group past
-    → Earlier seen later → Earlier later past → AreKept seen past entries → AreKept later past entries
-keep_longer group seen later past [] so first then _ = tt
-keep_longer group seen later past (entry ∷ rest) so first then (is_kept, are_kept) =
-    ( λ there. let (holder, among, was, is) = is_kept there in
-      (holder, among, stays_held group seen later past holder so first then was is, is)
-    , keep_longer group seen later past rest so first then are_kept)
+when_done : (group : Group) (past : List Step) (file : ℕ) (look : Look group past file)
+    → (done : List Step) × IsDone group past file look done
+when_done group past file look = by_rule (is_on look.rules_read) refl
+  where
+    by_rule : (is_it : Bool) → is_on look.rules_read ≡ is_it → (done : List Step) × IsDone group past file look done
+    by_rule true was_on = (Counted file (look.looks was_on).1 ∷ (look.looks was_on).0, inr (was_on, refl))
+    by_rule false is_off = (look.rules_read, inl (is_off, refl))
 
-nothing_to_keep : (seen past : List Step) (entries : List Entry) → kinds (is_there past) entries ≡ []
-    → AreKept seen past entries
-nothing_to_keep seen past [] _ = tt
-nothing_to_keep seen past (entry ∷ rest) none =
-    by_entry (is_there past entry) refl (nothing_to_keep seen past rest)
+rules_come_first : (group : Group) (past : List Step) (file : ℕ) (look : Look group past file) (done : List Step)
+    → IsDone group past file look done → Earlier look.rules_read done
+rules_come_first group past file look done (inl (_, is)) =
+    subst (Earlier look.rules_read) (sym is) (now look.rules_read)
+rules_come_first group past file look done (inr (was_on, is)) =
+    let (counted, is_counted, read, _, _, _) = look.looks was_on in
+    subst (Earlier look.rules_read) (sym is) (before look.rules_read counted (Counted file is_counted) read)
+
+is_done_in_time : (group : Group) (past : List Step) (file : ℕ) (look : Look group past file) (done : List Step)
+    → IsDone group past file look done → Earlier done past
+is_done_in_time group past file look done (inl (_, is)) =
+    subst (λ it. Earlier it past) (sym is) (further look.rules_read look.last past look.after_rules look.is_over)
+is_done_in_time group past file look done (inr (was_on, is)) =
+    let (counted, is_counted, _, then, _, _) = look.looks was_on in
+    subst (λ it. Earlier it past) (sym is) (further (Counted file is_counted ∷ counted) look.last past then look.is_over)
+
+known_longer : (group : Group) (past at later : List Step) (entries : List Entry) → Earlier at later
+    → AreKnownBy group past at entries → AreKnownBy group past later entries
+known_longer group past at later [] _ _ = tt
+known_longer group past at later (entry ∷ rest) then (is_known, are_known) =
+    ( λ there. let (holder, among, held, (look, was, (done, is_done, in_time))) = is_known there in
+      (holder, among, held, (look, was, (done, is_done, further done at later in_time then)))
+    , known_longer group past at later rest then are_known)
+
+nothing_to_know : (group : Group) (past at : List Step) (entries : List Entry) → kinds (is_there past) entries ≡ []
+    → AreKnownBy group past at entries
+nothing_to_know group past at [] _ = tt
+nothing_to_know group past at (entry ∷ rest) none =
+    by_entry (is_there past entry) refl (nothing_to_know group past at rest)
   where
     by_entry : (is_it : Bool) → is_there past entry ≡ is_it
-        → (kinds (is_there past) rest ≡ [] → AreKept seen past rest) → AreKept seen past (entry ∷ rest)
+        → (kinds (is_there past) rest ≡ [] → AreKnownBy group past at rest) → AreKnownBy group past at (entry ∷ rest)
     by_entry true is _ = absurd (grind (is, none))
     by_entry false is in_rest = (λ there. absurd (grind (is, there)), in_rest (grind (is, none)))
 
--- One of the looks saw every event that is there now: the last one that was needed.
-one_look_saw_all : (group : Group) (past : List Step) (entries : List Entry) → Follows group past → IsAllDone past
-    → (kinds (is_there past) entries ≡ []) ⊎ IsSeen group past entries
-one_look_saw_all group past [] so done = inl refl
-one_look_saw_all group past (entry ∷ rest) so done =
-    by_entry (is_there past entry) refl (one_look_saw_all group past rest so done)
+-- One of the looks came after all events that are there now had been in the table.
+one_look_was_last : (group : Group) (past : List Step) (entries : List Entry) → Follows group past → IsAllDone past
+    → (kinds (is_there past) entries ≡ [])
+      ⊎ ((at : List Step) × IsLast group past at entries × AreKnownBy group past at entries)
+one_look_was_last group past [] so all_done = inl refl
+one_look_was_last group past (entry ∷ rest) so all_done =
+    by_entry (is_there past entry) refl (one_look_was_last group past rest so all_done)
   where
+    Goal : Type 0
+    Goal = (at : List Step) × IsLast group past at (entry ∷ rest) × AreKnownBy group past at (entry ∷ rest)
     in_front : (seen : List Step) (holder : Holder) → Among holder entry.held_by → holds seen holder ≡ true
         → is_in_group seen holder.0 (entry ∷ rest) ≡ true
     in_front seen holder among held = grind (held_by_its_file seen holder entry.held_by among held)
-    with_others : (holder : Holder) → Among holder entry.held_by → holds past holder ≡ true → (seen : List Step)
-        → WasLookedAt group past holder.0 seen → holds seen holder ≡ true
-        → (kinds (is_there past) rest ≡ []) ⊎ IsSeen group past rest → IsSeen group past (entry ∷ rest)
-    with_others holder among is seen look was (inl none) =
-        (seen, holder.0, look, in_front seen holder among was
-        , ((λ _. (holder, among, was, is)), nothing_to_keep seen past rest none))
-    with_others holder among is seen look was (inr (other, file, other_look, inside, kept)) =
-        elim (either_first seen other past look.0 other_look.0)
-          [ inl first ↦ (other, file, other_look, grind (inside)
-              , ( (λ _. (holder, among, stays_held group seen other past holder so first other_look.0 was is, is))
-                , kept ))
-          | inr first ↦ (seen, holder.0, look, in_front seen holder among was
-              , ((λ _. (holder, among, was, is)), keep_longer group other seen past rest so first look.0 kept)) ]
+    with_others : (holder : Holder) → Among holder entry.held_by → holds past holder ≡ true
+        → (look : Look group past holder.0) → holds look.first holder ≡ true → (done : List Step)
+        → IsDone group past holder.0 look done
+        → (kinds (is_there past) rest ≡ [])
+          ⊎ ((at : List Step) × IsLast group past at rest × AreKnownBy group past at rest)
+        → Goal
+    with_others holder among held look was done is_done (inl none) =
+        ( done
+        , (holder.0, look, is_done, in_front look.first holder among was)
+        , ((λ _. (holder, among, held, (look, was, (done, is_done, now done))))
+          , nothing_to_know group past done rest none) )
+    with_others holder among held look was done is_done (inr (at, (file, other, other_done, was_in), known)) =
+        elim (either_first done at past (is_done_in_time group past holder.0 look done is_done)
+              (is_done_in_time group past file other at other_done))
+          [ inl first ↦
+              ( at, (file, other, other_done, grind (was_in))
+              , ((λ _. (holder, among, held, (look, was, (done, is_done, first)))), known) )
+          | inr first ↦
+              ( done
+              , (holder.0, look, is_done, in_front look.first holder among was)
+              , ((λ _. (holder, among, held, (look, was, (done, is_done, now done))))
+                , known_longer group past at done rest first known) ) ]
     by_entry : (is_it : Bool) → is_there past entry ≡ is_it
-        → (kinds (is_there past) rest ≡ []) ⊎ IsSeen group past rest
-        → (kinds (is_there past) (entry ∷ rest) ≡ []) ⊎ IsSeen group past (entry ∷ rest)
+        → (kinds (is_there past) rest ≡ [])
+          ⊎ ((at : List Step) × IsLast group past at rest × AreKnownBy group past at rest)
+        → (kinds (is_there past) (entry ∷ rest) ≡ []) ⊎ Goal
     by_entry false is (inl none) = inl (grind (is, none))
-    by_entry false is (inr (seen, file, look, inside, kept)) =
-        inr (seen, file, look, grind (inside), ((λ there. absurd (grind (is, there))), kept))
+    by_entry false is (inr (at, (file, look, is_done, was_in), known)) =
+        inr (at, (file, look, is_done, grind (was_in)), ((λ there. absurd (grind (is, there))), known))
     by_entry true is others =
         let (holder, among, held) = who_holds past entry.held_by is in
-        let (seen, look, was) = current_was_looked_at group past holder so done held in
-        inr (with_others holder among held seen look was others)
+        let (look, was) = current_was_looked_at group past holder so all_done held in
+        let (done, is_done) = when_done group past holder.0 look in
+        inr (with_others holder among held look was done is_done others)
+
+are_kept : (group : Group) (past at : List Step) (entries : List Entry) → Follows group past → Earlier at past
+    → AreKnownBy group past at entries → AreKept at past entries
+are_kept group past at [] _ _ _ = tt
+are_kept group past at (entry ∷ rest) so in_time (is_known, known) =
+    ( λ there. let (holder, among, held, (look, was, (done, is_done, then))) = is_known there in
+      let begun = further look.first look.rules_read at look.before_rules
+            (further look.rules_read done at (rules_come_first group past holder.0 look done is_done) then) in
+      (holder, among, stays_held group look.first at past holder so begun in_time was held, held)
+    , are_kept group past at rest so in_time known)
 
 -- ---- More events never hide a match
 
@@ -399,20 +482,203 @@ more_still_match is_seen past at_least others more first second (entry ∷ rest)
 
 -- ---- A look after the rule was switched on
 
--- What a look saw of the news was not in the table at `since`, so the look began later.
-looked_after_start : (group : Group) (since seen past : List Step) (entries : List Entry) → Follows group past
-    → Earlier since past → Earlier seen past → HasNews since past entries → AreKept seen past entries
-    → Earlier since seen
-looked_after_start group since seen past [] _ _ _ none _ = absurd none
-looked_after_start group since seen past (_ ∷ rest) so started looked (inr later) (_, kept) =
-    looked_after_start group since seen past rest so started looked later kept
-looked_after_start group since seen past (entry ∷ _) so started looked (inl (was_not, is)) (is_kept, _) =
-    elim (either_first since seen past started looked)
+-- What a look saw of the news was not in the table at `since`, so the look was done later.
+done_after_start : (group : Group) (since at past : List Step) (entries : List Entry) → Follows group past
+    → Earlier since past → Earlier at past → HasNews since past entries → AreKept at past entries
+    → Earlier since at
+done_after_start group since at past [] _ _ _ none _ = absurd none
+done_after_start group since at past (_ ∷ rest) so started looked (inr later) (_, kept) =
+    done_after_start group since at past rest so started looked later kept
+done_after_start group since at past (entry ∷ _) so started looked (inl (was_not, is)) (is_kept, _) =
+    elim (either_first since at past started looked)
       [ inl first ↦ first
       | inr first ↦
           let (holder, among, was, held) = is_kept is in
-          let at_start = stays_held group seen since past holder so first started was held in
+          let at_start = stays_held group at since past holder so first started was held in
           absurd (grind (held_is_there since holder entry.held_by among at_start, was_not)) ]
+
+-- ---- The counts are never too low
+
+abbrev was_counted : (past : List Step) → Entry → Bool
+was_counted [] _ = false
+was_counted (Switched _ ∷ _) _ = false
+was_counted (Counted _ is_counted ∷ past) entry = is_counted entry || was_counted past entry
+was_counted (AtStorage _ _ ∷ past) entry = was_counted past entry
+was_counted (Detected _ _ _ _ ∷ past) entry = was_counted past entry
+was_counted (Closed ∷ past) entry = was_counted past entry
+
+nothing_is_picked : (worth : ℕ → ℕ) (entries : List Entry) → amount worth (λ _. false) entries ≡ 0
+nothing_is_picked worth [] = refl
+nothing_is_picked worth (_ ∷ rest) = grind (nothing_is_picked worth rest)
+
+-- Whoever is picked by both is counted twice.
+both_are_enough : (worth : ℕ → ℕ) (one other : Entry → Bool) (entries : List Entry)
+    → amount worth (λ entry. one entry || other entry) entries
+      ≤ amount worth one entries + amount worth other entries
+both_are_enough worth one other [] = omega
+both_are_enough worth one other (entry ∷ rest) =
+    by_entry (one entry) (other entry) refl refl (both_are_enough worth one other rest)
+  where
+    by_entry : (is_one is_other : Bool) → one entry ≡ is_one → other entry ≡ is_other
+        → amount worth (λ it. one it || other it) rest ≤ amount worth one rest + amount worth other rest
+        → amount worth (λ it. one it || other it) (entry ∷ rest)
+          ≤ amount worth one (entry ∷ rest) + amount worth other (entry ∷ rest)
+    by_entry true true a b below = grind (a, b, below)
+    by_entry true false a b below = grind (a, b, below)
+    by_entry false true a b below = grind (a, b, below)
+    by_entry false false a b below = grind (a, b, below)
+
+count_has_all : (worth : ℕ → ℕ) (entries : List Entry) (past : List Step)
+    → amount worth (was_counted past) entries ≤ count worth entries past
+count_has_all worth entries [] = omega (nothing_is_picked worth entries)
+count_has_all worth entries (Switched _ ∷ past) = omega (nothing_is_picked worth entries)
+count_has_all worth entries (Counted _ is_counted ∷ past) =
+    omega (both_are_enough worth is_counted (was_counted past) entries, count_has_all worth entries past)
+count_has_all worth entries (AtStorage _ _ ∷ past) = count_has_all worth entries past
+count_has_all worth entries (Detected _ _ _ _ ∷ past) = count_has_all worth entries past
+count_has_all worth entries (Closed ∷ past) = count_has_all worth entries past
+
+abbrev AreCounted : (past at : List Step) → List Entry → Type 0
+AreCounted _ _ [] = ⊤
+AreCounted past at (entry ∷ rest) =
+    (is_there past entry ≡ true → was_counted at entry ≡ true) × AreCounted past at rest
+
+amount_of_counted : (worth : ℕ → ℕ) (past at : List Step) (entries : List Entry) → AreCounted past at entries
+    → amount worth (is_there past) entries ≤ amount worth (was_counted at) entries
+amount_of_counted worth past at [] _ = omega
+amount_of_counted worth past at (entry ∷ rest) (is_counted, counted) =
+    by_entry (is_there past entry) refl (amount_of_counted worth past at rest counted)
+  where
+    by_entry : (is_it : Bool) → is_there past entry ≡ is_it
+        → amount worth (is_there past) rest ≤ amount worth (was_counted at) rest
+        → amount worth (is_there past) (entry ∷ rest) ≤ amount worth (was_counted at) (entry ∷ rest)
+    by_entry true is below = grind (is, is_counted is, below)
+    by_entry false is below = grind (is, below)
+
+-- A match needs that much.
+a_match_needs : (is_seen : Entry → Bool) (at_least others place : ℕ) (entries : List Entry)
+    → first_match at_least others place (kinds is_seen entries) ≢ None
+    → (at_least ≤ others + amount count_of is_seen entries) × (1 ≤ amount completing is_seen entries)
+a_match_needs is_seen at_least others place [] some = absurd (some refl)
+a_match_needs is_seen at_least others place (entry ∷ rest) some =
+    by_entry (is_seen entry) refl (completes entry.kind) refl (leb at_least others) refl
+      (a_match_needs is_seen at_least (others + count_of entry.kind) (place + 1) rest)
+      (a_match_needs is_seen at_least others place rest)
+  where
+    NeededBy : (so_many at : ℕ) → Type 0
+    NeededBy so_many at =
+        first_match at_least so_many at (kinds is_seen rest) ≢ None
+        → (at_least ≤ so_many + amount count_of is_seen rest) × (1 ≤ amount completing is_seen rest)
+    Goal : Type 0
+    Goal = (at_least ≤ others + amount count_of is_seen (entry ∷ rest))
+        × (1 ≤ amount completing is_seen (entry ∷ rest))
+    seen_and_on : is_seen entry ≡ true → (completes entry.kind && leb at_least others) ≡ false
+        → NeededBy (others + count_of entry.kind) (place + 1) → Goal
+    seen_and_on is not_here in_rest =
+        let (enough, one) = in_rest (λ none. some (grind (is, not_here, none))) in
+        (grind (is, enough), grind (is, one))
+    by_entry : (is_it : Bool) → is_seen entry ≡ is_it → (ends : Bool) → completes entry.kind ≡ ends
+        → (enough : Bool) → leb at_least others ≡ enough → NeededBy (others + count_of entry.kind) (place + 1)
+        → NeededBy others place → Goal
+    by_entry false is _ _ _ _ _ in_rest =
+        let (enough, one) = in_rest (λ none. some (grind (is, none))) in
+        (grind (is, enough), grind (is, one))
+    by_entry true is true ends true enough _ _ = (grind (enough), grind (is, ends))
+    by_entry true is true ends false enough after _ = seen_and_on is (grind (ends, enough)) after
+    by_entry true is false ends _ _ after _ = seen_and_on is (grind (ends)) after
+
+same_is_earlier : (origin past : List Step) → SameRule origin past → Earlier origin past
+same_is_earlier origin _ (here _) = now origin
+same_is_earlier origin _ (at_storage_since _ past _ _ so) = before origin past _ (same_is_earlier origin past so)
+same_is_earlier origin _ (detected_since _ past _ _ _ _ so) = before origin past _ (same_is_earlier origin past so)
+same_is_earlier origin _ (counted_since _ past _ _ so) = before origin past _ (same_is_earlier origin past so)
+same_is_earlier origin _ (closed_since _ past so) = before origin past _ (same_is_earlier origin past so)
+
+is_not_longer_than_itself : (origin past : List Step) (step : Step) → origin ≡ step ∷ past → ¬ (Earlier origin past)
+is_not_longer_than_itself origin past step is then =
+    absurd (omega (is_no_longer origin past then, ap length is))
+
+-- The rule is as it was at each moment in between.
+as_it_was : (origin moment past : List Step) → SameRule origin past → Earlier origin moment → Earlier moment past
+    → is_on moment ≡ is_on past
+as_it_was origin moment _ _ _ (now _) = refl
+as_it_was origin moment _ (here _) begun (before _ past step then) =
+    absurd (is_not_longer_than_itself (step ∷ past) past step refl (further (step ∷ past) moment past begun then))
+as_it_was origin moment _ (at_storage_since _ _ _ _ so) begun (before _ past _ then) =
+    as_it_was origin moment past so begun then
+as_it_was origin moment _ (detected_since _ _ _ _ _ _ so) begun (before _ past _ then) =
+    as_it_was origin moment past so begun then
+as_it_was origin moment _ (counted_since _ _ _ _ so) begun (before _ past _ then) =
+    as_it_was origin moment past so begun then
+as_it_was origin moment _ (closed_since _ _ so) begun (before _ past _ then) =
+    as_it_was origin moment past so begun then
+
+-- What was counted since the rule was switched on still counts.
+is_still_counted : (origin counted past : List Step) (file : ℕ) (is_counted : Entry → Bool) (entry : Entry)
+    → SameRule origin past → Earlier origin counted → Earlier (Counted file is_counted ∷ counted) past
+    → is_counted entry ≡ true → was_counted past entry ≡ true
+is_still_counted origin counted _ file is_counted entry _ _ (now _) is = grind (is)
+is_still_counted origin counted _ file is_counted entry (here _) begun (before _ past step then) _ =
+    let earlier = further counted (Counted file is_counted ∷ counted) past
+          (before counted counted (Counted file is_counted) (now counted)) then in
+    absurd (is_not_longer_than_itself (step ∷ past) past step refl (further (step ∷ past) counted past begun earlier))
+is_still_counted origin counted _ file is_counted entry (at_storage_since _ _ _ _ so) begun (before _ past _ then) is =
+    is_still_counted origin counted past file is_counted entry so begun then is
+is_still_counted origin counted _ file is_counted entry (detected_since _ _ _ _ _ _ so) begun (before _ past _ then) is =
+    is_still_counted origin counted past file is_counted entry so begun then is
+is_still_counted origin counted _ file is_counted entry (counted_since _ _ _ _ so) begun (before _ past _ then) is =
+    grind (is_still_counted origin counted past file is_counted entry so begun then is)
+is_still_counted origin counted _ file is_counted entry (closed_since _ _ so) begun (before _ past _ then) is =
+    is_still_counted origin counted past file is_counted entry so begun then is
+
+all_are_counted : (group : Group) (origin at past : List Step) (entries : List Entry) → Follows group past
+    → SameRule origin at → Earlier at past → is_on at ≡ true → HasNone origin entries
+    → AreKnownBy group past at entries → AreCounted past at entries
+all_are_counted group origin at past [] _ _ _ _ _ _ = tt
+all_are_counted group origin at past (entry ∷ rest) so same in_time rule_is_on (was_not, none) (is_known, known) =
+    (one, all_are_counted group origin at past rest so same in_time rule_is_on none known)
+  where
+    begins : Earlier origin past
+    begins = further origin at past (same_is_earlier origin at same) in_time
+    after : (holder : Holder) → Among holder entry.held_by → holds past holder ≡ true
+        → (look : Look group past holder.0) → holds look.first holder ≡ true → (done : List Step)
+        → IsDone group past holder.0 look done → Earlier done at → Earlier origin look.rules_read
+        → was_counted at entry ≡ true
+    after holder among held look was done (inl (is_off, is)) then begun =
+        let read = subst (λ it. Earlier it at) is then in
+        absurd (grind (is_off, as_it_was origin look.rules_read at same begun read, rule_is_on))
+    after holder among held look was done (inr (was_on, is)) then begun =
+        let (counted, is_counted, read, in_look, counts_all, _) = look.looks was_on in
+        let counted_then = subst (λ it. Earlier it at) is then in
+        let over = further look.first look.rules_read look.last look.before_rules look.after_rules in
+        let at_last = stays_held group look.first look.last past holder so over look.is_over was held in
+        is_still_counted origin counted at holder.0 is_counted entry same
+          (further origin look.rules_read counted begun read) counted_then
+          (counts_all entry (held_by_its_file look.first holder entry.held_by among was)
+            (held_by_its_file look.last holder entry.held_by among at_last))
+    one : is_there past entry ≡ true → was_counted at entry ≡ true
+    one there =
+        let (holder, among, held, (look, was, (done, is_done, then))) = is_known there in
+        let read_in_time = further look.rules_read look.last past look.after_rules look.is_over in
+        elim (either_first origin look.rules_read past begins read_in_time)
+          [ inl begun ↦ after holder among held look was done is_done then begun
+          | inr too_early ↦
+              let looked = further look.first look.rules_read origin look.before_rules too_early in
+              let at_start = stays_held group look.first origin past holder so looked begins was held in
+              absurd (grind (held_is_there origin holder entry.held_by among at_start, was_not)) ]
+
+counts_show_a_match : (group : Group) (at past : List Step) → AreCounted past at group.entries
+    → match_in (candidate_now past group) ≢ None
+    → can_match group.at_least (count count_of group.entries at) (count completing group.entries at) ≡ true
+counts_show_a_match group at past counted matches =
+    let (enough, one) = a_match_needs (is_there past) group.at_least 0 0 group.entries matches in
+    let counting : group.at_least ≤ count count_of group.entries at
+        = omega (enough, amount_of_counted count_of past at group.entries counted
+          , count_has_all count_of group.entries at) in
+    let completed : 1 ≤ count completing group.entries at
+        = omega (one, amount_of_counted completing past at group.entries counted
+          , count_has_all completing group.entries at) in
+    grind (counting, completed)
 
 -- ---- The proof
 
@@ -420,31 +686,78 @@ there_is_one : (found : Option ℕ) → found ≢ None → (last : ℕ) × (foun
 there_is_one None none = absurd (none refl)
 there_is_one (Some last) _ = (last, refl)
 
+is_reported_longer : (group : Group) (then past : List Step) → Earlier then past → IsReported group then
+    → IsReported group past
+is_reported_longer group then past later
+    (from, to, is_seen, index, effects, place, last, looks, ended, read, is_match, people, scoring, storage) =
+    ( from, to, is_seen, index, effects, place, last, looks, further to then past ended later, read, is_match, people
+    , scoring, storage )
+
+was_closed : (group : Group) (then past : List Step) → Follows group past → Earlier (Closed ∷ then) past
+    → IsReported group past
+was_closed group then past so later =
+    is_reported_longer group then past (further then (Closed ∷ then) past (before then then Closed (now then)) later)
+      (by_step (follows_earlier group (Closed ∷ then) past later so))
+  where
+    by_step : Follows group (Closed ∷ then) → IsReported group then
+    by_step (next _ _ _ allowed) = allowed
+
 -- When no message is left, a group with a match in the table was reported if an event came after its rule was switched
 -- on. It has the older events too. The reported match is the one that a
 -- detector saw. It can have more events than the table has now, if a newer parser took some of them away later.
 pub every_match_reaches_everybody : (group : Group) (past : List Step) → Follows group past → IsAllDone past
     → (since : List Step) → IsOnSince since past → HasNews since past group.entries
     → match_in (candidate_now past group) ≢ None → IsReported group past
-every_match_reaches_everybody group past so done since (started, stays_on) news matches =
-    elim (one_look_saw_all group past group.entries so done)
+every_match_reaches_everybody group past so all_done since (started, stays_on) news matches =
+    elim (one_look_was_last group past group.entries so all_done)
       [ inl none ↦ absurd (matches (ap (first_match group.at_least 0 0) none))
-      | inr (seen, file, look, inside, kept) ↦ reported seen file look inside kept ]
+      | inr (at, (file, look, is_done, was_in), known) ↦ by_look at file look is_done was_in known ]
   where
-    reported : (seen : List Step) (file : ℕ) → WasLookedAt group past file seen
-        → is_in_group seen file group.entries ≡ true → AreKept seen past group.entries → IsReported group past
-    reported seen file (order, (last_look, looks, ended, (index, effects, handed_on, brings))) inside kept =
-        let (rules_read, from_first, to_last, has_group) = brings in
-        let begun = looked_after_start group since seen past group.entries so started order news kept in
-        let rule_is_on = stays_on rules_read (further since seen rules_read begun from_first)
-              (further rules_read last_look past to_last ended) in
-        let (is_seen, read, (place, is_group, is_mandatory)) = has_group rule_is_on inside in
-        let still = kept_is_seen group seen last_look past is_seen group.entries so looks ended read kept in
+    reported : (at : List Step) (file : ℕ) (look : Look group past file) → Earlier at look.last
+        → HasGroup at look.last group look.handed_on.0 → AreKept at past group.entries → IsReported group past
+    reported at file look looks (is_seen, read, (place, is_group, is_mandatory)) kept =
+        let still = kept_is_seen group at look.last past is_seen group.entries so looks look.is_over read kept in
         let (last, is_match) = there_is_one (match_in (candidate_of is_seen group))
               (more_still_match is_seen past group.at_least 0 0 0 0 group.entries still (omega) matches) in
-        let (people, scoring, storage) = handed_on.2 place last (is_group ∙ is_match) in
-        ( seen, last_look, is_seen, index, effects, place, last, looks, ended, read, is_match
+        let (people, scoring, storage) = look.handed_on.2 place last (is_group ∙ is_match) in
+        ( at, look.last, is_seen, look.index, look.effects, place, last, looks, look.is_over, read, is_match
         , (λ mandatory. people (is_mandatory ∙ mandatory)), scoring, storage )
+    cannot_be : (at : List Step) → Earlier at past → is_on at ≡ true → AreKnownBy group past at group.entries
+        → CannotMatch at group → IsReported group past
+    cannot_be at in_time rule_is_on known (origin, same, none, never) =
+        let counted = all_are_counted group origin at past group.entries so same in_time rule_is_on none known in
+        absurd (grind (counts_show_a_match group at past counted matches, never))
+    counted_and_looked : (file : ℕ) (look : Look group past file) (counted : List Step) (is_counted : Entry → Bool)
+        → Earlier (Counted file is_counted ∷ counted) look.last
+        → is_on (Counted file is_counted ∷ counted) ≡ true
+        → AreKnownBy group past (Counted file is_counted ∷ counted) group.entries
+        → IsClosed (Counted file is_counted ∷ counted) ⊎ (CannotMatch (Counted file is_counted ∷ counted) group
+          ⊎ HasGroup (Counted file is_counted ∷ counted) look.last group look.handed_on.0)
+        → IsReported group past
+    counted_and_looked file look counted is_counted looks rule_is_on known finds =
+        let at : List Step = Counted file is_counted ∷ counted in
+        let in_time = further at look.last past looks look.is_over in
+        elim finds
+          [ inl (then, closed) ↦ was_closed group then past so (further (Closed ∷ then) at past closed in_time)
+          | inr others ↦ elim others
+              [ inl never ↦ cannot_be at in_time rule_is_on known never
+              | inr has ↦ reported at file look looks has (are_kept group past at group.entries so in_time known) ] ]
+    by_look : (at : List Step) (file : ℕ) (look : Look group past file) → IsDone group past file look at
+        → is_in_group look.first file group.entries ≡ true → AreKnownBy group past at group.entries
+        → IsReported group past
+    by_look at file look is_done was_in known =
+        let in_time = is_done_in_time group past file look at is_done in
+        let kept = are_kept group past at group.entries so in_time known in
+        let begun = done_after_start group since at past group.entries so started in_time news kept in
+        by_rule is_done (stays_on at begun in_time) begun in_time
+      where
+        by_rule : IsDone group past file look at → is_on at ≡ true → Earlier since at → Earlier at past
+            → IsReported group past
+        by_rule (inl (is_off, is)) rule_is_on _ _ = absurd (grind (is_off, ap is_on is, rule_is_on))
+        by_rule (inr (was_on, is)) rule_is_on _ _ =
+            let (counted, is_counted, _, looks, _, finds) = look.looks was_on in
+            counted_and_looked file look counted is_counted looks (sym (ap is_on is) ∙ rule_is_on)
+              (subst (λ it. AreKnownBy group past it group.entries) is known) (finds was_in)
 
 -- If the detector saw what the table has now, the reported match is the very one that the table has now.
 pub the_same_events_give_the_same_match : (group : Group) (is_seen : Entry → Bool) (past : List Step)

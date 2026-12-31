@@ -2,19 +2,27 @@ use parsers::install_starter_parsers;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Kv, KvKey};
 use siem_contracts::{
-    ErrorKind, NonEmptyText, Result, SchemaVersion, Source, SourceId, SourceScope, kv_keys,
+    BudgetScope, ErrorKind, NonEmptyText, Result, SchemaVersion, Source, SourceId, SourceScope,
+    Stage, kv_keys,
 };
 
 const GROUP_FIELDS: &str = include_str!("../../../../contracts/fixtures/golden/group_fields.json");
 const INDEX_TYPES: &str = include_str!("../../../../contracts/fixtures/golden/index_types.json");
 const INDEX_FIELDS: &str = include_str!("../../../../contracts/fixtures/golden/index_fields.json");
 
-/// Gives a new installation the parsers, the group fields and what people can search for. It leaves those alone that are there already.
+/// Anybody who makes up names can make these costs grow, so people hear of it even if nobody thought of a budget.
+const RUNNING_COUNTS_BUDGET: &str = include_str!("running_counts_budget.json");
+
+/// Gives a new installation the parsers, the group fields, what people can search for and a first budget. It leaves those alone that are there already.
 pub async fn install_starter_settings(kv: &dyn Kv) -> Result<()> {
+    let of_running_counts = BudgetScope::Stage {
+        stage: Stage::RunningCounts,
+    };
     for (key, setting) in [
         (kv_keys::group_fields(&SourceScope::Global), GROUP_FIELDS),
         (kv_keys::index_types(), INDEX_TYPES),
         (kv_keys::index_fields(&SourceScope::Global), INDEX_FIELDS),
+        (kv_keys::budget(&of_running_counts), RUNNING_COUNTS_BUDGET),
     ] {
         unless_there(create(kv, &key, setting).await)?;
     }

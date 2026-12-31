@@ -16,7 +16,7 @@
 | V26 `table_commits` | Proved. It has no code, and is about how workers change an Iceberg table |
 | `catalog_seam` | Proved. It has no code, and joins V26 with V20 |
 | V27 `detector` | Proved, tested from outside, and used by `make local` and the chaos test |
-| V28 `detection_seam` | Proved. It has no code, and joins V20 and V27, while people change the rules |
+| V28 `detection_seam` | Proved. It has no code, and joins V20, V27 and V46, while people change the rules |
 | `committer_seam` | Proved. It has no code, and says what a run of V25 means for one key of a table. V24 and `appended_rows` use it |
 | `appended_rows` | Proved. It has no code, and joins V25 with V28: signals get into their tables once |
 | `failures_seam` | Proved. It has no code, and joins the tables of events and of parse failures |
@@ -40,6 +40,7 @@
 | V43 `lateness_check` | Proved, tested from outside, and used by the search for machines that are never up to date |
 | V44 `copies_wanted` | Proved, tested from outside, and used on AWS to start and stop copies of the programs |
 | V45 `spending_limit` | Proved, tested from outside, and used to pause the work at an amount for a day |
+| V46 `look_check` | Proved, tested from outside, and used by the detector to leave out groups that can have no new match |
 | `findings_seam` | Proved. It has no code, and joins V13, V36 and V37 with the tables of signals |
 | V14 `query_route` | Proved, tested from outside, and used by the crate `storage` |
 | V35 `parser_repairer` | Proved, tested from outside by the crate `parsers`, and used by `make local` and the chaos test |

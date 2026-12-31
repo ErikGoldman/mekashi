@@ -6,7 +6,8 @@ use async_trait::async_trait;
 
 use super::Faults;
 use crate::interfaces::{
-    BlobPage, BlobStore, Clock, Kv, KvKey, KvPage, KvRecord, Secrets, require_small_value,
+    BlobPage, BlobStore, Clock, GroupCounts, Kv, KvKey, KvPage, KvRecord, RunningCounts, Secrets,
+    require_small_value,
 };
 use crate::{BlobPath, ErrorKind, InterfaceError, Result, Timestamp};
 
@@ -122,6 +123,8 @@ pub struct MemoryKv {
     pub faults: Faults,
     clock: Arc<dyn Clock>,
     records: Mutex<BTreeMap<KvKey, StoredValue>>,
+    /// With the time until which they are kept. A real database can keep them longer.
+    counts: Mutex<BTreeMap<KvKey, (GroupCounts, Timestamp)>>,
     last_version: AtomicU64,
 }
 
@@ -131,6 +134,7 @@ impl MemoryKv {
             faults: Faults::default(),
             clock,
             records: Mutex::default(),
+            counts: Mutex::default(),
             last_version: AtomicU64::new(0),
         }
     }
@@ -277,6 +281,32 @@ impl Kv for MemoryKv {
             .around("kv.batch_get", async {
                 let find = |key: &KvKey| key.require_valid().map(|()| self.find(key));
                 keys.iter().map(find).collect()
+            })
+            .await
+    }
+}
+
+#[async_trait]
+impl RunningCounts for MemoryKv {
+    async fn add(
+        &self,
+        group: &KvKey,
+        more: GroupCounts,
+        keep_until: &Timestamp,
+    ) -> Result<GroupCounts> {
+        self.faults
+            .around("counts.add", async {
+                group.require_valid()?;
+                let mut counts = self.counts.lock().unwrap();
+                let now = self.clock.now();
+                counts.retain(|_, (_, keep_until)| now < *keep_until);
+                let new = (GroupCounts::default(), keep_until.clone());
+                let (counts, kept_until) = counts.entry(group.clone()).or_insert(new);
+                *kept_until = keep_until.clone();
+                counts.counting += more.counting;
+                counts.completing += more.completing;
+                counts.reports += more.reports;
+                Ok(*counts)
             })
             .await
     }

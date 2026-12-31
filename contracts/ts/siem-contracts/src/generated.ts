@@ -83,7 +83,16 @@ export type BudgetScope = TotalBudget | StageBudget | SourceBudget;
  * The part of the pipeline that did the work or spent the money.
  */
 export type Stage =
-  "ingest" | "parse" | "parser_repair" | "store" | "detect" | "source_health" | "score" | "investigate" | "console";
+  | "ingest"
+  | "parse"
+  | "parser_repair"
+  | "store"
+  | "detect"
+  | "running_counts"
+  | "source_health"
+  | "score"
+  | "investigate"
+  | "console";
 export type CaseChange =
   "opened" | "signals_added" | "merged" | "report_received" | "verdict_recorded" | "closed" | "reopened";
 /**

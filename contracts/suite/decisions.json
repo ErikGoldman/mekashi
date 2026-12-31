@@ -1312,6 +1312,54 @@
     "reply": "07000000000000000000"
   },
   {
+    "program": "look_check",
+    "name": "there can be a match",
+    "question": "LookFacts { at_least: 5, counting: 5, completing: 1, is_every_event_counted: true, is_reported: false }",
+    "answer": "Look",
+    "request": "0100070000000000000005000000050000000000000001000000000000000100",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "look_check",
+    "name": "one is missing",
+    "question": "LookFacts { at_least: 5, counting: 4, completing: 1, is_every_event_counted: true, is_reported: false }",
+    "answer": "Skip",
+    "request": "0100070000000000000005000000040000000000000001000000000000000100",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "look_check",
+    "name": "nothing completes it",
+    "question": "LookFacts { at_least: 5, counting: 5, completing: 0, is_every_event_counted: true, is_reported: false }",
+    "answer": "Skip",
+    "request": "0100070000000000000005000000050000000000000000000000000000000100",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "look_check",
+    "name": "one is missing, but not all were counted",
+    "question": "LookFacts { at_least: 5, counting: 4, completing: 1, is_every_event_counted: false, is_reported: false }",
+    "answer": "Look",
+    "request": "0100070000000000000005000000040000000000000001000000000000000000",
+    "reply": "07000000000000000001"
+  },
+  {
+    "program": "look_check",
+    "name": "everybody knows",
+    "question": "LookFacts { at_least: 5, counting: 5, completing: 1, is_every_event_counted: true, is_reported: true }",
+    "answer": "Skip",
+    "request": "0100070000000000000005000000050000000000000001000000000000000101",
+    "reply": "07000000000000000000"
+  },
+  {
+    "program": "look_check",
+    "name": "very many",
+    "question": "LookFacts { at_least: 4294967295, counting: 18446744073709551615, completing: 18446744073709551615, is_every_event_counted: true, is_reported: false }",
+    "answer": "Look",
+    "request": "01000700000000000000ffffffffffffffffffffffffffffffffffffffff0100",
+    "reply": "07000000000000000001"
+  },
+  {
     "program": "query_route",
     "name": "no file",
     "question": "RouteFacts { files: [] }",

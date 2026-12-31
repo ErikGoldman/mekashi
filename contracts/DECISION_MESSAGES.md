@@ -71,6 +71,7 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V43 | `lateness_check` | Flags nobody, and asks again |
 | V44 | `copies_wanted` | Leaves as many copies as there are, and asks again |
 | V45 | `spending_limit` | Goes on as before, and asks again |
+| V46 | `look_check` | Reads the events |
 | V14 | `query_route` | Reads every file, and raises an alarm |
 | V40 | `table_change` | Changes nothing, and retries |
 | V41 | `row_search` | The same |

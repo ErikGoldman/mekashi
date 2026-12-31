@@ -164,6 +164,7 @@ async fn every_program_gives_the_known_answers() {
     gives_the_known_answers::<LatenessCheck>().await;
     gives_the_known_answers::<CopiesChoice>().await;
     gives_the_known_answers::<SpendingLimitRule>().await;
+    gives_the_known_answers::<LookCheck>().await;
     gives_the_known_answers::<QueryRoute>().await;
     gives_the_known_answers::<TableChange>().await;
     gives_the_known_answers::<RowSearch>().await;
@@ -189,6 +190,7 @@ async fn every_program_refuses_damaged_requests_and_goes_on() {
     refuses_damaged_requests_and_goes_on::<LatenessCheck>().await;
     refuses_damaged_requests_and_goes_on::<CopiesChoice>().await;
     refuses_damaged_requests_and_goes_on::<SpendingLimitRule>().await;
+    refuses_damaged_requests_and_goes_on::<LookCheck>().await;
     refuses_damaged_requests_and_goes_on::<QueryRoute>().await;
     refuses_damaged_requests_and_goes_on::<TableChange>().await;
     refuses_damaged_requests_and_goes_on::<RowSearch>().await;

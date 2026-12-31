@@ -125,7 +125,10 @@ data "aws_iam_policy_document" "program" {
   statement {
     sid = "Records"
     actions = lookup(
-      { receive = ["dynamodb:GetItem"], scale = ["dynamodb:GetItem", "dynamodb:Query"] },
+      {
+        receive = ["dynamodb:GetItem"]
+        scale   = ["dynamodb:GetItem", "dynamodb:Query"]
+      },
       each.key,
       ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PutItem"],
     )
@@ -144,6 +147,16 @@ data "aws_iam_policy_document" "program" {
         variable = "dynamodb:LeadingKeys"
         values   = condition.value
       }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = each.key == "detect" ? [1] : []
+
+    content {
+      sid       = "Count"
+      actions   = ["dynamodb:UpdateItem"]
+      resources = [aws_dynamodb_table.counts.arn]
     }
   }
 

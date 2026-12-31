@@ -59,7 +59,9 @@ pub async fn check_spending(world: &World) {
     };
 
     let told = world.journal.alerts.of(AlertKind::BudgetThreshold);
-    let budgets = budgets(&*world.kv).await.unwrap();
+    let budgets = budgets(&*world.kv).await.unwrap().into_iter();
+    // Each new installation has a budget for the running counts, which cost nothing here.
+    let budgets: Vec<_> = budgets.filter(|budget| budget.spent.is_some()).collect();
     let with_limit = budgets.iter().filter(|budget| budget.setting.is_some());
     assert_eq!(with_limit.count(), 3);
     for budget in budgets {

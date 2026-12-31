@@ -56,9 +56,8 @@ locals {
         "1 hour"     = ["check-lateness"]
         "1 day"      = ["find-slow-attacks"]
       }
-      # Each batch reads all events of its window again, so more copies would mostly read the same.
-      most  = 1, cpu = 1024, memory = 4096
-      takes = ["committed"], sends = ["alerts", "signals", "signal_rows", "entity_rows", "stats"]
+      most  = local.many, cpu = 1024, memory = 4096
+      takes = ["committed"], sends = ["alerts", "signals", "signal_rows", "entity_rows", "stats", "costs"]
       reads = [], writes = [], deletes = [], tables = "read", secrets = []
     }
     decide = {
@@ -113,12 +112,14 @@ locals {
   }
 
   environment = {
-    AWS_REGION         = var.region
-    SIEM_BUCKET        = aws_s3_bucket.data.id
-    SIEM_TABLE         = aws_dynamodb_table.records.name
-    SIEM_QUEUE_PREFIX  = local.queue_prefix
-    SIEM_SECRET_PREFIX = "${var.name}/"
-    SIEM_LISTEN        = "0.0.0.0:${local.receive_port}"
+    AWS_REGION                       = var.region
+    SIEM_BUCKET                      = aws_s3_bucket.data.id
+    SIEM_TABLE                       = aws_dynamodb_table.records.name
+    SIEM_COUNTS_TABLE                = aws_dynamodb_table.counts.name
+    SIEM_QUEUE_PREFIX                = local.queue_prefix
+    SIEM_MICROUSD_PER_MILLION_COUNTS = tostring(ceil(1000000 * var.dollars_per_million_database_changes))
+    SIEM_SECRET_PREFIX               = "${var.name}/"
+    SIEM_LISTEN                      = "0.0.0.0:${local.receive_port}"
   }
 
   environment_of = {

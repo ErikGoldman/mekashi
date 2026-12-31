@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use aws_adapters::{DynamoKv, QueueSettings, S3BlobStore, SecretsManager, SqsQueue, tables_in};
 use aws_config::SdkConfig;
+use budget::CostRecorder;
 use decision_programs::ProgramClient;
 use detect::{QueriedEvents, starter_rules};
 use ingest::Endpoint;
 use pipeline::{
-    Job, Jobs, PROGRAM_TIME_LIMIT, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
+    Job, Jobs, PROGRAM_TIME_LIMIT, PaidCounts, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
     WEBHOOK_TIME_LIMIT, iceberg_tables, model_providers, parser_sandbox,
 };
 use siem_contracts::interfaces::Queue;
@@ -62,6 +63,12 @@ pub struct AwsSettings {
     /// The folder with the programs of the core.
     #[arg(long, env = "SIEM_PROGRAMS")]
     pub programs: PathBuf,
+    /// The DynamoDB table with the running counts of the detector.
+    #[arg(long, env = "SIEM_COUNTS_TABLE")]
+    pub counts_table: String,
+    /// What a million changes of the counts cost, in millionths of a dollar.
+    #[arg(long, env = "SIEM_MICROUSD_PER_MILLION_COUNTS")]
+    pub microusd_per_million_counts: u64,
 }
 
 pub struct AwsPipeline {
@@ -93,10 +100,24 @@ impl AwsPipeline {
             engine: query_engine.clone(),
             max_cost: Microusd::from(0),
         });
+        let clock = Arc::new(SystemClock);
+        let counts = PaidCounts::new(
+            Arc::new(DynamoKv {
+                client: aws_sdk_dynamodb::Client::new(config),
+                table: settings.counts_table.clone(),
+                clock: clock.clone(),
+            }),
+            Arc::new(CostRecorder {
+                costs: queues.costs.clone(),
+                clock: clock.clone(),
+            }),
+            settings.microusd_per_million_counts,
+        );
         let seams = Seams {
             kv: Arc::new(places.kv(config)),
+            counts: Arc::new(counts),
             blobs,
-            clock: Arc::new(SystemClock),
+            clock,
             tables: tables.clone(),
             events: stored.clone(),
             arrivals: stored.clone(),

@@ -15,9 +15,11 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.commit_protocol.specs use contains
 from Rattle.commit_protocol.specs.Lemmas.Meaning use AllFinished, announced_in, same_version
 from Rattle.detection_seam.specs use
-    AtStorage, Brings, Candidate, Detected, Earlier, Follows, Group, IsRead, Step, StorageStep, Switched, Version,
-    at_storage, before, is_on, is_there, next, now, start
-from Rattle.detection_seam.specs.Lemmas.Meaning use Happened, IsAllDone, IsReported, every_match_reaches_everybody
+    AtStorage, Brings, Candidate, CannotMatch, Counted, Detected, Earlier, Follows, Group, IsRead, IsReported, Step,
+    StorageStep, Switched, Version,
+    at_storage, at_storage_since, before, counted_since, here, is_on, is_there, next, now, start
+from Rattle.detection_seam.specs.Lemmas.Meaning use
+    Happened, IsAllDone, every_match_reaches_everybody, is_no_longer
 from Rattle.detecting.specs.Lemmas.Meaning use
     Effect, IsHandedOn, IsKnown, Loaded, PeopleTold, ScoringTold, StorageTold
 
@@ -57,22 +59,24 @@ rule_is_on = Switched true ∷ []
 abbrev stored : List Step
 stored = AtStorage 0 (step 4 1) ∷ AtStorage 0 (step 3 1) ∷ AtStorage 0 (step 1 0) ∷ AtStorage 0 (step 0 0) ∷ rule_is_on
 
-abbrev pub everything : List Step
-everything = Detected 0 version 0 effects ∷ stored
+abbrev counted : List Step
+counted = Counted 0 (λ _. true) ∷ stored
 
-is_no_longer : (seen past : List Step) → Earlier seen past → length seen ≤ length past
-is_no_longer seen _ (now _) = omega
-is_no_longer seen _ (before _ past step then) = omega (is_no_longer seen past then)
+abbrev pub everything : List Step
+everything = Detected 0 version 0 effects ∷ counted
 
 it_is_followed : Follows example_group everything
 it_is_followed =
-    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start tt) refl) refl) refl) refl)
-      (stored, stored, now stored, now stored, refl, (all_told, brings))
+    next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start tt) refl) refl) refl) refl) tt)
+      (stored, counted, before _ _ _ (now stored), now counted, refl, (all_told, brings))
   where
-    one_moment : IsRead stored stored (is_there stored)
-    one_moment = ((λ entry there _. there), λ entry there. (stored, now stored, now stored, there))
-    brings : Brings stored stored 0 example_group [ found ]
-    brings = (stored, now stored, now stored, λ _ _. (is_there stored, one_moment, (0, refl, refl)))
+    one_moment : IsRead counted counted (is_there counted)
+    one_moment = ((λ entry there _. there), λ entry there. (counted, now counted, now counted, there))
+    brings : Brings stored counted 0 example_group [ found ]
+    brings =
+        ( stored, now stored, before _ _ _ (now stored)
+        , λ _. (stored, (λ _. true), now stored, now counted, (λ _ _ _. refl)
+          , λ _. inr (inr (is_there counted, one_moment, (0, refl, refl)))) )
 
 no_message_is_left : IsAllDone everything
 no_message_is_left = (all_stored, all_detected)
@@ -92,7 +96,7 @@ a_match_is_reported =
       (all_later, always_on) (inl (refl, refl)) (λ none. absurd (grind (none)))
   where
     all_later : Earlier rule_is_on everything
-    all_later = before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))))
+    all_later = before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))))
     always_on : (moment : List Step) → Earlier rule_is_on moment → Earlier moment everything → is_on moment ≡ true
     always_on _ _ (now _) = refl
     always_on _ _ (before _ _ _ (now _)) = refl
@@ -100,4 +104,17 @@ a_match_is_reported =
     always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))) = refl
     always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))) = refl
     always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))))) = refl
-    always_on _ was (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))))) = absurd (omega (is_no_longer rule_is_on [] was))
+    always_on _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))))) = refl
+    always_on _ was (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _)))))))) =
+        absurd (omega (is_no_longer rule_is_on [] was))
+
+-- The counts can also say that there is no match yet. One more failed login would be needed here.
+abbrev pub patient_group : Group
+patient_group = record { is_mandatory = true; at_least = 2; entries = example_group.entries; }
+
+pub a_count_can_be_too_low : CannotMatch counted patient_group
+a_count_can_be_too_low =
+    ( rule_is_on
+    , counted_since _ _ _ _ (at_storage_since _ _ _ _ (at_storage_since _ _ _ _ (at_storage_since _ _ _ _
+        (at_storage_since _ _ _ _ (here _)))))
+    , (refl, (refl, tt)), refl )
