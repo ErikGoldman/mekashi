@@ -1,6 +1,5 @@
 //! A stand-in for AWS on this machine, and empty stores in it. It needs no account and costs nothing.
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -10,8 +9,8 @@ use aws_sdk_dynamodb::types::{
     AttributeDefinition, BillingMode, KeySchemaElement, KeyType, ScalarAttributeType,
 };
 use aws_sdk_s3::config::{Credentials, SharedCredentialsProvider};
-use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::process::{Child, ChildStderr, Command};
 
 const REGION: &str = "us-east-1";
 const ACCESS_KEY: &str = "test";
@@ -25,34 +24,37 @@ pub struct StandIn {
 
 impl StandIn {
     pub async fn start() -> Self {
-        let address = free_address();
         let program =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.venv/bin/stand-in-for-aws");
-        let process = Command::new(&program)
-            .args(["--host", "127.0.0.1", "--port", &address.port().to_string()])
+        // It finds a free port itself. If we looked for one, somebody else could take it before the program starts.
+        let mut process = Command::new(&program)
+            .args(["--host", "127.0.0.1", "--port", "0"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .unwrap_or_else(|error| panic!("{}: {error}. Run `make setup`", program.display()));
-        let is_ready = async {
-            while TcpStream::connect(address).await.is_err() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(60), is_ready)
+        let output = process.stderr.take().expect("it is piped");
+        let mut lines = BufReader::new(output).lines();
+        let url = tokio::time::timeout(Duration::from_secs(60), address_in(&mut lines))
             .await
             .expect("it starts within a minute");
+        // It would stop if nobody read what it writes about each request.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         Self {
-            url: format!("http://{address}"),
+            url,
             _process: process,
         }
     }
 }
 
-fn free_address() -> SocketAddr {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap()
+async fn address_in(lines: &mut Lines<BufReader<ChildStderr>>) -> String {
+    while let Some(line) = lines.next_line().await.unwrap() {
+        if let Some((_, address)) = line.split_once("Running on ") {
+            return address.trim().to_owned();
+        }
+    }
+    panic!("the stand-in ended before it was ready");
 }
 
 pub fn config(url: &str) -> SdkConfig {

@@ -1,9 +1,11 @@
+use serde::Deserialize;
 use siem_contracts::interfaces::Handler;
 
 use crate::seams::{Queues, Seams};
 
 /// A stage that takes its work from a queue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Stage {
     Batcher,
     ParseWorker,
@@ -92,6 +94,11 @@ impl Stage {
             Self::AlertSender => &queues.alerts,
             Self::StatCommitter => &queues.stats,
         }
+    }
+
+    /// Also when as much was spent as a person allowed. Then logs are still stored, and people still hear of what was found.
+    pub fn goes_on_at_the_limit(self) -> bool {
+        matches!(self, Self::Batcher | Self::RecordMarker | Self::AlertSender)
     }
 
     /// A raw object can hold many records, so those that read one take few at a time. A channel can take

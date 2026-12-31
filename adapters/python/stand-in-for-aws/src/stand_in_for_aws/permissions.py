@@ -8,6 +8,7 @@ import json
 
 from moto.core.responses import BaseResponse
 from moto.dynamodb.responses import DynamoHandler
+from moto.ecs.responses import EC2ContainerServiceResponse
 from moto.glue.responses import GlueResponse
 from moto.iam.access_control import IAMRequestBase
 from moto.secretsmanager.responses import SecretsManagerResponse
@@ -19,6 +20,7 @@ def name_resources() -> None:
     # It calculates another signature than S3 clients do for some uploads.
     IAMRequestBase.check_signature = lambda self: None  # type: ignore[method-assign]
     DynamoHandler._determine_resource = _table  # type: ignore[attr-defined]
+    EC2ContainerServiceResponse._determine_resource = _program  # type: ignore[attr-defined]
     GlueResponse._determine_resource = _catalog_entry  # type: ignore[attr-defined]
     SecretsManagerResponse._determine_resource = _secret  # type: ignore[attr-defined]
     SQSResponse._determine_resource = _queue  # type: ignore[assignment, method-assign]
@@ -47,6 +49,13 @@ def _table(response: DynamoHandler) -> str:
     request = response.body
     [table] = request.get("RequestItems", [request.get("TableName", "*")])
     return _arn(response, "dynamodb", f"table/{table}")
+
+
+def _program(response: BaseResponse) -> str:
+    """No call of ours is about several services."""
+    request = json.loads(response.body)
+    [service] = request.get("services", [request.get("service", "*")])
+    return _arn(response, "ecs", f"service/{request.get('cluster', '*')}/{service}")
 
 
 def _catalog_entry(response: BaseResponse) -> str:

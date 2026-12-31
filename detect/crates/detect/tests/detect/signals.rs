@@ -424,6 +424,22 @@ async fn an_alert_goes_out_although_everything_after_it_fails() {
     assert_eq!(sent::<Alert>(&detection.alerts).await.len(), 1);
 }
 
+/// The retry can find another match, and then nobody would alert people about this one.
+#[tokio::test]
+async fn scoring_hears_of_a_mandatory_alert_only_after_people() {
+    let detection = Detection::new();
+    let events: Vec<Event> = golden_cloudtrail();
+    let raw_object_id = events[0].raw_object_id.clone();
+    detection.commit(events);
+    let faults = &detection.alerts.faults;
+    faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
+    assert_eq!(detection.detect(&raw_object_id).await.retry, ["m"]);
+    for queue in [&detection.signals, &detection.signal_rows] {
+        let [signal]: [Signal; 1] = sent(queue).await.try_into().unwrap();
+        assert!(!signal.mandatory_alert);
+    }
+}
+
 #[tokio::test]
 async fn a_failed_step_is_repeated_until_everybody_knows() {
     let faults = [

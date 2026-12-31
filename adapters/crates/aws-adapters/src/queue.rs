@@ -7,9 +7,12 @@ use aws_sdk_sqs::Client;
 use aws_sdk_sqs::config::retry::RetryConfig;
 use aws_sdk_sqs::types::{
     BatchResultErrorEntry, ChangeMessageVisibilityBatchRequestEntry,
-    DeleteMessageBatchRequestEntry, MessageSystemAttributeName, SendMessageBatchRequestEntry,
+    DeleteMessageBatchRequestEntry, MessageSystemAttributeName, QueueAttributeName,
+    SendMessageBatchRequestEntry,
 };
-use siem_contracts::interfaces::{Handler, MAX_MESSAGE_BYTES, Message, Queue, SendFailure};
+use siem_contracts::interfaces::{
+    AmountOfWork, Handler, MAX_MESSAGE_BYTES, Message, Queue, SendFailure, Work,
+};
 use siem_contracts::{ErrorKind, InterfaceError, Result};
 
 use crate::errors::interface_error;
@@ -372,6 +375,28 @@ fn retry_delay(settings: &QueueSettings, attempt: u32) -> Duration {
 
 fn seconds(time: Duration) -> i32 {
     i32::try_from(time.min(MAX_INVISIBLE).as_secs()).expect("at most 12 hours")
+}
+
+/// SQS counts only roughly, and what was just sent can be missing.
+#[async_trait]
+impl Work for SqsQueue {
+    async fn amount(&self) -> Result<AmountOfWork> {
+        let waiting = QueueAttributeName::ApproximateNumberOfMessages;
+        let in_work = QueueAttributeName::ApproximateNumberOfMessagesNotVisible;
+        let asked = self.client.get_queue_attributes().queue_url(&self.url);
+        let asked = asked.attribute_names(waiting.clone());
+        let answer = asked.attribute_names(in_work.clone()).send().await;
+        let counts = answer.map_err(interface_error)?.attributes;
+        let count = |name: &QueueAttributeName| {
+            let count = counts.as_ref().and_then(|them| them.get(name));
+            let count = count.and_then(|count| count.parse().ok());
+            count.ok_or_else(|| permanent(format!("SQS did not say {name}")))
+        };
+        Ok(AmountOfWork {
+            waiting: count(&waiting)?,
+            in_work: count(&in_work)?,
+        })
+    }
 }
 
 #[cfg(test)]

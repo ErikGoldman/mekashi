@@ -1,6 +1,16 @@
 # Budget: decisions
 
 - **A budget only counts and alerts.** It never blocks, delays or degrades work.
+- **The spending limit is something else, and the only thing that pauses work.** It is off until a person switches it on. The spec has
+  only budgets. The person who owns this project asked for both.
+- **At the limit, logs are still accepted, written to raw files and marked, and alerts that wait still go out.** Everything else pauses:
+  parsing, saving, detection, investigations, and the checks, which would find that everybody is silent.
+- **There is a limit for a day, and none for a month.** Queues keep a message for 14 days at most, and a pause at the start of a month
+  could last longer.
+- **The cost counter tells people when the limit is reached**, before it stores the totals. Whoever lowers the limit below what was
+  already spent gets no alert, because the page says it at once.
+- **If nobody can read the limit, the work goes on as before.** A broken database must not hide an attack.
+- **What was already begun is finished.** So a day can cost a little more than its limit.
 - **Whoever pays sends the cost to a queue** and goes on. A counter reads the queue. So a slow database never holds up
   the work that was paid for.
 - **Each cost counts for up to three budgets**: everything, its stage, and its source.

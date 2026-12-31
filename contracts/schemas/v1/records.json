@@ -529,7 +529,7 @@
     },
     "AlertKind": {
       "type": "string",
-      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready", "parser_repair", "late_senders"]
+      "enum": ["mandatory_alert", "budget_threshold", "work_skipped", "report_ready", "parser_repair", "late_senders", "spending_limit"]
     },
     "Alert": {
       "description": "Tells people that something needs attention. Any stage writes it, and Console sends it to the alert channels.",

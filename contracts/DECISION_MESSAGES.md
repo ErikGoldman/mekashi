@@ -69,6 +69,8 @@ Any other value of a `bool`, `Option` or enum byte is damage.
 | V38 | `session_check` | Does nothing for the request |
 | V39 | `one_time_code` | Refuses the code |
 | V43 | `lateness_check` | Flags nobody, and asks again |
+| V44 | `copies_wanted` | Leaves as many copies as there are, and asks again |
+| V45 | `spending_limit` | Goes on as before, and asks again |
 | V14 | `query_route` | Reads every file, and raises an alarm |
 | V40 | `table_change` | Changes nothing, and retries |
 | V41 | `row_search` | The same |

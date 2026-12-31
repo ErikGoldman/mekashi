@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use budget::CostRecorder;
+use budget::{CostRecorder, SpendingLimit};
 use console::{AlertSender, ChannelError};
 use decision_programs::ProgramClient;
 use detect::{CheckReport, QueriedEvents, RuleBook, RuleTrials, starter_rules};
@@ -65,6 +65,7 @@ pub struct PipelineSettings {
 pub struct LocalPipeline {
     pub endpoint: Arc<Endpoint>,
     pub cost_recorder: CostRecorder,
+    pub spending_limit: SpendingLimit,
     /// For a person who tries a channel. The stage has its own.
     pub alert_sender: AlertSender,
     pub parser_promoter: ParserPromoter,
@@ -80,6 +81,7 @@ pub struct LocalPipeline {
     pub query_engine: Arc<DuckDbEngine>,
     stages: Vec<(Stage, Box<dyn Handler>)>,
     is_paused: AtomicBool,
+    is_limit_reached: AtomicBool,
     batch_interval: Duration,
     jobs: Jobs,
 }
@@ -189,6 +191,7 @@ impl LocalPipeline {
             sign_in: Arc::new(SignIn::new(sign_in, settings.page)),
             endpoint: Arc::new(seams.endpoint()),
             cost_recorder: seams.cost_recorder(),
+            spending_limit: seams.spending_limit(),
             rule_book: seams.rule_book(),
             rule_trials: seams.rule_trials(),
             alert_sender: seams.alert_sender(),
@@ -202,6 +205,7 @@ impl LocalPipeline {
             blobs,
             queues,
             is_paused: AtomicBool::new(false),
+            is_limit_reached: AtomicBool::new(false),
             batch_interval: settings.batch_interval,
         })
     }
@@ -213,9 +217,9 @@ impl LocalPipeline {
 
     pub async fn keep_running(self: Arc<Self>, stage: Stage) {
         loop {
-            let delivered = match self.is_paused() {
-                true => 0,
-                false => self.run_once(stage).await.unwrap_or_else(|error| {
+            let delivered = match self.may_work(stage.goes_on_at_the_limit()) {
+                false => 0,
+                true => self.run_once(stage).await.unwrap_or_else(|error| {
                     tracing::error!(%error, ?stage, "a batch was not delivered");
                     0
                 }),
@@ -224,6 +228,32 @@ impl LocalPipeline {
                 tokio::time::sleep(self.batch_interval).await;
             }
         }
+    }
+
+    /// The stages and the jobs follow what this finds.
+    pub async fn keep_checking_the_limit(self: Arc<Self>) {
+        loop {
+            self.check_the_limit().await;
+            tokio::time::sleep(self.batch_interval).await;
+        }
+    }
+
+    /// If nobody knows, all goes on as before.
+    async fn check_the_limit(&self) {
+        match self.spending_limit.status().await {
+            Ok(limit) => self
+                .is_limit_reached
+                .store(limit.is_reached, Ordering::Relaxed),
+            Err(error) => tracing::error!(%error, "the spending limit was not checked"),
+        }
+    }
+
+    fn may_work(&self, goes_on_at_the_limit: bool) -> bool {
+        !self.is_paused() && self.is_within_the_limit(goes_on_at_the_limit)
+    }
+
+    fn is_within_the_limit(&self, goes_on_at_the_limit: bool) -> bool {
+        goes_on_at_the_limit || !self.is_limit_reached.load(Ordering::Relaxed)
     }
 
     /// Returns how many messages were in the batch.
@@ -237,11 +267,18 @@ impl LocalPipeline {
         queue.deliver(&**handler, stage.max_batch()).await
     }
 
-    /// Moves everything on by one stage at most, so that a person can follow it.
+    /// Moves everything on by one stage at most, so that a person can follow it. Also while a person pauses it, but not beyond
+    /// the spending limit.
     pub async fn step(&self) -> Result<usize> {
+        self.check_the_limit().await;
         let mut delivered = 0;
         for stage in Stage::ALL.into_iter().rev() {
-            delivered += self.run_once(stage).await?;
+            if self.is_within_the_limit(stage.goes_on_at_the_limit()) {
+                delivered += self.run_once(stage).await?;
+            }
+        }
+        if !self.is_within_the_limit(false) {
+            return Ok(delivered);
         }
         self.jobs.silence_checker.check().await?;
         self.jobs.group_reviewer.review_waiting().await?;
@@ -264,9 +301,9 @@ impl LocalPipeline {
 
     pub async fn keep_doing(self: Arc<Self>, job: Job) {
         loop {
-            let wait = match self.is_paused() {
-                true => job.retry_interval(),
-                false => self.jobs.run(job).await,
+            let wait = match self.may_work(job.goes_on_at_the_limit()) {
+                false => job.retry_interval(),
+                true => self.jobs.run(job).await,
             };
             tokio::time::sleep(wait).await;
         }

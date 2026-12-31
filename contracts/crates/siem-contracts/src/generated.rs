@@ -112,6 +112,8 @@ pub enum AlertKind {
     ParserRepair,
     #[serde(rename = "late_senders")]
     LateSenders,
+    #[serde(rename = "spending_limit")]
+    SpendingLimit,
 }
 impl ::std::convert::TryFrom<&str> for AlertKind {
     type Error = self::error::ConversionError;
@@ -136,6 +138,7 @@ impl ::std::fmt::Display for AlertKind {
             Self::ReportReady => f.write_str("report_ready"),
             Self::ParserRepair => f.write_str("parser_repair"),
             Self::LateSenders => f.write_str("late_senders"),
+            Self::SpendingLimit => f.write_str("spending_limit"),
         }
     }
 }
@@ -149,6 +152,7 @@ impl ::std::str::FromStr for AlertKind {
             "report_ready" => Ok(Self::ReportReady),
             "parser_repair" => Ok(Self::ParserRepair),
             "late_senders" => Ok(Self::LateSenders),
+            "spending_limit" => Ok(Self::SpendingLimit),
             _ => Err("invalid value".into()),
         }
     }
@@ -2091,6 +2095,8 @@ pub enum SettingName {
     IndexFields,
     #[serde(rename = "event_times")]
     EventTimes,
+    #[serde(rename = "spending_limit")]
+    SpendingLimit,
 }
 impl ::std::convert::TryFrom<&str> for SettingName {
     type Error = self::error::ConversionError;
@@ -2127,6 +2133,7 @@ impl ::std::fmt::Display for SettingName {
             Self::IndexTypes => f.write_str("index_types"),
             Self::IndexFields => f.write_str("index_fields"),
             Self::EventTimes => f.write_str("event_times"),
+            Self::SpendingLimit => f.write_str("spending_limit"),
         }
     }
 }
@@ -2152,6 +2159,7 @@ impl ::std::str::FromStr for SettingName {
             "index_types" => Ok(Self::IndexTypes),
             "index_fields" => Ok(Self::IndexFields),
             "event_times" => Ok(Self::EventTimes),
+            "spending_limit" => Ok(Self::SpendingLimit),
             _ => Err("invalid value".into()),
         }
     }
@@ -2477,6 +2485,26 @@ pub struct SpendContext {
     pub source_id: ::std::option::Option<SourceId>,
     pub stage: Stage,
     pub trace_id: TraceId,
+}
+///At this amount, work pauses until the day is over. Logs are still accepted and stored.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub struct SpendingLimitSetting {
+    ///For everything together. A day is a UTC day.
+    pub daily_limit_microusd: ::std::num::NonZeroU64,
+    ///Without it, nothing ever pauses because of spending.
+    pub enabled: bool,
+    pub schema_version: SchemaVersion,
 }
 ///The part of the pipeline that did the work or spent the money.
 #[derive(

@@ -1,0 +1,45 @@
+use messages::{split_u8, split_u32, split_u64};
+
+/// The question. `LimitFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub daily_limit: Option<u64>,
+    pub today: u32,
+    pub last_day: u32,
+    pub spent: u64,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (daily_limit, bytes) = read_limit(bytes)?;
+    let (today, last_day, spent) = read_end(bytes)?;
+    Some(Facts { daily_limit, today, last_day, spent })
+}
+
+fn read_limit(bytes: &[u8]) -> Option<(Option<u64>, &[u8])>
+    ensures { specs.ReadsOne specs.limit_bytes specs.LimitFits bytes.now result }
+{
+    let (tag, bytes) = split_u8(bytes)?;
+    match tag {
+        0 => Some((None, bytes)),
+        1 => {
+            let (limit, bytes) = split_u64(bytes)?;
+            Some((Some(limit), bytes))
+        }
+        _ => None,
+    }
+}
+
+/// The last part of the question.
+fn read_end(bytes: &[u8]) -> Option<(u32, u32, u64)>
+    ensures { specs.ReadsEnd bytes.now result }
+{
+    let (today, bytes) = split_u32(bytes)?;
+    let (last_day, bytes) = split_u32(bytes)?;
+    let (spent, bytes) = split_u64(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some((today, last_day, spent))
+}

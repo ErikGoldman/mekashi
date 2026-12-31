@@ -63,3 +63,6 @@
 - **If the source is late as a whole, its machines are not listed.** There is one thing to repair.
 - **The time in the log counts, even if the event has the time of arrival.** Otherwise every machine of such a source would
   look current.
+- **A sudden surge of logs is a mandatory alert**, so people hear of it within about 20 minutes: the check runs every 10 minutes, and logs of the
+  last 10 are not counted yet. The alert says what a day at that rate costs more, at the average cost of a log in the last 7 days.
+- **A new source raises no such alert**, because nobody knows what is usual for it. Budgets and the spending limit still count what it costs.

@@ -1,6 +1,7 @@
 //! Runs the real program with a stand-in for AWS. Everything between the stages goes through S3, SQS, DynamoDB
 //! and Glue there.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -12,12 +13,16 @@ use std::time::Duration;
 use aws_adapters::testing::{
     StandIn, config, create_bucket, create_database, create_queue, create_table, environment,
 };
-use aws_pipeline::{AwsPipeline, AwsSettings, Places, new_source};
+use aws_pipeline::{AwsPipeline, AwsSettings, Places, Stopping, new_source};
+use aws_sdk_sqs::types::QueueAttributeName;
+use budget::save_spending_limit;
 use decision_programs::built_programs;
-use pipeline::{Queues, Seams};
+use detect::watched_senders;
+use pipeline::{Job, Queues, Seams};
 use serde_json::{Value, json};
+use siem_contracts::interfaces::KvKey;
 use siem_contracts::query::run_to_end;
-use siem_contracts::testing::accept_old_logs;
+use siem_contracts::testing::{accept_old_logs, test_editor};
 use siem_contracts::{ExpectedSender, QueryRequest, SourceId, kv_keys};
 use tempfile::TempDir;
 
@@ -68,6 +73,37 @@ impl RunningProgram {
     }
 }
 
+impl RunningProgram {
+    fn stop_as_aws_does(mut self) {
+        let process = self.0.id().to_string();
+        let asked = Command::new("kill").args(["-TERM", &process]).status();
+        assert!(asked.unwrap().success());
+        assert!(self.0.wait().unwrap().success());
+    }
+}
+
+/// How many messages of each queue somebody has taken and not finished. Leaves out the alerts: they wait in the same
+/// state for their next try, because there is no channel.
+async fn messages_in_work(sqs: &aws_sdk_sqs::Client) -> BTreeMap<String, u32> {
+    let attribute = QueueAttributeName::ApproximateNumberOfMessagesNotVisible;
+    let mut found = BTreeMap::new();
+    let queues = Queues::new(str::to_owned);
+    for name in queues.all().into_iter().filter(|it| **it != queues.alerts) {
+        let full_name = format!("{QUEUE_PREFIX}{name}");
+        let queue = sqs.get_queue_url().queue_name(full_name);
+        let asked = sqs.get_queue_attributes();
+        let asked = asked.set_queue_url(queue.send().await.unwrap().queue_url);
+        let answer = asked.attribute_names(attribute.clone()).send().await;
+        let count = answer.unwrap().attributes.unwrap()[&attribute]
+            .parse()
+            .unwrap();
+        if count > 0 {
+            found.insert(name.clone(), count);
+        }
+    }
+    found
+}
+
 impl Drop for RunningProgram {
     fn drop(&mut self) {
         self.0.kill().unwrap();
@@ -107,10 +143,10 @@ fn settings(storage_worker: PathBuf) -> AwsSettings {
     }
 }
 
-async fn expect_a_silent_machine(seams: &Seams, source_id: &SourceId) {
+async fn expect_a_silent_machine(seams: &Seams, source_id: &SourceId, host: &str) {
     let sender: ExpectedSender = serde_json::from_value(json!({
         "schema_version": 1, "source_id": source_id,
-        "entity": { "type": "hostname", "value": "gone" }, "is_retired": false,
+        "entity": { "type": "hostname", "value": host }, "is_retired": false,
         "silent_after_minutes": 10, "expected_since": "2026-01-01T00:00:00.000Z",
     }))
     .unwrap();
@@ -167,15 +203,18 @@ async fn logs_and_silence_become_signals() {
         .unwrap();
     accept_old_logs(&*ours.seams.kv).await;
     ours.seams.parser_promoter().apply_settings().await.unwrap();
-    expect_a_silent_machine(&ours.seams, &source_id).await;
-    let _pipeline = RunningProgram::pipeline(&stand_in.url, &settings);
+    expect_a_silent_machine(&ours.seams, &source_id, "gone").await;
+    let pipeline = RunningProgram::pipeline(&stand_in.url, &settings);
     let (_endpoint, address) = RunningProgram::endpoint(&stand_in.url, &settings.places);
     assert!(ureq::get(format!("{address}/healthz")).call().is_ok());
     assert_eq!(send(&address, "wrong", b"{}"), 401);
     let logs = repository().join("contracts/fixtures/golden/cloudtrail/raw");
-    for log in fs::read_dir(logs).unwrap() {
-        let body = fs::read(log.unwrap().path()).unwrap();
-        assert_eq!(send(&address, &credential, &body), 202);
+    let logs = fs::read_dir(logs).unwrap();
+    let logs: Vec<_> = logs
+        .map(|log| fs::read(log.unwrap().path()).unwrap())
+        .collect();
+    for log in &logs {
+        assert_eq!(send(&address, &credential, log), 202);
     }
 
     let signals = "SELECT DISTINCT rule_id FROM signals ORDER BY rule_id";
@@ -194,4 +233,50 @@ async fn logs_and_silence_become_signals() {
     let events = rows(&ours.seams, "SELECT count(*) FROM events_current").await;
     let failures = rows(&ours.seams, "SELECT error FROM parse_failures").await;
     assert!(arrived.is_ok(), "{events:?} events, failures: {failures:?}");
+
+    for log in logs.iter().cycle().take(10) {
+        assert_eq!(send(&address, &credential, log), 202);
+    }
+    let sqs = aws_sdk_sqs::Client::new(&config);
+    while messages_in_work(&sqs).await.is_empty() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    pipeline.stop_as_aws_does();
+    assert_eq!(messages_in_work(&sqs).await, BTreeMap::new());
+
+    // Once the limit for a day is spent, the check that a schedule starts does nothing.
+    expect_a_silent_machine(&ours.seams, &source_id, "gone_too").await;
+    spend_something(&ours.seams).await;
+    for (enabled, noticed) in [(true, 1), (false, 2)] {
+        set_limit(&ours.seams, enabled).await;
+        let stopping = Stopping::when_asked().unwrap();
+        assert!(ours.do_once(Job::CheckSilence, stopping).await);
+        let watched = watched_senders(&*ours.seams.kv).await.unwrap();
+        let silent = watched.iter().filter(|it| it.silence.is_some());
+        assert_eq!(silent.count(), noticed);
+    }
+}
+
+/// The totals are of a day that is never over.
+async fn spend_something(seams: &Seams) {
+    let spent = json!({
+        "scope": { "kind": "total" }, "day": 99_991_231, "today_microusd": 5, "this_month_microusd": 5,
+        "alerted_today": 0, "alerted_this_month": 0,
+    });
+    let key = KvKey {
+        partition: "spent".into(),
+        sort: "total".into(),
+    };
+    seams
+        .kv
+        .put_if_absent(&key, &spent.to_string(), None)
+        .await
+        .unwrap();
+}
+
+async fn set_limit(seams: &Seams, enabled: bool) {
+    let limit = json!({ "schema_version": 1, "enabled": enabled, "daily_limit_microusd": 5 });
+    let limit = serde_json::from_value(limit).unwrap();
+    let editor = test_editor(&*seams.kv, &*seams.clock);
+    save_spending_limit(&editor, &limit).await.unwrap();
 }

@@ -5,12 +5,15 @@ It has never run on AWS itself, and nobody has built the container yet, because 
 ## What works, on this machine
 
 - `crates/pipeline` connects the stages. The local program and the one for AWS use the same code.
-- `crates/aws-pipeline` is one program with three parts. `run` runs stages and jobs, `receive` takes logs over HTTP, and
-  `add-source` lets a sender in and prints its credential once.
-- `aws/` has the OpenTofu files: a bucket, a table, queues, a network, a load balancer and eight services, each with its own role.
-- `make check-deployment` deploys all of it to a stand-in for AWS. A second run must change nothing. Then it runs each service
-  with the command, the settings and the rights that it would have on AWS, sends CloudTrail logs to the endpoint, and waits for
-  both signals. No service may log a warning, except that there is no alert channel and no model. In the end it destroys
+- `crates/aws-pipeline` is one program with five parts. `run` runs stages and jobs, `do` does jobs once, `receive` takes
+  logs over HTTP, `scale` starts and stops copies of the others, and `add-source` lets a sender in and prints its credential once.
+- `aws/` has the OpenTofu files: a bucket, a table, queues, a network, a load balancer and nine services, each with its own role.
+- **The number of copies follows the work.** Without work only the endpoint and `scale` run.
+- **What the copies cost counts for the budgets and the spending limit.** At the limit `scale` stops everything but `collect` and `alert`.
+- `make check-deployment` deploys all of it to a stand-in for AWS. A second run must change nothing. Then it starts the endpoint and
+  `scale`, each with the command, the settings and the rights that it would have on AWS, and sends CloudTrail logs. Every other service starts
+  only when `scale` wants a copy, and both signals must arrive. No service may log a warning, except that there is no alert
+  channel and no model. Then it stops all services as AWS would, and runs each schedule once. In the end it destroys
   everything and looks for leftovers.
 - `make image` collects the content of the container and builds it. The content was tried once by hand, with the files of the
   base image, without rights to write and without privileges. The same test passed.
@@ -36,7 +39,7 @@ It has never run on AWS itself, and nobody has built the container yet, because 
 | --- | --- |
 | The console with a sign-in | Nobody can add an alert channel or a model on AWS, or look at a case. Alerts become dead letters after 20 tries. A person must decide how people sign in |
 | A first run in a test account | See below |
-| More processes under load | The number of processes is fixed |
+| More than one copy of `store` and `detect` | They are the limit under load: a table takes one commit at a time, and counting rules read their window again and again |
 | Google Cloud | Nothing exists |
 
 ## What the stand-in cannot show
@@ -46,9 +49,12 @@ It has never run on AWS itself, and nobody has built the container yet, because 
 - The rights that only an alert channel or a model needs: the secrets, and most of what `think` does.
 - Whether a container starts, passes its health check, and reaches the registry.
 - Whether the alarms fire.
-- What it costs. By the prices that I remember, everything together takes roughly 300 dollars a month when idle. Check that first.
+- What it costs. By the prices that I remember, it takes roughly 80 dollars a month when idle: the load balancer, the addresses, two endpoints,
+  `scale`, and the short runs of the jobs. Check that first.
+- How fast many copies are, and how long Fargate takes to start them.
 
 ## Limits
 
+- **AWS allows a new account only few processors at once.** Somebody must ask for more before a large customer comes.
 - One installation per account and region, because the Glue database is always called `siem`.
 - `destroy` stops as long as there are logs, unless `delete_data_on_destroy` is set. Secrets that people created stay.

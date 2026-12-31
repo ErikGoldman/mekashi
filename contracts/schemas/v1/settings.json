@@ -312,6 +312,23 @@
         }
       }
     },
+    "SpendingLimitSetting": {
+      "description": "At this amount, work pauses until the day is over. Logs are still accepted and stored.",
+      "type": "object",
+      "required": ["schema_version", "enabled", "daily_limit_microusd"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "enabled": {
+          "description": "Without it, nothing ever pauses because of spending.",
+          "type": "boolean"
+        },
+        "daily_limit_microusd": {
+          "description": "For everything together. A day is a UTC day.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "ModelTask": {
       "description": "What a model call is for. Code names a task and never a model.",
       "type": "string",
@@ -446,7 +463,7 @@
     },
     "SettingName": {
       "type": "string",
-      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel", "source", "common_entity", "expected_sender", "parser_acceptance", "detection_rule", "given_up_log", "account", "sign_in_provider", "index_types", "index_fields", "event_times"]
+      "enum": ["raw_ttl", "group_fields", "grouping", "budget", "registered_model", "task_assignment", "alert_channel", "source", "common_entity", "expected_sender", "parser_acceptance", "detection_rule", "given_up_log", "account", "sign_in_provider", "index_types", "index_fields", "event_times", "spending_limit"]
     },
     "SettingChange": {
       "description": "History of one change to a setting. Values are the whole setting record before and after.",

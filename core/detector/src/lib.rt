@@ -63,6 +63,8 @@ fn alert_people(batch: &mut Batch)
     }
 }
 
+/// Of a mandatory alert only once people know. Otherwise a retry could find another match, because a log arrived or got
+/// another time, and nothing would ever alert people about this one.
 #[partial]
 #[unconfined]
 fn tell_other_stages(batch: &mut Batch)
@@ -71,7 +73,7 @@ fn tell_other_stages(batch: &mut Batch)
 {
     for candidate in 0..batch.candidates().len() as u32 {
         if let Some(last) = find_match(batch, candidate) {
-            if store(batch, candidate, last) {
+            if have_people_heard(batch, candidate) && store(batch, candidate, last) {
                 score(batch, candidate, last);
             }
         }
@@ -95,12 +97,19 @@ fn is_handed_over(batch: &Batch, candidate: u32) -> bool
 {
     match find_match(batch, candidate) {
         Some(_) => {
-            (!is_mandatory(batch, candidate) || contains(batch.alerted(), candidate))
+            have_people_heard(batch, candidate)
                 && contains(batch.scored(), candidate)
                 && contains(batch.stored(), candidate)
         }
         None => true,
     }
+}
+
+/// Or nobody has to alert them.
+fn have_people_heard(batch: &Batch, candidate: u32) -> bool
+    ensures { result ≡ specs.have_people_heard batch.now candidate }
+{
+    !is_mandatory(batch, candidate) || contains(batch.alerted(), candidate)
 }
 
 fn is_mandatory(batch: &Batch, candidate: u32) -> bool

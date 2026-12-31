@@ -3,12 +3,15 @@
 
 mod jobs;
 mod outside;
+mod running_costs;
+mod scaling;
 mod seams;
 mod stage;
 mod starter_settings;
 
 pub use jobs::{Job, Jobs};
 pub use outside::{STORAGE_TIME_LIMIT, WEBHOOK_TIME_LIMIT, model_providers};
+pub use scaling::{LOOK_INTERVAL, ScaledProgram, Scaler, ScalerSeams};
 pub use seams::{
     PARSER_SANDBOX, PROGRAM_TIME_LIMIT, Programs, Queues, Seams, iceberg_tables, parser_sandbox,
 };

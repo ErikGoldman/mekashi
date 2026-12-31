@@ -70,6 +70,7 @@ async fn run_pipeline(arguments: Arguments) -> Result<(), Box<dyn std::error::Er
     if let Some(link) = pipeline.sign_in.first_account_link().await? {
         eprintln!("There is no account yet. Create the first one within a day at {link}");
     }
+    tokio::spawn(pipeline.clone().keep_checking_the_limit());
     for stage in Stage::ALL {
         tokio::spawn(pipeline.clone().keep_running(stage));
     }

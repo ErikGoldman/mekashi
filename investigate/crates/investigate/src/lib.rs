@@ -19,4 +19,4 @@ pub use investigator::{CASE_LIMIT, InvestigationReport, Investigator};
 pub use reports::{SavedReport, newest_report};
 pub use results::QueryResult;
 pub use tables::TABLES;
-pub use waiting_cases::waiting_case_ids;
+pub use waiting_cases::{WAITING_CASES, waiting_case_ids};

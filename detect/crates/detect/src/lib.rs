@@ -38,7 +38,7 @@ pub use sigma::{NotImported, read_sigma_rule};
 pub use silence_checker::{Silence, SilenceChecker, WatchedSender, watched_senders};
 pub use slow_attack_finder::{SlowAttack, SlowAttackFinder, Suspect, slow_attacks};
 pub use stored_events::{
-    ArrivalGaps, Arrivals, EnoughSignals, HourGap, QueriedEvents, SenderGaps, SourceVolume,
-    StoredEvents, StoredObject, Volumes, WeakSignals,
+    ArrivalGaps, Arrivals, EnoughSignals, HourGap, LogSpending, QueriedEvents, SenderGaps,
+    SourceVolume, StoredEvents, StoredObject, Volumes, WeakSignals,
 };
 pub use volume_checker::{VolumeChange, VolumeChangeKind, VolumeChecker, volume_changes};

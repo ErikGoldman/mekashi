@@ -1,4 +1,4 @@
-//! The portable interfaces on AWS: S3, SQS, DynamoDB, Secrets Manager and Glue.
+//! The portable interfaces on AWS: S3, SQS, DynamoDB, Secrets Manager, Glue and ECS.
 //!
 //! No adapter repeats a write by itself, although the SDK would by default. If the first try had arrived, the
 //! second one would return `conflict` or send a message twice, and the caller could not know why.
@@ -6,6 +6,7 @@
 mod blobs;
 mod catalog;
 mod errors;
+mod fleet;
 mod kv;
 mod queue;
 mod secrets;
@@ -14,6 +15,7 @@ pub mod testing;
 
 pub use blobs::S3BlobStore;
 pub use catalog::tables_in;
+pub use fleet::EcsFleet;
 pub use kv::DynamoKv;
 pub use queue::{QueueSettings, SqsQueue};
 pub use secrets::SecretsManager;

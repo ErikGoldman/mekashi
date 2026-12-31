@@ -47,7 +47,13 @@ export type UnlikelyTime = "fail" | "use_arrival";
  */
 export type TraceId = string;
 export type AlertKind =
-  "mandatory_alert" | "budget_threshold" | "work_skipped" | "report_ready" | "parser_repair" | "late_senders";
+  | "mandatory_alert"
+  | "budget_threshold"
+  | "work_skipped"
+  | "report_ready"
+  | "parser_repair"
+  | "late_senders"
+  | "spending_limit";
 export type Severity = "informational" | "low" | "medium" | "high" | "critical";
 /**
  * The least confidence of the reviewer with which a parser written by AI goes live without a person. never: a person always decides.
@@ -197,7 +203,8 @@ export type SettingName =
   | "sign_in_provider"
   | "index_types"
   | "index_fields"
-  | "event_times";
+  | "event_times"
+  | "spending_limit";
 
 /**
  * The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
@@ -1100,6 +1107,20 @@ export interface Source {
    * SHA-256 of each credential that works now. Two during a rotation. Console creates a credential from at least 128 random bits, shows it once and never stores it.
    */
   credential_digests: Sha256[];
+}
+/**
+ * At this amount, work pauses until the day is over. Logs are still accepted and stored.
+ */
+export interface SpendingLimitSetting {
+  schema_version: SchemaVersion;
+  /**
+   * Without it, nothing ever pauses because of spending.
+   */
+  enabled: boolean;
+  /**
+   * For everything together. A day is a UTC day.
+   */
+  daily_limit_microusd: number;
 }
 /**
  * What one stage did for one source in one window. Written by every stage.

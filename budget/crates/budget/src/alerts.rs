@@ -1,6 +1,7 @@
-use siem_contracts::decisions::SpendResult;
+use siem_contracts::decisions::{SpendResult, SpendTotals};
 use siem_contracts::{
-    Alert, AlertKind, BudgetScope, BudgetSetting, Id, SchemaVersion, Severity, Timestamp, TraceId,
+    Alert, AlertKind, BudgetScope, BudgetSetting, Id, SchemaVersion, Severity,
+    SpendingLimitSetting, Timestamp, TraceId,
 };
 
 /// The alerts that go with new totals. A retry gives the same alert ID, so each channel sends it once.
@@ -31,6 +32,37 @@ pub fn alerts(
     reached
         .map(|reached| reached.alert(&setting.scope, trace_id, now))
         .collect()
+}
+
+/// A retry gives the same alert ID. A higher limit on the same day gives another one.
+pub fn limit_alert(
+    setting: &SpendingLimitSetting,
+    totals: &SpendTotals,
+    trace_id: &TraceId,
+    now: &Timestamp,
+) -> Alert {
+    let limit = setting.daily_limit_microusd.get();
+    let (year, month, day) = split_day(totals.day);
+    let alert_id = format!("spending-limit-{year}-{month}-{day}-{limit}");
+    let body = format!(
+        "{} was spent on {year}-{month}-{day}, and the limit is {}. Logs are still accepted and stored. Nothing is parsed, \
+         searched for attacks or investigated until midnight UTC, or until somebody raises the limit or switches it off.",
+        dollars(totals.spent_today),
+        dollars(limit)
+    );
+    Alert {
+        schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
+        trace_id: trace_id.clone(),
+        alert_id: Id::try_from(alert_id).expect("short, and without other characters"),
+        kind: AlertKind::SpendingLimit,
+        severity: Severity::Critical,
+        title: "Detection is paused: the spending limit is reached"
+            .parse()
+            .expect("it is not empty"),
+        body: body.parse().expect("it is not empty"),
+        link: None,
+        created_at: now.clone(),
+    }
 }
 
 struct Reached {
@@ -70,7 +102,7 @@ impl Reached {
         let amount = dollars(limit.unwrap_or(0));
         let title = format!("{subject} is at {percent}% of its {name} amount");
         let body = format!(
-            "{subject} {when} {period} is {}. The {name} amount is {amount}. No work was stopped.",
+            "{subject} {when} {period} is {}. The {name} amount is {amount}. A budget stops no work.",
             dollars(spent)
         );
         let alert_id = format!("budget-{id}-{period}-{percent}");

@@ -1,0 +1,78 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.messages.specs use ReadsOne
+pub from Rattle.spending_limit.types use facts-Facts as Facts
+
+-- ---- When the work pauses
+
+abbrev pub reaches : (limit : Option ℕ) → (spent : ℕ) → Bool
+reaches None _ = false
+reaches (Some limit) spent = leb limit spent
+
+abbrev pub is_reached : Facts → Bool
+is_reached facts = leb facts.today facts.last_day && reaches facts.daily_limit facts.spent
+
+abbrev pub decide : Facts → ℕ
+decide facts = cond (is_reached facts) 1 0
+
+-- ---- The bytes of a request
+
+abbrev pub limit_bytes : Option ℕ → List ℕ
+limit_bytes None = [ 0 ]
+limit_bytes (Some limit) = 1 ∷ little_endian 8 limit
+
+abbrev pub LimitFits : Option ℕ → Type 0
+LimitFits None = ⊤
+LimitFits (Some limit) = limit < 2 ^ 64
+
+abbrev pub end_bytes : (today last_day spent : ℕ) → List ℕ
+end_bytes today last_day spent = little_endian 4 today ++ (little_endian 4 last_day ++ little_endian 8 spent)
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts = limit_bytes facts.daily_limit ++ end_bytes facts.today facts.last_day facts.spent
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    LimitFits facts.daily_limit × (facts.today < 2 ^ 32) × (facts.last_day < 2 ^ 32) × (facts.spent < 2 ^ 64)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ [ decide facts ]
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsEnd : List ℕ → Option (ℕ × ℕ × ℕ) → Type 0
+ReadsEnd bytes (Some it) =
+    (it.0 < 2 ^ 32) × (it.1 < 2 ^ 32) × (it.2 < 2 ^ 64) × (bytes ≡ end_bytes it.0 it.1 it.2)
+ReadsEnd bytes None =
+    (today last_day spent : ℕ) → today < 2 ^ 32 → last_day < 2 ^ 32 → spent < 2 ^ 64
+    → bytes ≢ end_bytes today last_day spent
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

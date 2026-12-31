@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use detect::{LatenessChecker, SilenceChecker, SlowAttackFinder, VolumeChecker};
 use ingest::{InboxSweeper, RawSweeper};
-use investigate::Investigator;
-use parsers::ParserRepairer;
-use score::GroupReviewer;
+use investigate::{Investigator, WAITING_CASES};
+use parsers::{ParserRepairer, UNREAD_LOGS};
+use score::{GroupReviewer, REVIEW_REQUESTS};
+use serde::Deserialize;
 use siem_contracts::Result;
 use storage::{DuckDbEngine, IcebergTables};
 
@@ -17,7 +18,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// Work that no message starts. Two processes may do the same job at once, but they may pay twice for a model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Job {
     CheckSilence,
     CheckVolumes,
@@ -25,6 +27,7 @@ pub enum Job {
     FindSlowAttacks,
     ReviewGroups,
     Investigate,
+    ApplySettings,
     RepairParsers,
     TidyTables,
     ListOutdatedCopies,
@@ -33,13 +36,14 @@ pub enum Job {
 }
 
 impl Job {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::CheckSilence,
         Self::CheckVolumes,
         Self::CheckLateness,
         Self::FindSlowAttacks,
         Self::ReviewGroups,
         Self::Investigate,
+        Self::ApplySettings,
         Self::RepairParsers,
         Self::TidyTables,
         Self::ListOutdatedCopies,
@@ -50,7 +54,9 @@ impl Job {
     /// From the end of one run to the start of the next.
     pub fn interval(self) -> Duration {
         match self {
-            Self::ReviewGroups | Self::Investigate | Self::RepairParsers => 5 * SECOND,
+            Self::ReviewGroups | Self::Investigate | Self::ApplySettings | Self::RepairParsers => {
+                5 * SECOND
+            }
             // A query reads a file without the index until then.
             Self::TidyTables => 10 * SECOND,
             Self::CheckSilence => 30 * SECOND,
@@ -62,6 +68,29 @@ impl Job {
             // Its query reads a month of signals.
             Self::FindSlowAttacks => 24 * HOUR,
         }
+    }
+
+    /// Where its work waits, if it has any that somebody else could count.
+    pub fn waiting_list(self) -> Option<&'static str> {
+        match self {
+            Self::ReviewGroups => Some(REVIEW_REQUESTS),
+            Self::Investigate => Some(WAITING_CASES),
+            Self::RepairParsers => Some(UNREAD_LOGS),
+            Self::CheckSilence
+            | Self::CheckVolumes
+            | Self::CheckLateness
+            | Self::FindSlowAttacks
+            | Self::ApplySettings
+            | Self::TidyTables
+            | Self::ListOutdatedCopies
+            | Self::SweepRawFiles
+            | Self::SweepInbox => None,
+        }
+    }
+
+    /// Also when as much was spent as a person allowed. Without new events, the checks would find that everybody is silent.
+    pub fn goes_on_at_the_limit(self) -> bool {
+        matches!(self, Self::SweepRawFiles | Self::SweepInbox)
     }
 
     /// The same after a run that failed, or that did not happen.
@@ -104,7 +133,15 @@ impl Jobs {
 
     /// Does the job once, and returns how long to wait before the next time.
     pub async fn run(&self, job: Job) -> Duration {
-        let is_done = match job {
+        match self.run_once(job).await {
+            true => job.interval(),
+            false => job.retry_interval(),
+        }
+    }
+
+    /// Whether all of it worked. The log says what did not.
+    pub async fn run_once(&self, job: Job) -> bool {
+        match job {
             Job::CheckSilence => done(job, self.silence_checker.check().await).is_some(),
             Job::CheckVolumes => done(job, self.volume_checker.check().await).is_some(),
             Job::CheckLateness => done(job, self.lateness_checker.check().await)
@@ -113,12 +150,11 @@ impl Jobs {
                 .is_some_and(|report| report.failed == 0),
             Job::ReviewGroups => done(job, self.group_reviewer.review_waiting().await).is_some(),
             Job::Investigate => done(job, self.investigator.investigate_waiting().await).is_some(),
-            Job::RepairParsers => {
-                // First, so that logs that failed under the old settings are read again soon.
-                let applied =
-                    done(job, self.parser_repairer.promoter.apply_settings().await).is_some();
-                done(job, self.parser_repairer.repair_waiting().await).is_some() && applied
+            // Logs that failed under the old settings are read again after it.
+            Job::ApplySettings => {
+                done(job, self.parser_repairer.promoter.apply_settings().await).is_some()
             }
+            Job::RepairParsers => done(job, self.parser_repairer.repair_waiting().await).is_some(),
             Job::TidyTables => {
                 // Merges first, so that the index has the new files soon.
                 let merged = done(job, self.tables.merge_small_files().await).is_some();
@@ -129,10 +165,6 @@ impl Jobs {
             }
             Job::SweepRawFiles => done(job, self.raw_sweeper.sweep().await).is_some(),
             Job::SweepInbox => done(job, self.inbox_sweeper.sweep().await).is_some(),
-        };
-        match is_done {
-            true => job.interval(),
-            false => job.retry_interval(),
         }
     }
 }

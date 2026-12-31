@@ -44,3 +44,15 @@ variable "delete_data_on_destroy" {
   type        = bool
   default     = false
 }
+
+variable "dollars_per_processor_hour" {
+  description = "What Fargate costs in this region. Budgets and the spending limit count with it."
+  type        = number
+  default     = 0.04048
+}
+
+variable "dollars_per_gigabyte_hour" {
+  description = "What the memory of Fargate costs in this region."
+  type        = number
+  default     = 0.004445
+}

@@ -51,7 +51,7 @@ cases and alerts.
   goes live without you.
 - **Raw files:** the list says which of them are still needed, and deletes the others after a number of days if you ask
   for that. You can give up a log that no parser can read, so that it does not keep its file.
-- **Settings:** you can set budgets, add channels that receive the alerts, and say who should send logs.
+- **Settings:** you can set budgets and a spending limit, add channels that receive the alerts, and say who should send logs.
 - **Accounts:** an analyst looks at everything, searches and gives verdicts. An admin also changes settings, rules, parsers and
   accounts. You can let others in with a password, or with Google, Microsoft, Okta, Auth0 or any other provider that speaks
   OpenID Connect. Register the SIEM there as a web application, and enter its issuer, client ID and client secret. The page

@@ -12,8 +12,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use decision_programs::built_programs;
 use detect::{
-    Arrivals, EnoughSignals, EventFilter, QueriedEvents, Rule, StoredEvents, StoredObject, Volumes,
-    WeakSignals,
+    Arrivals, EnoughSignals, EventFilter, LogSpending, QueriedEvents, Rule, StoredEvents,
+    StoredObject, Volumes, WeakSignals,
 };
 use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router};
 use parsers::write_events;
@@ -554,6 +554,18 @@ async fn logs_are_counted_on_the_days_when_their_source_was_known() {
     arrived("just_in_time", "18T12:00:00.000Z", 4, "ingest").await;
     arrived("too_late", "18T12:00:00.001Z", 4, "ingest").await;
     arrived("forgotten", "10T11:59:59.999Z", 4, "ingest").await;
+    for (number, (time, cost)) in [("12:00", 5), ("12:59", 6), ("13:00", 100)]
+        .iter()
+        .enumerate()
+    {
+        let entry = json!({
+            "schema_version": 1, "trace_id": "0".repeat(32), "cost_id": number.to_string(),
+            "request_id": "r", "stage": "store", "spent_at": format!("2026-01-20T{time}:00.000Z"),
+            "cost_microusd": cost,
+        });
+        let rows = &page.pipeline.queues.cost_rows;
+        rows.send(&entry.to_string()).await.unwrap();
+    }
     page.finish().await;
 
     let stored = QueriedEvents {
@@ -576,6 +588,12 @@ async fn logs_are_counted_on_the_days_when_their_source_was_known() {
         ("too_late", 0, &[0]),
     ];
     assert_eq!(found, expected);
+    let spending = stored.spending(&window, &trace_id).await.unwrap();
+    let expected = LogSpending {
+        cost_microusd: 11,
+        logs: 2,
+    };
+    assert_eq!(spending, expected);
 }
 
 /// With the real index and the finished program V14.
@@ -1064,6 +1082,47 @@ async fn a_cost_over_the_budget_reaches_the_channels() {
     let received = overview["received_alerts"].as_array().unwrap();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0]["alert_id"], row["alert"]["alert_id"]);
+}
+
+#[tokio::test]
+async fn at_the_limit_logs_are_only_stored_until_somebody_raises_it() {
+    let page = Page::new().await;
+    let set_limit = async |enabled: bool, dollars: u64| {
+        let limit = json!({
+            "schema_version": 1, "enabled": enabled, "daily_limit_microusd": dollars * 1_000_000,
+        });
+        let answer = page.post("/api/spending-limit", limit).await;
+        assert_eq!(answer.0, StatusCode::NO_CONTENT);
+    };
+    let pay = async |dollars: u64| {
+        let cost = json!({
+            "stage": "investigate", "source_id": null, "cost_microusd": dollars * 1_000_000,
+        });
+        page.post("/api/costs", cost).await;
+        page.finish().await;
+    };
+    set_limit(false, 5).await;
+    pay(6).await;
+    let overview = page.get("/api/overview").await;
+    assert_eq!(overview["spending_limit"]["is_reached"], false);
+    assert_eq!(overview["alert_count"], 0);
+
+    set_limit(true, 7).await;
+    pay(2).await;
+    page.send(b"no log".to_vec()).await;
+    page.finish().await;
+    let overview = page.get("/api/overview").await;
+    assert_eq!(overview["spending_limit"]["is_reached"], true);
+    assert_eq!(overview["alerts"][0]["alert"]["kind"], "spending_limit");
+    assert_eq!(overview["alerts"][0]["told"], json!(["This page"]));
+    assert_eq!(overview["raw_files"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["queues"]["parse"]["succeeded"], 0);
+
+    set_limit(true, 9).await;
+    page.finish().await;
+    let overview = page.get("/api/overview").await;
+    assert_eq!(overview["spending_limit"]["is_reached"], false);
+    assert_eq!(overview["queues"]["parse"]["succeeded"], 1);
 }
 
 #[tokio::test]

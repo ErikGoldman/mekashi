@@ -98,21 +98,51 @@ data "aws_iam_policy_document" "program" {
     }
   }
 
-  # Whoever faces the internet can only look up the sources.
+  dynamic "statement" {
+    for_each = each.key == "scale" ? [1] : []
+
+    content {
+      sid       = "CountWork"
+      actions   = ["sqs:GetQueueAttributes"]
+      resources = [for queue in aws_sqs_queue.work : queue.arn]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = each.key == "scale" ? [1] : []
+
+    content {
+      sid     = "StartAndStopCopies"
+      actions = ["ecs:DescribeServices", "ecs:UpdateService"]
+      resources = [
+        for name in keys(local.scaled_services) :
+        "arn:aws:ecs:${var.region}:${data.aws_caller_identity.current.account_id}:service/${aws_ecs_cluster.main.name}/${name}"
+      ]
+    }
+  }
+
+  # Whoever faces the internet can only look up the sources, and whoever scales only what waits for a job and what was spent.
   statement {
     sid = "Records"
-    actions = each.key == "receive" ? ["dynamodb:GetItem"] : [
-      "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PutItem",
-    ]
+    actions = lookup(
+      { receive = ["dynamodb:GetItem"], scale = ["dynamodb:GetItem", "dynamodb:Query"] },
+      each.key,
+      ["dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:PutItem"],
+    )
     resources = [aws_dynamodb_table.records.arn]
 
     dynamic "condition" {
-      for_each = each.key == "receive" ? [1] : []
+      for_each = [
+        for partitions in lookup({
+          receive = [["source"]]
+          scale   = [["review_request", "waiting_case", "unread_logs", "spending_limit", "spent"]]
+        }, each.key, []) : partitions
+      ]
 
       content {
         test     = "ForAllValues:StringEquals"
         variable = "dynamodb:LeadingKeys"
-        values   = ["source"]
+        values   = condition.value
       }
     }
   }

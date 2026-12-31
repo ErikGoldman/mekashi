@@ -13,6 +13,26 @@
   would cost three times as much when idle. Separate are those that meet strangers: the endpoint, the parsers that an AI wrote,
   the AI models, and the alerts that go to addresses people chose. Only `store` can change the tables.
 - **Programs have public addresses and no way in.** A NAT gateway would hide the addresses, and costs extra for every gigabyte.
+- **Jobs that run by the clock are not part of a service.** The scheduler of AWS starts each in a short run of its own, with the
+  rights of the service that it belongs to. Otherwise no service could ever stop. A run that fails tries again up to five times.
+  Jobs that follow the work of a service, such as the merge of small files, stay in it.
+- **The silence check runs every 10 minutes on AWS**, and every 30 seconds locally. Each run costs at least a minute of computing.
+- **Whoever is asked to stop finishes the batch that it has**, and takes no other. AWS waits two minutes and then ends it. The messages
+  of an unfinished batch come back a minute later, so nothing is lost.
+- **The number of copies follows the work, and nobody sets a target.** The small service `scale` looks at the queues every 15 seconds,
+  and the proved program V44 decides. The scaling of AWS itself wants a target for each queue, takes minutes to notice the first
+  message after a break, and cannot see what waits in the database for a model.
+- **`scale` has few rights**: it counts messages, reads three waiting lists, the limit and what was spent, says what the copies cost, and changes
+  their number. If it stops, everything stays
+  as it is until AWS has started it again.
+- **`store` and `detect` have one copy at most**, for now. A table takes one commit at a time, and each batch of the detector reads its whole
+  window again, so more copies would not be faster. `think` has one, because no limit of cost was tried with more.
+- **The number of endpoints follows their processor**, because they have no queue. AWS does that itself.
+- **What waits for its next try counts as work**, because SQS does not tell the two apart. So many failing messages can hide that there
+  are too few copies, and a program stays as long as something fails.
+- **Changed settings of events count after up to 10 minutes on AWS**, and after 5 seconds locally. They need no other program.
+- **The endpoint and the load balancer are always there**, although the spec wants no computing cost without data. A sender cannot
+  wait until a program has started. The owner of the project agreed.
 - **A new version stops the old one first**, except for the endpoint. A job must not run twice at once, because it could pay
   twice for a model. Work waits in the queues for a minute.
 - **The health check asks nothing of AWS.** During an outage there, the load balancer would otherwise replace every process.

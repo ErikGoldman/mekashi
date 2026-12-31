@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use budget::{BudgetStatus, CostCounter, CostRecorder, budgets, save_budget};
+use budget::{
+    BudgetStatus, CostCounter, CostRecorder, SpendingLimit, budgets, save_budget,
+    save_spending_limit,
+};
 use decision_programs::{ProgramClient, built_programs};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Budget, Queue};
@@ -70,7 +73,30 @@ impl World {
             cost_rows: self.cost_rows.clone(),
             clock: self.clock.clone(),
             program: Arc::new(ProgramClient::of_decision(&built_programs(), limit)),
+            limit: self.limit(),
         }
+    }
+
+    fn limit(&self) -> SpendingLimit {
+        let program = ProgramClient::of_decision(&built_programs(), Duration::from_secs(20));
+        SpendingLimit {
+            kv: self.kv.clone(),
+            clock: self.clock.clone(),
+            program: Arc::new(program),
+        }
+    }
+
+    async fn set_limit(&self, enabled: bool, amount: u64) {
+        let setting = json!({
+            "schema_version": 1, "enabled": enabled, "daily_limit_microusd": amount,
+        });
+        let setting = serde_json::from_value(setting).unwrap();
+        let editor = test_editor(&*self.kv, &*self.clock);
+        save_spending_limit(&editor, &setting).await.unwrap();
+    }
+
+    async fn is_paused(&self) -> bool {
+        self.limit().status().await.unwrap().is_reached
     }
 
     async fn count(&self) {
@@ -184,7 +210,7 @@ async fn an_alert_says_what_was_spent() {
     );
     assert_eq!(
         *alerts[0].body,
-        *"Spending of investigate on 2026-01-30 is $4.10. The daily amount is $5.00. No work was stopped."
+        *"Spending of investigate on 2026-01-30 is $4.10. The daily amount is $5.00. A budget stops no work."
     );
 }
 
@@ -318,4 +344,52 @@ async fn nothing_is_forgotten_whatever_goes_wrong() {
         assert!(alerts.contains(&highest), "seed {seed}: {highest}");
         assert!(u64::from(spent.alerted_today) + 50 > spent.today_microusd);
     }
+}
+
+#[tokio::test]
+async fn work_pauses_at_the_limit_until_the_day_is_over() {
+    let world = World::with_a_budget(json!({ "kind": "source", "source_id": "other" })).await;
+    world.pay(500).await;
+    world.count().await;
+    assert!(!world.is_paused().await);
+    world.set_limit(false, 500).await;
+    assert!(!world.is_paused().await);
+    world.set_limit(true, 501).await;
+    assert!(!world.is_paused().await);
+    assert_eq!(world.alert_ids(), [""; 0]);
+
+    world.pay(1).await;
+    world.count().await;
+    assert!(world.is_paused().await);
+    // What was paid before the pause can be counted during it, and nobody needs to hear of the limit again.
+    world.pay(1).await;
+    world.count().await;
+    assert_eq!(world.alert_ids(), ["spending-limit-2026-01-30-501"]);
+    assert_eq!(world.alerts()[0].severity, Severity::Critical);
+
+    world.set_limit(true, 600).await;
+    assert!(!world.is_paused().await);
+    world.pay(98).await;
+    world.count().await;
+    assert!(world.is_paused().await);
+    let expected = [
+        "spending-limit-2026-01-30-501",
+        "spending-limit-2026-01-30-600",
+    ];
+    assert_eq!(world.alert_ids(), expected);
+    world.clock.advance_ms(DAY_MS / 2);
+    assert!(!world.is_paused().await);
+}
+
+/// Work pauses only after people were told, or the alert comes with the next try.
+#[tokio::test]
+async fn an_alert_about_the_limit_that_fails_is_sent_again() {
+    let world = World::with_a_budget(json!({ "kind": "source", "source_id": "other" })).await;
+    world.set_limit(true, 10).await;
+    let faults = &world.alerts.faults;
+    faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
+    world.pay(10).await;
+    world.count().await;
+    assert_eq!(world.alert_ids(), ["spending-limit-2026-01-30-10"]);
+    assert!(world.is_paused().await);
 }

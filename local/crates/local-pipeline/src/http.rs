@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use budget::save_budget;
+use budget::{save_budget, save_spending_limit};
 use console::{ChannelError, Judgment, give_verdict};
 use detect::{
     ImportError, InventoryList, KnownRule, Rule, RuleError, Trial, TrialError, WatchRequest,
@@ -30,7 +30,8 @@ use siem_contracts::settings::all_records;
 use siem_contracts::{
     BlobPath, BudgetSetting, Entity, EntityTypeScope, ErrorKind, GroupingSetting, Id,
     InterfaceError, Microusd, ModelTask, NonEmptyText, ParserAcceptanceSetting, QueryPage,
-    RawTtlSetting, Sha256, SourceId, SpendContext, Stage, TraceId, kv_keys, setting_changes,
+    RawTtlSetting, Sha256, SourceId, SpendContext, SpendingLimitSetting, Stage, TraceId, kv_keys,
+    setting_changes,
 };
 use sign_in::{Pages, Person, SignInError, protect};
 use storage::TableSize;
@@ -114,6 +115,7 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         .route("/api/raw-ttl/reset", post(reset_raw_ttl))
         .merge(ingestion::routes())
         .route("/api/budgets", post(set_budget))
+        .route("/api/spending-limit", post(set_spending_limit))
         .route("/api/settings", get(show_settings))
         .route("/api/groupings", post(set_grouping))
         .route("/api/groupings/reset", post(follow_the_default))
@@ -442,6 +444,15 @@ async fn set_budget(
     Json(setting): Json<BudgetSetting>,
 ) -> Result<StatusCode, ApiError> {
     save_budget(&app.pipeline.editor(&person), &setting).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_spending_limit(
+    State(app): State<Arc<App>>,
+    person: Person,
+    Json(setting): Json<SpendingLimitSetting>,
+) -> Result<StatusCode, ApiError> {
+    save_spending_limit(&app.pipeline.editor(&person), &setting).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

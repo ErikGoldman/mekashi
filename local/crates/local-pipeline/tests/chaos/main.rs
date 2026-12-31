@@ -371,6 +371,7 @@ fn disturbed_programs(chaos: &Arc<Chaos>, role: Role) -> Programs {
         volume_check: disturb(real.volume_check, chaos, role),
         lateness_check: disturb(real.lateness_check, chaos, role),
         spend_counter: disturb(real.spend_counter, chaos, role),
+        spending_limit: disturb(real.spending_limit, chaos, role),
         record_marker: disturb(real.record_marker, chaos, role),
         parser_promotion: disturb(real.parser_promotion, chaos, role),
         model_choice: disturb(real.model_choice, chaos, role),

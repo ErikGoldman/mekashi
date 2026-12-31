@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "copies_wanted",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//messages",
+        "@rattle//library/std",
+    ],
+)

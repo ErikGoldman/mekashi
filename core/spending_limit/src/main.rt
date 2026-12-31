@@ -1,0 +1,58 @@
+//! V45. Decides whether the work pauses because as much was spent today as a person allowed. `specs/Lib.antt` says when,
+//! and `lemmas/Meaning.antt` proves what holds for that.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod facts;
+
+use facts::{Facts, read_facts};
+use messages::{begin_answer, read_message, refuse, split_request, write_message};
+
+#[partial]
+#[unconfined]
+fn main() {
+    while let Some(message) = read_message() {
+        if !write_message(&respond(&message)) {
+            return;
+        }
+    }
+}
+
+/// The whole program between reading a message and writing its reply.
+fn respond(message: &[u8]) -> Vec<u8>
+    ensures { specs.IsRight message.now result }
+{
+    match read_request(message) {
+        Some((request_id, facts)) => {
+            let mut reply = begin_answer(request_id);
+            reply.push(decide(facts));
+            reply
+        }
+        None => refuse(message),
+    }
+}
+
+fn read_request(message: &[u8]) -> Option<(u64, Facts)>
+    ensures { specs.ReadsRequest message.now result }
+{
+    let (request_id, question) = split_request(message)?;
+    Some((request_id, read_facts(question)?))
+}
+
+/// 0: go on. 1: pause until the day is over.
+fn decide(facts: Facts) -> u8
+    ensures { result ≡ specs.decide facts }
+{
+    if is_reached(facts) { 1 } else { 0 }
+}
+
+/// The totals are those of the day of the last cost, which can be over. As in V1, a day that is ahead counts as today.
+fn is_reached(facts: Facts) -> bool
+    ensures { result ≡ specs.is_reached facts }
+{
+    match facts.daily_limit {
+        Some(limit) => facts.today <= facts.last_day && limit <= facts.spent,
+        None => false,
+    }
+}

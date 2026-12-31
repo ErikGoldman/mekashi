@@ -195,10 +195,11 @@ pub async fn check_detection(world: &World) {
         })
         .collect();
     assert!(missing.is_empty(), "Scoring never heard of {missing:?}");
-    let mandatory = signals.iter().filter(|signal| signal.mandatory_alert);
-    let mandatory = ids(mandatory.map(|signal| signal.signal_id.as_str()));
     let alerted = ids(alerts.keys().map(String::as_str));
-    let missing: Vec<_> = mandatory.difference(&alerted).collect();
+    let mandatory = signals.iter().filter(|signal| signal.mandatory_alert);
+    let missing: Vec<_> = mandatory
+        .filter(|signal| !alerted.contains(signal.signal_id.as_str()))
+        .collect();
     assert!(missing.is_empty(), "people never heard of {missing:?}");
     // An alert goes out before anything else. If the detector stops then and the log gets another time, Scoring hears only
     // of the match with the new time.

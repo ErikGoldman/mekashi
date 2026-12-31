@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use budget::{CostCounter, CostRecorder};
+use budget::{CostCounter, CostRecorder, SpendingLimit};
 use console::AlertSender;
 use decision_programs::ProgramClient;
 use detect::{
@@ -22,7 +22,7 @@ use siem_contracts::decisions::{
     Alerting, Batching, CaseStatusRule, Committing, DecisionProgram, Detecting, InboxCleanup,
     Investigating, LatenessCheck, ModelSelection, ParserPromotion, Parsing, RawRetention,
     RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule, SpendCounter,
-    StageProgram, VolumeCheck,
+    SpendingLimitRule, StageProgram, VolumeCheck,
 };
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, QueryEngine, Queue, Secrets, Webhooks};
 use siem_contracts::{
@@ -219,6 +219,7 @@ pub struct Programs {
     pub volume_check: Arc<dyn DecisionProgram<VolumeCheck>>,
     pub lateness_check: Arc<dyn DecisionProgram<LatenessCheck>>,
     pub spend_counter: Arc<dyn DecisionProgram<SpendCounter>>,
+    pub spending_limit: Arc<dyn DecisionProgram<SpendingLimitRule>>,
     pub record_marker: Arc<dyn DecisionProgram<RecordMarking>>,
     pub parser_promotion: Arc<dyn DecisionProgram<ParserPromotion>>,
     pub model_choice: Arc<dyn DecisionProgram<ModelSelection>>,
@@ -246,6 +247,7 @@ impl Programs {
             volume_check: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
             lateness_check: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
             spend_counter: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
+            spending_limit: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
             record_marker: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
             parser_promotion: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
             model_choice: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
@@ -398,6 +400,7 @@ impl Seams {
             kv: self.kv.clone(),
             volumes: self.volumes.clone(),
             outlet: self.signal_outlet(),
+            alerts: self.queues.alerts.clone(),
             clock: self.clock.clone(),
             program: self.programs.volume_check.clone(),
         }
@@ -543,6 +546,16 @@ impl Seams {
             cost_rows: self.queues.cost_rows.clone(),
             clock: self.clock.clone(),
             program: self.programs.spend_counter.clone(),
+            limit: self.spending_limit(),
+        }
+    }
+
+    /// For whoever runs the stages.
+    pub fn spending_limit(&self) -> SpendingLimit {
+        SpendingLimit {
+            kv: self.kv.clone(),
+            clock: self.clock.clone(),
+            program: self.programs.spending_limit.clone(),
         }
     }
 

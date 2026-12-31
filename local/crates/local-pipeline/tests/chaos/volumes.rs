@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use detect::{SourceVolume, VolumeChangeKind, Volumes, volume_changes};
+use detect::{LogSpending, SourceVolume, VolumeChangeKind, Volumes, volume_changes};
 use siem_contracts::{Result, Stage, StageStat, TableName, TimeWindow, Timestamp, TraceId};
 use storage::testing::MemoryTables;
 
@@ -42,6 +42,13 @@ impl Volumes for VolumesInMemory {
             volume("cloudtrail", arrived * LOGS_THAT_A_LOG_STANDS_FOR, 1),
             volume("syslog", 0, 1_000),
         ])
+    }
+
+    async fn spending(&self, _: &TimeWindow, _: &TraceId) -> Result<LogSpending> {
+        Ok(LogSpending {
+            cost_microusd: 1,
+            logs: 1,
+        })
     }
 }
 

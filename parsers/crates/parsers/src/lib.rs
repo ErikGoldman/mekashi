@@ -37,7 +37,7 @@ pub use proposals::{
     parser_acceptances, remove_own_parser_acceptance, save_parser_acceptance, waiting_proposals,
 };
 pub use record_marker::RecordMarker;
-pub use repair::{Cause, ParserRepairer, RepairReport, UnreadLogs, unread_logs_of};
+pub use repair::{Cause, ParserRepairer, RepairReport, UNREAD_LOGS, UnreadLogs, unread_logs_of};
 pub use runtime::{MAX_EVENTS_PER_RECORD, ParsedEvent, Parser, TIME_LIMIT};
 pub use sandbox::{
     RecordResult, Sandbox, SandboxError, SandboxLimits, SandboxedParser, run_in_sandbox,

@@ -166,11 +166,15 @@ pub fn alert(batch: &mut Batch, candidate: u32, last: usize) -> bool
 }
 
 /// Sends the signal of a candidate to Scoring. Storage must know of it already: if this program stops in
-/// between and another event arrives, the retry finds another match, and nothing would ever store this one.
+/// between and another event arrives, the retry finds another match, and nothing would ever store this one. For the same reason people
+/// must have heard of a mandatory alert.
 #[partial]
 #[unconfined]
 pub fn score(batch: &mut Batch, candidate: u32, last: usize) -> bool
-    requires { specs.IsMatch batch.old candidate last × (specs.contains candidate batch.old.stored ≡ true) }
+    requires {
+        specs.IsMatch batch.old candidate last × (specs.contains candidate batch.old.stored ≡ true)
+        × (specs.have_people_heard batch.old candidate ≡ true)
+    }
     ensures { batch.new ≡ specs.after_telling_scoring result candidate batch.old }
 {
     let is_done = hand_over(batch.request_id, SCORE, candidate, last);

@@ -21,7 +21,7 @@ use question::first_question;
 use repair_services::RepairServices;
 use unread::{WaitingSource, unread_logs};
 
-pub use unread::{Cause, UnreadLogs, unread_logs_of};
+pub use unread::{Cause, UNREAD_LOGS, UnreadLogs, unread_logs_of};
 pub(crate) use unread::{Causes, note_unread};
 
 /// Works off what the parse worker could not read.

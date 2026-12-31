@@ -15,3 +15,7 @@ unsafe_code = "forbid"
 # The tests spend most of their time in dependencies, above all in compiling parsers.
 [profile.dev.package."*"]
 opt-level = 1
+
+[profile.dev]
+# Enough for the lines in a backtrace. With everything a debugger could want, one program had 1.5 GB.
+debug = "line-tables-only"

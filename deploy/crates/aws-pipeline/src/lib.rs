@@ -21,12 +21,18 @@ use webhooks::HttpWebhooks;
 
 mod new_source;
 mod receive;
+mod scale;
+mod stopping;
 
 pub use new_source::new_source;
 pub use receive::receive;
+pub use scale::{ScaleSettings, scale};
+pub use stopping::Stopping;
 
 const WAIT_FOR_MORE: Duration = Duration::from_secs(10);
 const PAUSE_AFTER_AN_ERROR: Duration = Duration::from_secs(2);
+const MAX_TRIES_OF_A_JOB: usize = 5;
+const PAUSE_BEFORE_ANOTHER_TRY: Duration = Duration::from_secs(30);
 
 /// Where the data is. Each can also be an environment variable, because a container gets its settings from there.
 #[derive(Clone, Debug, clap::Args)]
@@ -117,23 +123,53 @@ impl AwsPipeline {
         })
     }
 
-    /// Delivers from the queue of the stage and never returns.
-    pub async fn keep_running(self: Arc<Self>, stage: Stage) {
+    /// Delivers from the queue of the stage. A batch that has begun is finished before it stops.
+    pub async fn keep_running(self: Arc<Self>, stage: Stage, mut stopping: Stopping) {
         let handler = stage.start(&self.seams);
         let queue = stage.input(&self.queues);
-        loop {
+        while !stopping.is_wanted() {
             // Waits at the queue if that is empty.
             if let Err(error) = queue.deliver(&*handler, stage.max_batch()).await {
                 tracing::error!(%error, ?stage, "a batch was not delivered");
-                tokio::time::sleep(PAUSE_AFTER_AN_ERROR).await;
+                stopping.sleep(PAUSE_AFTER_AN_ERROR).await;
             }
         }
     }
 
-    /// Never returns.
-    pub async fn keep_doing(self: Arc<Self>, job: Job) {
-        loop {
-            tokio::time::sleep(self.jobs.run(job).await).await;
+    /// A run that has begun is finished before it stops.
+    pub async fn keep_doing(self: Arc<Self>, job: Job, mut stopping: Stopping) {
+        while !stopping.is_wanted() {
+            let wait = self.jobs.run(job).await;
+            stopping.sleep(wait).await;
+        }
+    }
+
+    /// Whether it worked in the end. The schedule starts it again only at the next full interval, which can be a day.
+    pub async fn do_once(&self, job: Job, mut stopping: Stopping) -> bool {
+        if !job.goes_on_at_the_limit() && self.is_limit_reached().await {
+            tracing::warn!(?job, "not done, because the spending limit is reached");
+            return true;
+        }
+        for tries in 1..=MAX_TRIES_OF_A_JOB {
+            if self.jobs.run_once(job).await {
+                return true;
+            }
+            if stopping.is_wanted() || tries == MAX_TRIES_OF_A_JOB {
+                break;
+            }
+            stopping.sleep(PAUSE_BEFORE_ANOTHER_TRY).await;
+        }
+        false
+    }
+
+    /// If nobody knows, the work goes on.
+    async fn is_limit_reached(&self) -> bool {
+        match self.seams.spending_limit().status().await {
+            Ok(limit) => limit.is_reached,
+            Err(error) => {
+                tracing::error!(%error, "the spending limit was not checked");
+                false
+            }
         }
     }
 }

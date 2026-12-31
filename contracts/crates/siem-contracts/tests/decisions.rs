@@ -1119,6 +1119,100 @@ fn lateness_check() -> Vec<KnownAnswer> {
     ]
 }
 
+fn copies_wanted() -> Vec<KnownAnswer> {
+    let usual = CopiesFacts {
+        waiting: 0,
+        in_work: 0,
+        wanted: 8,
+        running: 8,
+        most: 100,
+        calm: 0,
+        shrink_after: 60,
+        rest_after: 600,
+    };
+    let case = |name, facts, copies| known::<CopiesChoice>(name, facts, CopiesDecision { copies });
+    let work = |waiting, in_work, wanted| CopiesFacts {
+        waiting,
+        in_work,
+        wanted,
+        running: wanted,
+        ..usual
+    };
+    let calm = |calm, wanted| CopiesFacts {
+        calm,
+        ..work(0, 0, wanted)
+    };
+    vec![
+        case("nothing to do and nobody there", work(0, 0, 0), 0),
+        case("the first work", work(1, 0, 0), 1),
+        case("work whose copy is gone", work(0, 1, 0), 1),
+        case("more waits than is in work", work(9, 8, 8), 16),
+        case("as much waits as is in work", work(8, 8, 8), 8),
+        case("less waits than there are copies", work(7, 0, 8), 8),
+        case(
+            "one copy has not started yet",
+            CopiesFacts {
+                running: 7,
+                ..work(900, 8, 8)
+            },
+            8,
+        ),
+        case("twice would be too many", work(900, 8, 60), 100),
+        case(
+            "no copies are allowed",
+            CopiesFacts {
+                most: 0,
+                ..work(9, 0, 0)
+            },
+            0,
+        ),
+        case("just before it is calm for long enough", calm(59, 8), 8),
+        case("calm for long enough", calm(60, 8), 6),
+        case("calm with three copies", calm(60, 3), 2),
+        case("calm with one copy", calm(599, 1), 1),
+        case("the last copy can go", calm(600, 1), 0),
+        case(
+            "the last copy still works",
+            CopiesFacts {
+                in_work: 1,
+                ..calm(600, 1)
+            },
+            1,
+        ),
+        case(
+            "twice does not fit into 64 bits",
+            CopiesFacts {
+                most: u64::MAX,
+                ..work(u64::MAX, 0, u64::MAX - 1)
+            },
+            u64::MAX,
+        ),
+    ]
+}
+
+fn spending_limit() -> Vec<KnownAnswer> {
+    use LimitDecision::{GoOn, Pause};
+    let case = |name, daily_limit, last_day, spent, answer| {
+        let facts = LimitFacts {
+            daily_limit,
+            today: 20_260_115,
+            last_day,
+            spent,
+        };
+        known::<SpendingLimitRule>(name, facts, answer)
+    };
+    let today = 20_260_115;
+    vec![
+        case("nobody wants a limit", None, today, u64::MAX, GoOn),
+        case("just below the limit", Some(100), today, 99, GoOn),
+        case("at the limit", Some(100), today, 100, Pause),
+        case("far above the limit", Some(1), today, u64::MAX, Pause),
+        case("the day is over", Some(100), today - 1, 500, GoOn),
+        case("a clock is ahead", Some(100), today + 1, 500, Pause),
+        case("nothing was ever spent", Some(100), 0, 0, GoOn),
+    ]
+}
+
 fn volume_check() -> Vec<KnownAnswer> {
     use VolumeDecision::{Drop, Nothing, Surge, Tell};
     let facts = |logs, usual: &[u64]| VolumeFacts {
@@ -1493,6 +1587,8 @@ fn known_answers_match_the_shared_file() {
         slow_attack(),
         volume_check(),
         lateness_check(),
+        copies_wanted(),
+        spending_limit(),
         query_route(),
         table_change(),
         row_search(),

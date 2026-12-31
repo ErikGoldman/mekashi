@@ -172,6 +172,34 @@ pub trait Kv: Send + Sync {
     async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>>;
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AmountOfWork {
+    pub waiting: u64,
+    /// Somebody has taken it and not finished it, or it waits for its next try.
+    pub in_work: u64,
+}
+
+/// Can say about how much there is to do.
+#[async_trait]
+pub trait Work: Send + Sync {
+    async fn amount(&self) -> Result<AmountOfWork>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copies {
+    pub wanted: u64,
+    /// How many have started.
+    pub running: u64,
+}
+
+/// The programs of an installation, each of which can run in many copies.
+#[async_trait]
+pub trait Fleet: Send + Sync {
+    async fn copies(&self, program: &str) -> Result<Copies>;
+    /// Returns before they have started or stopped.
+    async fn want(&self, program: &str, copies: u64) -> Result<()>;
+}
+
 /// Refuses a run that could cost more than its `max_cost_microusd`, and records what it costs.
 #[async_trait]
 pub trait QueryEngine: Send + Sync {

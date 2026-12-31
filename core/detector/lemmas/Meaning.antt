@@ -10,7 +10,7 @@ from Rattle.detecting.specs use
     Batch, Candidate, End, Failed, HandedOn, IsMatch, Receives, Unusable, after_counting, after_end, after_loading,
     after_telling_people, after_telling_scoring, after_telling_storage, are_handed_over, completes, contains, count_of, destination,
     first_match, has_reached_all,
-    is_all_handed_over, is_handed_over, is_mandatory_at, match_at, match_in
+    have_people_heard, is_all_handed_over, is_handed_over, is_mandatory_at, match_at, match_in
 from Rattle.stages.specs.Lemmas.Ends use end_of, last_or_before
 
 -- ---- What a match is
@@ -105,7 +105,7 @@ pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
       → Happened start (PeopleTold (length batch.ended) candidate last ∷ past) after
   scoring_told : (past : List Effect) (batch after : Batch) (candidate last : ℕ) → Happened start past batch
       → IsMatch batch candidate last → contains candidate batch.stored ≡ true
-      → after ≡ after_telling_scoring true candidate batch
+      → have_people_heard batch candidate ≡ true → after ≡ after_telling_scoring true candidate batch
       → Happened start (ScoringTold (length batch.ended) candidate last ∷ past) after
   storage_told : (past : List Effect) (batch after : Batch) (candidate last : ℕ) → Happened start past batch
       → IsMatch batch candidate last → after ≡ after_telling_storage true candidate batch
@@ -222,7 +222,7 @@ is_sound start fresh _ _ (people_told past batch after candidate last before (is
         , λ other its_last there its. inr (scored other its_last there its)
         , λ other its_last there its. inr (stored other its_last there its))
       , λ index has. stays_handed_on index _ past (handed_on index has))
-is_sound start fresh _ _ (scoring_told past batch after candidate last before (is_loaded, is_match) _ is) =
+is_sound start fresh _ _ (scoring_told past batch after candidate last before (is_loaded, is_match) _ _ is) =
     let (under_way, handed_on) = is_sound start fresh past batch before in
     let (was_loaded, alerted, scored, stored) = under_way is_loaded in
     subst (IsSound (ScoringTold (length batch.ended) candidate last ∷ past)) (sym is)
@@ -301,7 +301,7 @@ scoring_knows_only_what_is_stored start fresh _ _ (counted past batch _ before _
       [ inl other ↦ absurd (grind (other))
       | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
 scoring_knows_only_what_is_stored start fresh _ _
-    (scoring_told past batch _ told its_last before (is_loaded, is_match) is_stored _) index candidate last knows =
+    (scoring_told past batch _ told its_last before (is_loaded, is_match) is_stored _ _) index candidate last knows =
     elim knows
       [ inl same ↦ inr (by_place (grind (same)) (grind (same)) (grind (same)))
       | inr was ↦ inr (scoring_knows_only_what_is_stored start fresh past batch before index candidate last was) ]
@@ -316,3 +316,60 @@ scoring_knows_only_what_is_stored start fresh _ _
         subst (λ it. Did past (StorageTold it candidate last)) one
           (subst (λ it. Did past (StorageTold (length batch.ended) it last)) two
             (subst (λ it. Did past (StorageTold (length batch.ended) told it)) three stored_now))
+
+-- ---- What Scoring knows of a mandatory alert, people know too
+
+-- Otherwise a retry could find another match, and only a machine would know of this one.
+abbrev pub PeopleKnow : (index candidate last : ℕ) → List Effect → Type 0
+PeopleKnow index candidate last past =
+    (candidates : List Candidate) × Did past (Loaded index candidates)
+    × (is_mandatory_at candidates candidate ≡ true → Did past (PeopleTold index candidate last))
+
+still_know : (index candidate last : ℕ) (effect : Effect) (past : List Effect)
+    → PeopleKnow index candidate last past → PeopleKnow index candidate last (effect ∷ past)
+still_know index candidate last effect past (candidates, was_loaded, know) =
+    (candidates, inr was_loaded, λ mandatory. inr (know mandatory))
+
+pub people_know_what_scoring_knows : (start : Batch) → Receives (Some start) → (past : List Effect)
+    (batch : Batch) → Happened start past batch → (index candidate last : ℕ)
+    → Did past (ScoringTold index candidate last) → PeopleKnow index candidate last past
+people_know_what_scoring_knows start fresh _ _ nothing index candidate last knows = absurd knows
+people_know_what_scoring_knows start fresh _ _ (loaded past batch _ _ before _) index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ still_know index candidate last _ past
+          (people_know_what_scoring_knows start fresh past batch before index candidate last was) ]
+people_know_what_scoring_knows start fresh _ _ (ended_early past batch _ _ before _ _) index candidate last knows =
+    people_know_what_scoring_knows start fresh past batch before index candidate last knows
+people_know_what_scoring_knows start fresh _ _ (people_told past batch _ _ _ before _ _ _) index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ still_know index candidate last _ past
+          (people_know_what_scoring_knows start fresh past batch before index candidate last was) ]
+people_know_what_scoring_knows start fresh _ _ (storage_told past batch _ _ _ before _ _) index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ still_know index candidate last _ past
+          (people_know_what_scoring_knows start fresh past batch before index candidate last was) ]
+people_know_what_scoring_knows start fresh _ _ (counted past batch _ before _ _ _) index candidate last knows =
+    elim knows
+      [ inl other ↦ absurd (grind (other))
+      | inr was ↦ still_know index candidate last _ past
+          (people_know_what_scoring_knows start fresh past batch before index candidate last was) ]
+people_know_what_scoring_knows start fresh _ _
+    (scoring_told past batch _ told its_last before (is_loaded, is_match) _ heard _) index candidate last knows =
+    elim knows
+      [ inl same ↦ still_know index candidate last _ past (by_place (grind (same)) (grind (same)) (grind (same)))
+      | inr was ↦ still_know index candidate last _ past
+          (people_know_what_scoring_knows start fresh past batch before index candidate last was) ]
+  where
+    now : PeopleKnow (length batch.ended) told its_last past
+    now =
+        let (under_way, _) = is_sound start fresh past batch before in
+        let (was_loaded, alerted, _, _) = under_way is_loaded in
+        (batch.candidates, was_loaded, λ mandatory. alerted told its_last (grind (heard, mandatory)) is_match)
+    by_place : length batch.ended ≡ index → told ≡ candidate → its_last ≡ last → PeopleKnow index candidate last past
+    by_place one two three =
+        subst (λ it. PeopleKnow it candidate last past) one
+          (subst (λ it. PeopleKnow (length batch.ended) it last past) two
+            (subst (λ it. PeopleKnow (length batch.ended) told it past) three now))

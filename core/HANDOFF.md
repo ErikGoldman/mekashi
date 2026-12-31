@@ -38,6 +38,8 @@
 | V36 `slow_attack` | Proved, tested from outside, and used by the search for slow attacks |
 | V37 `volume_check` | Proved, tested from outside, and used by the check of how much each source sends |
 | V43 `lateness_check` | Proved, tested from outside, and used by the search for machines that are never up to date |
+| V44 `copies_wanted` | Proved, tested from outside, and used on AWS to start and stop copies of the programs |
+| V45 `spending_limit` | Proved, tested from outside, and used to pause the work at an amount for a day |
 | `findings_seam` | Proved. It has no code, and joins V13, V36 and V37 with the tables of signals |
 | V14 `query_route` | Proved, tested from outside, and used by the crate `storage` |
 | V35 `parser_repairer` | Proved, tested from outside by the crate `parsers`, and used by `make local` and the chaos test |

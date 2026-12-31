@@ -1,8 +1,11 @@
 use std::error::Error;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 
-use aws_pipeline::{AwsPipeline, AwsSettings, Places, new_source, receive};
+use aws_pipeline::{
+    AwsPipeline, AwsSettings, Places, ScaleSettings, Stopping, new_source, receive, scale,
+};
 use clap::{Parser, Subcommand};
 use decision_programs::check_host;
 use parsers::run_in_sandbox;
@@ -19,7 +22,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Part {
-    /// Runs stages and jobs until the process ends. Without a choice it runs all of them.
+    /// Runs stages and jobs until the process is asked to stop. Without a choice it runs all of them.
     Run {
         #[command(flatten)]
         settings: Box<AwsSettings>,
@@ -30,13 +33,26 @@ enum Part {
         #[arg(long = "job")]
         jobs: Vec<Job>,
     },
-    /// Takes logs over HTTP until the process ends. Needs a load balancer before it that speaks HTTPS.
+    /// Does jobs once and ends, for a schedule. It fails if one of them does.
+    Do {
+        #[command(flatten)]
+        settings: Box<AwsSettings>,
+        /// Can be repeated.
+        #[arg(long = "job", required = true)]
+        jobs: Vec<Job>,
+    },
+    /// Takes logs over HTTP until the process is asked to stop. Needs a load balancer before it that speaks HTTPS.
     Receive {
         #[command(flatten)]
         places: Places,
         /// Such as `0.0.0.0:8080`. Port 0 picks a free one.
         #[arg(long, env = "SIEM_LISTEN")]
         listen: SocketAddr,
+    },
+    /// Starts and stops copies of the other programs, as their work needs, until the process is asked to stop.
+    Scale {
+        #[command(flatten)]
+        settings: Box<ScaleSettings>,
     },
     /// Lets a new sender in and prints its credential, once. A new installation also gets the parsers that come with it.
     AddSource {
@@ -71,6 +87,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             stages,
             jobs,
         } => run(&settings, &stages, &jobs),
+        Part::Scale { settings } => keep_scaling(*settings),
+        Part::Do { settings, jobs } => do_once(&settings, jobs),
     }
 }
 
@@ -94,30 +112,67 @@ fn log_to_stderr() {
 #[tokio::main]
 async fn receive_at(places: &Places, address: SocketAddr) -> Result<(), Box<dyn Error>> {
     log_to_stderr();
+    let stopping = Stopping::when_asked()?;
     let endpoint = places.endpoint(&aws_config::load_from_env().await).await?;
     let listener = TcpListener::bind(address).await?;
     println!("listening on http://{}", listener.local_addr()?);
-    Ok(receive(listener, endpoint).await?)
+    Ok(receive(listener, endpoint, stopping).await?)
 }
 
 #[tokio::main]
 async fn run(settings: &AwsSettings, stages: &[Stage], jobs: &[Job]) -> Result<(), Box<dyn Error>> {
     log_to_stderr();
-    let host = check_host(&settings.programs, PROGRAM_TIME_LIMIT).await?;
-    tracing::info!(?host, "the proved programs answer correctly on this host");
-    let config = aws_config::load_from_env().await;
-    let pipeline = AwsPipeline::open(settings, &config, "/proc/self/exe".into()).await?;
-    let pipeline = Arc::new(pipeline);
+    let stopping = Stopping::when_asked()?;
+    let pipeline = open(settings).await?;
     let mut running = JoinSet::new();
     for stage in stages {
-        running.spawn(pipeline.clone().keep_running(*stage));
+        running.spawn(pipeline.clone().keep_running(*stage, stopping.clone()));
     }
     for job in jobs {
-        running.spawn(pipeline.clone().keep_doing(*job));
+        running.spawn(pipeline.clone().keep_doing(*job, stopping.clone()));
     }
-    // None of them returns, so this one panicked. A new process is better than one that does only a part.
-    if let Some(ended) = running.join_next().await {
+    // If one panics, a new process is better than one that does only a part.
+    while let Some(ended) = running.join_next().await {
         ended?;
     }
     Ok(())
+}
+
+#[tokio::main]
+async fn do_once(settings: &AwsSettings, jobs: Vec<Job>) -> Result<(), Box<dyn Error>> {
+    log_to_stderr();
+    let stopping = Stopping::when_asked()?;
+    let pipeline = open(settings).await?;
+    let mut failed = Vec::new();
+    for job in jobs {
+        if !pipeline.do_once(job, stopping.clone()).await {
+            failed.push(job);
+        }
+    }
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(format!("these jobs failed: {failed:?}").into()),
+    }
+}
+
+#[tokio::main]
+async fn keep_scaling(settings: ScaleSettings) -> Result<(), Box<dyn Error>> {
+    log_to_stderr();
+    let stopping = Stopping::when_asked()?;
+    check_this_host(&settings.programs).await?;
+    let config = aws_config::load_from_env().await;
+    Ok(scale(settings, &config, stopping).await?)
+}
+
+async fn check_this_host(programs: &Path) -> Result<(), Box<dyn Error>> {
+    let host = check_host(programs, PROGRAM_TIME_LIMIT).await?;
+    tracing::info!(?host, "the proved programs answer correctly on this host");
+    Ok(())
+}
+
+async fn open(settings: &AwsSettings) -> Result<Arc<AwsPipeline>, Box<dyn Error>> {
+    check_this_host(&settings.programs).await?;
+    let config = aws_config::load_from_env().await;
+    let pipeline = AwsPipeline::open(settings, &config, "/proc/self/exe".into()).await?;
+    Ok(Arc::new(pipeline))
 }

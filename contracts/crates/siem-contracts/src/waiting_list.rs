@@ -3,10 +3,13 @@
 //! `core/waiting_list` proves what follows: no change is missed, and no thing is handled twice within the interval
 //! that a worker claims. That needs each write here to fail if the note has changed.
 
-use serde::de::DeserializeOwned;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
-use crate::interfaces::{Kv, KvKey};
+use crate::interfaces::{AmountOfWork, Clock, Kv, KvKey, Work};
 use crate::settings::{find_with_version, read_record};
 use crate::{ErrorKind, Result, Timestamp};
 
@@ -41,6 +44,39 @@ pub struct Waiting<T> {
 pub struct WaitingPage<T> {
     pub waiting: Vec<Waiting<T>>,
     pub next_page: Option<String>,
+}
+
+/// How much waits in one of the lists.
+pub struct WorkInList {
+    pub kv: Arc<dyn Kv>,
+    pub clock: Arc<dyn Clock>,
+    pub partition: &'static str,
+}
+
+#[async_trait]
+impl Work for WorkInList {
+    async fn amount(&self) -> Result<AmountOfWork> {
+        let list = WaitingList {
+            kv: &*self.kv,
+            partition: self.partition,
+        };
+        let now = self.clock.now().unix_ms().unwrap_or(0);
+        let mut amount = AmountOfWork::default();
+        let mut page = None;
+        loop {
+            let found = list.waiting::<IgnoredAny>(page.as_deref()).await?;
+            for thing in found.waiting {
+                match thing.not_before_unix_ms <= now {
+                    true => amount.waiting += 1,
+                    false => amount.in_work += 1,
+                }
+            }
+            page = found.next_page;
+            if page.is_none() {
+                return Ok(amount);
+            }
+        }
+    }
 }
 
 impl WaitingList<'_> {

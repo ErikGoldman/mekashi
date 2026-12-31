@@ -11,9 +11,10 @@ import shutil
 import socket
 import subprocess
 import time
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,12 @@ MODULE = REPOSITORY / "deploy/aws"
 PROGRAM = REPOSITORY / "target/debug/aws-pipeline"
 REGION = "us-east-1"
 TIME_LIMIT_SECONDS = 120
+# It asks again and again if the stand-in does not know a call.
+TOFU_LIMIT_SECONDS = 180
+# An idle program waits at its queue for up to 20 seconds.
+STOP_LIMIT_SECONDS = 40
+# The others start when there is work.
+ALWAYS_THERE = {"receive", "scale"}
 # The endpoint stores such a body as a file.
 TOO_LARGE_FOR_A_MESSAGE = b" " * 1024 * 1024
 # A new installation has no alert channel and no model yet.
@@ -41,6 +48,8 @@ VARIABLES = {
     "allowed_senders": ["192.0.2.0/24"],
     "operator_emails": ["operator@example.com"],
     "delete_data_on_destroy": True,
+    # So much that even a short run costs something that is counted.
+    "dollars_per_processor_hour": 1000,
 }
 # Names of buckets are no host names on this machine, and `moto` forgets the tags of a new bucket.
 OVERRIDE = """
@@ -167,6 +176,7 @@ class Deployment:
             env=self.environment,
             capture_output=True,
             text=True,
+            timeout=TOFU_LIMIT_SECONDS,
         )
         assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-5000:]
         return done.stdout
@@ -188,26 +198,26 @@ class Service:
     settings: dict[str, str]
     aws: Aws
 
-    @contextmanager
-    def running(self, folder: Path) -> Iterator[Path]:
-        """As its container would run. Returns the file with everything that it writes."""
+    def run_to_its_end(self, folder: Path) -> Path:
+        process = self.start(folder)
+        assert process.wait(TIME_LIMIT_SECONDS) == 0, self.output(folder).read_text()
+        return self.output(folder)
+
+    def output(self, folder: Path) -> Path:
+        return folder / f"{self.name}.log"
+
+    def start(self, folder: Path) -> subprocess.Popen[bytes]:
+        """As its container would."""
         image = {
             "SIEM_STORAGE_WORKER": str(REPOSITORY / ".venv/bin/storage-worker"),
             "SIEM_PROGRAMS": str(REPOSITORY / "core/.bazel/bin"),
         }
         only_this_machine = {"SIEM_LISTEN": "127.0.0.1:0"}
         environment = {**self.settings, **self.aws.environment, **image, **only_this_machine}
-        output = folder / f"{self.name}.log"
-        with output.open("w") as log:
-            process = subprocess.Popen(
+        with self.output(folder).open("w") as log:
+            return subprocess.Popen(
                 [PROGRAM, *self.command], env=environment, stdout=log, stderr=log
             )
-            try:
-                yield output
-                assert process.poll() is None, output.read_text()
-            finally:
-                process.kill()
-                process.wait()
 
 
 def _services(deployment: Deployment, aws: Aws) -> list[Service]:
@@ -220,6 +230,18 @@ def _services(deployment: Deployment, aws: Aws) -> list[Service]:
     return services
 
 
+def _checks(deployment: Deployment, services: list[Service]) -> list[Service]:
+    """What the schedules start, each with the rights and the settings of its service."""
+    by_name = {service.name: service for service in services}
+    checks = []
+    for schedule in deployment.resources("aws_scheduler_schedule").values():
+        [target] = schedule["target"]
+        [override] = json.loads(target["input"])["containerOverrides"]
+        service = by_name[override["name"]]
+        checks.append(replace(service, name=schedule["name"], command=override["command"]))
+    return checks
+
+
 def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) -> None:
     before = _everything_in(aws)
     deployment = Deployment(tmp_path / "module", aws)
@@ -228,7 +250,8 @@ def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) 
 
     _assert_no_right_is_broad(deployment)
     services = _services(deployment, aws)
-    _assert_each_part_runs_once(services)
+    checks = _checks(deployment, services)
+    _assert_each_part_runs_once(services + checks)
     settings = json.loads(deployment.tofu("output", "-json", "settings"))
     credential = subprocess.run(
         [PROGRAM, "add-source", "cloudtrail", "Test"],
@@ -240,7 +263,8 @@ def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) 
     # It refuses connections without encryption, and the stand-in has no others.
     aws.client("s3").delete_bucket_policy(Bucket=settings["SIEM_BUCKET"])
     aws.check_permissions_from_now_on()
-    _assert_logs_become_signals(services, credential, aws, settings["SIEM_BUCKET"], tmp_path)
+    _assert_logs_become_signals(services, credential, aws, settings, tmp_path)
+    _assert_checks_work(checks, tmp_path)
 
     deployment.tofu("destroy", "-auto-approve", "-input=false", "-parallelism=60")
     assert _everything_in(aws) == before
@@ -281,6 +305,24 @@ def _assert_each_part_runs_once(services: list[Service]) -> None:
     assert sorted(chosen) == sorted(known)
 
 
+def _wanted_copies(aws: Aws) -> dict[str, int]:
+    ecs = aws.client("ecs")
+    names = ecs.list_services(cluster=VARIABLES["name"], maxResults=100)["serviceArns"]
+    # It describes no more than 10 at once.
+    found = [
+        ecs.describe_services(cluster=VARIABLES["name"], services=[name])["services"][0]
+        for name in names
+    ]
+    return {service["serviceName"]: service["desiredCount"] for service in found}
+
+
+def _assert_checks_work(checks: list[Service], folder: Path) -> None:
+    assert len(checks) > 3
+    with ThreadPoolExecutor() as pool:
+        logs = pool.map(lambda check: check.run_to_its_end(folder), checks)
+    assert _troubles_in({log.stem: log for log in logs}) == []
+
+
 def _logs_of_today() -> list[bytes]:
     """The fixtures have fixed times, and logs that are too old are not stored."""
     files = (REPOSITORY / "contracts/fixtures/golden/cloudtrail/raw").iterdir()
@@ -289,9 +331,11 @@ def _logs_of_today() -> list[bytes]:
 
 
 def _assert_logs_become_signals(
-    services: list[Service], credential: str, aws: Aws, bucket: str, folder: Path
+    services: list[Service], credential: str, aws: Aws, settings: dict[str, str], folder: Path
 ) -> None:
-    with _all_running(services, folder) as logs:
+    with _all_that_are_wanted(services, aws, folder) as (logs, start_wanted):
+        start_wanted()
+        assert logs.keys() == ALWAYS_THERE
         address = _address_of(logs["receive"])
         for body in _logs_of_today():
             request = Request(
@@ -301,11 +345,17 @@ def _assert_logs_become_signals(
             )
             assert urlopen(request).status == 202
         expected = {"aws_cloudtrail_stopped", "aws_root_login_without_mfa"}
+
+        def are_found() -> bool:
+            start_wanted()
+            found = _rules_that_found_something(aws, settings["SIEM_BUCKET"])
+            return found == expected and _is_anything_spent(aws, settings["SIEM_TABLE"])
+
         try:
-            _wait_until(lambda: _rules_that_found_something(aws, bucket) == expected)
+            _wait_until(are_found)
         finally:
             troubles = _troubles_in(logs)
-    assert troubles == []
+        assert troubles == []
     # Every program that has proved parts checks this machine first.
     checked = {
         name for name, log in logs.items() if "answer correctly on this host" in log.read_text()
@@ -314,10 +364,33 @@ def _assert_logs_become_signals(
 
 
 @contextmanager
-def _all_running(services: list[Service], folder: Path) -> Iterator[dict[str, Path]]:
-    """The files with what they write, by service."""
-    with ExitStack() as running:
-        yield {service.name: running.enter_context(service.running(folder)) for service in services}
+def _all_that_are_wanted(
+    services: list[Service], aws: Aws, folder: Path
+) -> Iterator[tuple[dict[str, Path], Callable[[], None]]]:
+    """Gives the files with their output, and a function that starts those that ECS would start.
+
+    In the end it stops them as AWS does.
+    """
+    running: dict[str, subprocess.Popen[bytes]] = {}
+    logs: dict[str, Path] = {}
+
+    def start_wanted() -> None:
+        wanted = _wanted_copies(aws)
+        for service in services:
+            if wanted[service.name] > 0 and service.name not in running:
+                running[service.name] = service.start(folder)
+                logs[service.name] = service.output(folder)
+
+    try:
+        yield logs, start_wanted
+        for process in running.values():
+            process.terminate()
+        for name, process in running.items():
+            assert process.wait(STOP_LIMIT_SECONDS) == 0, logs[name].read_text()
+    finally:
+        for process in running.values():
+            process.kill()
+            process.wait()
 
 
 def _troubles_in(logs: dict[str, Path]) -> list[str]:
@@ -355,6 +428,11 @@ def _rules_that_found_something(aws: Aws, bucket: str) -> set[str]:
     return set(signals["rule_id"].to_pylist())
 
 
+def _is_anything_spent(aws: Aws, table: str) -> bool:
+    key = {"partition": {"S": "spent"}, "sort": {"S": "total"}}
+    return "Item" in aws.client("dynamodb").get_item(TableName=table, Key=key)
+
+
 def _everything_in(aws: Aws) -> dict[str, list[str]]:
     vpcs = aws.client("ec2").describe_vpcs()["Vpcs"]
     groups = aws.client("ec2").describe_security_groups()["SecurityGroups"]
@@ -381,6 +459,7 @@ def _everything_in(aws: Aws) -> dict[str, list[str]]:
             for dashboard in aws.client("cloudwatch").list_dashboards()["DashboardEntries"]
         ],
         "topics": [topic["TopicArn"] for topic in aws.client("sns").list_topics()["Topics"]],
+        "schedules": [one["Name"] for one in aws.client("scheduler").list_schedules()["Schedules"]],
         "networks": [vpc["VpcId"] for vpc in vpcs],
         "security groups": [group["GroupId"] for group in groups],
     }

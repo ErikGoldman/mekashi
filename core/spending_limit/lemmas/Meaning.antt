@@ -1,0 +1,30 @@
+-- What follows for a person who set a limit, or none.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.spending_limit.specs use Facts, decide, is_reached, reaches
+
+pub without_a_limit_nothing_pauses : (facts : Facts) → facts.daily_limit ≡ None → decide facts ≡ 0
+without_a_limit_nothing_pauses facts none = grind (none)
+
+-- So a pause ends with its day, whatever was spent, and nobody has to end it.
+pub a_new_day_begins_without_a_pause : (facts : Facts) → facts.last_day < facts.today → decide facts ≡ 0
+a_new_day_begins_without_a_pause facts over = grind (over)
+
+pub nothing_pauses_below_the_limit : (facts : Facts) (limit : ℕ) → facts.daily_limit ≡ Some limit
+    → facts.spent < limit → decide facts ≡ 0
+nothing_pauses_below_the_limit facts limit some below = grind (some, below)
+
+pub it_pauses_at_the_limit : (facts : Facts) (limit : ℕ) → facts.daily_limit ≡ Some limit
+    → facts.last_day ≡ facts.today → limit ≤ facts.spent → decide facts ≡ 1
+it_pauses_at_the_limit facts limit some today reached = grind (some, today, reached)

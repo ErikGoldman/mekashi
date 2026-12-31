@@ -338,11 +338,13 @@ program decides what is a match.
 | A message is finished only after everybody knows of each match: people if the rule is a mandatory alert, Scoring, and the table of signals | A crash or an error would hide an attack |
 | Scoring hears only of signals that the table of signals was sent first | A case would name a signal that nobody can look up |
 | People hear of all mandatory alerts of the message before anything else is done with it | A slow or broken later step would delay an alert |
+| Scoring hears of a mandatory alert only after people did | Nobody would hear of an attack that a retry does not find again |
 
 The rules are in `detector/specs/Lib.antt`, and what they mean in `detector/lemmas/Meaning.antt`.
 
 The fourth promise came from the chaos test. A detector told Scoring and then stopped. Before the next one looked,
-an event arrived late and changed the match, so the first signal was never stored.
+an event arrived late and changed the match, so the first signal was never stored. The last one came from it too:
+an alert could not be sent, Scoring was told all the same, and the retry found another match.
 
 **Tested, not proved:** that the Rust service reads the rule files correctly, brings whole groups in the order of
 time, and says "done" only if a step is done.
@@ -726,6 +728,42 @@ The rule is `decide` in `lateness_check/specs/Lib.antt`, and what it means is in
 query that finds the gaps is tested, not proved. **Please check** the numbers: a limit of 1 hour, which each source can
 change, 3 hours with logs, a difference of 10 minutes that counts as "about the same", the last day or else the last 3
 days, and one alert for each source in 24 hours. The spec gives none.
+
+## How many copies of a program run (V44): proved
+
+Every 15 seconds the pipeline looks at each queue: how much waits, and how much somebody has taken. Then it decides how many copies
+of the program should run. Nobody has to know how long a piece of work takes. If more waits than all copies have in their hands,
+there are too few, and the number doubles.
+
+| What holds | What it prevents |
+|---|---|
+| If there is work, at least one copy is wanted | Logs wait forever for a program that nobody starts |
+| As long as something waits, the number never gets smaller | Copies stop in the middle of a burst |
+| If more waits than is in work, and all copies have started, the number grows until the limit | A burst is worked off by one copy |
+| While copies are still starting, the number does not grow | A slow start looks like too few copies, and hundreds too many start |
+| It is never above the limit | Two programs write to one table |
+| Without work, after enough calm, each look wants fewer copies until there are none | A bill for programs that do nothing |
+| Without work none is started | The same |
+| It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
+
+The rule is `decide` in `copies_wanted/specs/Lib.antt`, and what it means is in `copies_wanted/lemmas/Meaning.antt`. A program with
+several queues gets the largest of the answers, which is tested and not proved, as is how long it was calm. **Please check** the
+numbers: a quarter fewer after a minute of calm, and none after 10 minutes. The spec gives none.
+
+## Pausing at the spending limit (V45): proved
+
+A person can set an amount for a day, for everything together. Once it is spent, only those parts go on that store logs or tell
+people something. Without a limit nothing ever pauses.
+
+| What holds | What it prevents |
+|---|---|
+| Without a limit, or below it, nothing pauses | Detection stops although nobody asked for that |
+| If as much was spent today as the limit, the work pauses | The bill goes on |
+| On a new day nothing is paused, whatever was spent before | A pause that nobody ends |
+| It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
+
+The rule is `decide` in `spending_limit/specs/Lib.antt`, and what it means is in `spending_limit/lemmas/Meaning.antt`. That the parts
+follow the answer is tested, not proved. Days are in UTC. As in V1, a cost whose clock is ahead counts for today.
 
 ## From a finding to its signal (`findings_seam`): proved
 

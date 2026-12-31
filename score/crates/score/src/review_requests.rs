@@ -13,12 +13,15 @@ pub(crate) struct ReviewRequest {
     pub trace_id: TraceId,
 }
 
+/// The waiting list.
+pub const REVIEW_REQUESTS: &str = "review_request";
+
 pub(crate) type WaitingGroup = Waiting<ReviewRequest>;
 
 pub(crate) fn review_requests(kv: &dyn Kv) -> WaitingList<'_> {
     WaitingList {
         kv,
-        partition: "review_request",
+        partition: REVIEW_REQUESTS,
     }
 }
 

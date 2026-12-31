@@ -67,6 +67,7 @@ fn round_trip_named(name: &str, value: &Value) -> serde_json::Result<Value> {
             RawObjectStatus,
             ActiveParser,
             Source,
+            SpendingLimitSetting,
             StageStat,
             TaskAssignment,
             Verdict,

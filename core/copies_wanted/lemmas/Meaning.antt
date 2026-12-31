@@ -1,0 +1,49 @@
+-- What follows for something that is looked at again and again.
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.copies_wanted.specs use
+    Facts, at_most, decide, fewer, is_behind, is_idle, twice, when_calm, without_limit
+
+-- ---- Work is done
+
+pub work_never_waits_for_nobody : (facts : Facts) → 0 < facts.most → 0 < facts.waiting + facts.in_work
+    → 1 ≤ decide facts
+work_never_waits_for_nobody facts some work = grind (some, work)
+
+pub waiting_work_loses_no_copy : (facts : Facts) → facts.wanted < 2 ^ 64 → facts.wanted ≤ facts.most
+    → 0 < facts.waiting → facts.wanted ≤ decide facts
+waiting_work_loses_no_copy facts fits allowed work = grind (fits, allowed, work)
+
+-- So the number doubles with every look until the queue gets shorter, or the limit is reached.
+pub whoever_is_behind_gets_more : (facts : Facts) → facts.most < 2 ^ 64 → 0 < facts.wanted
+    → facts.wanted < facts.most → is_behind facts ≡ true → facts.wanted < decide facts
+whoever_is_behind_gets_more facts fits some allowed behind = grind (fits, some, allowed, behind)
+
+-- ---- Nothing is wasted
+
+pub never_more_than_allowed : (facts : Facts) → decide facts ≤ facts.most
+never_more_than_allowed facts = grind
+
+-- Those that were wanted last must start before there can be more. So a slow start is not taken for a lack of copies.
+pub nothing_grows_while_copies_start : (facts : Facts) → 0 < facts.wanted → facts.running < facts.wanted
+    → decide facts ≤ facts.wanted
+nothing_grows_while_copies_start facts some starting = grind (some, starting)
+
+-- So after enough quiet looks there are none.
+pub without_work_there_are_ever_fewer : (facts : Facts) → is_idle facts ≡ true → facts.shrink_after ≤ facts.calm
+    → facts.rest_after ≤ facts.calm → 0 < facts.wanted → decide facts < facts.wanted
+without_work_there_are_ever_fewer facts idle calm rested some = grind (idle, calm, rested, some)
+
+pub without_work_none_start : (facts : Facts) → is_idle facts ≡ true → facts.wanted ≡ 0 → decide facts ≡ 0
+without_work_none_start facts idle none = grind (idle, none)

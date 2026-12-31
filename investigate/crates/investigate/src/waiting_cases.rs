@@ -8,12 +8,15 @@ use siem_contracts::{CaseRequest, Id, Result, Sha256};
 const MAX_SIGNALS: usize = 200;
 const MAX_ENTITIES: usize = 50;
 
+/// The waiting list.
+pub const WAITING_CASES: &str = "waiting_case";
+
 pub(crate) type WaitingCase = Waiting<CaseRequest>;
 
 pub(crate) fn waiting_cases(kv: &dyn Kv) -> WaitingList<'_> {
     WaitingList {
         kv,
-        partition: "waiting_case",
+        partition: WAITING_CASES,
     }
 }
 

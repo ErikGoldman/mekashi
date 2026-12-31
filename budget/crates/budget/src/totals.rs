@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 use siem_contracts::decisions::SpendTotals;
 use siem_contracts::interfaces::{Kv, KvKey};
 use siem_contracts::settings::{all_records, find_record, find_with_version};
-use siem_contracts::{BudgetScope, BudgetSetting, Result, SettingEditor, SettingName, kv_keys};
+use siem_contracts::{
+    BudgetScope, BudgetSetting, Result, SettingEditor, SettingName, Timestamp, kv_keys,
+};
 
 const TOTALS: &str = "spent";
 
@@ -125,4 +127,10 @@ fn totals_key(scope: &BudgetScope) -> KvKey {
         partition: TOTALS.into(),
         ..kv_keys::budget(scope)
     }
+}
+
+/// Such as 20260115.
+pub(crate) fn utc_day(time: &Timestamp) -> u32 {
+    let digits: String = time[..10].chars().filter(char::is_ascii_digit).collect();
+    digits.parse().expect("a timestamp starts with its date")
 }

@@ -3,7 +3,7 @@
 export PATH := $(HOME)/.cargo/bin:$(PATH)
 
 # The programs of the core that the pipeline uses.
-PROGRAMS := batcher parse_worker committer detector scorer group_reviewer investigator silence_check slow_attack volume_check lateness_check query_route spend_counter parser_promotion parser_repairer alerter raw_retention record_marker model_choice case_status inbox_cleanup session_check one_time_code table_change row_search merge_choice
+PROGRAMS := batcher parse_worker committer detector scorer group_reviewer investigator silence_check slow_attack volume_check lateness_check copies_wanted spending_limit query_route spend_counter parser_promotion parser_repairer alerter raw_retention record_marker model_choice case_status inbox_cleanup session_check one_time_code table_change row_search merge_choice
 
 # For `make image`. Any program that builds images like Docker will do.
 CONTAINERS ?= docker

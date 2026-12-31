@@ -123,6 +123,17 @@ pub fn index_fields(scope: &SourceScope) -> KvKey {
     scoped(INDEX_FIELDS, scope)
 }
 
+/// Holds the [`SpendingLimitSetting`](crate::SpendingLimitSetting) as JSON.
+pub const SPENDING_LIMITS: &str = "spending_limit";
+
+/// There is one for everything together.
+pub fn spending_limit() -> KvKey {
+    KvKey {
+        partition: SPENDING_LIMITS.into(),
+        sort: "total".into(),
+    }
+}
+
 /// Holds every [`EventTimesSetting`](crate::EventTimesSetting), each as JSON.
 pub const EVENT_TIMES: &str = "event_times";
 

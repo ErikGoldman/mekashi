@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use budget::budgets;
+use budget::{LimitStatus, budgets};
 use console::{channels, who_has};
 use detect::{slow_attacks, volume_changes, watched_senders};
 use local_adapters::{LocalQueue, QueueCounts, StoredMessage};
@@ -107,12 +107,18 @@ impl Inspector {
             "watched": watched_senders(&*pipeline.kv).await?,
             "slow_attacks": slow_attacks(&*pipeline.kv).await?,
             "volume_changes": volume_changes(&*pipeline.kv).await?,
+            "spending_limit": self.spending_limit().await?,
             "budgets": budgets(&*pipeline.kv).await?,
             "models": models(&*pipeline.kv).await?,
             "use_of_models": use_of_models(&costs),
             "assignments": assignments(&*pipeline.kv).await?,
             "totals": self.totals(&parsed).await?,
         }))
+    }
+
+    async fn spending_limit(&self) -> Result<LimitStatus> {
+        let status = self.pipeline.spending_limit.status().await;
+        status.map_err(|error| InterfaceError::new(ErrorKind::Retryable, error.to_string()))
     }
 
     async fn queue_counts(&self) -> Result<Map<String, Value>> {

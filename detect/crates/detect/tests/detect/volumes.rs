@@ -6,7 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
 use detect::{
-    CheckReport, SignalOutlet, SourceVolume, VolumeChangeKind, VolumeChecker, Volumes,
+    CheckReport, LogSpending, SignalOutlet, SourceVolume, VolumeChangeKind, VolumeChecker, Volumes,
     volume_changes,
 };
 use siem_contracts::decisions::{
@@ -15,7 +15,9 @@ use siem_contracts::decisions::{
 use siem_contracts::testing::{
     FakeDecisionProgram, FaultTiming, ManualClock, MemoryKv, MemoryQueue,
 };
-use siem_contracts::{ErrorKind, InterfaceError, Severity, Signal, TimeWindow, TraceId};
+use siem_contracts::{
+    Alert, AlertKind, ErrorKind, InterfaceError, Severity, Signal, TimeWindow, TraceId,
+};
 
 use crate::sent;
 
@@ -26,6 +28,8 @@ const USUAL: [u64; 7] = [300, 400, 500, 600, 700, 800, 900];
 struct Counts {
     all: Mutex<Vec<SourceVolume>>,
     asked: Mutex<Vec<(TimeWindow, u32)>>,
+    /// None if the query fails.
+    spending: Mutex<Option<LogSpending>>,
 }
 
 #[async_trait]
@@ -40,6 +44,11 @@ impl Volumes for Counts {
         self.asked.lock().unwrap().push(asked);
         Ok(self.all.lock().unwrap().clone())
     }
+
+    async fn spending(&self, _: &TimeWindow, _: &TraceId) -> Result<LogSpending, InterfaceError> {
+        let spending = *self.spending.lock().unwrap();
+        spending.ok_or_else(|| InterfaceError::new(ErrorKind::Retryable, "no answer"))
+    }
 }
 
 struct World {
@@ -49,6 +58,7 @@ struct World {
     signals: Arc<MemoryQueue>,
     signal_rows: Arc<MemoryQueue>,
     entity_rows: Arc<MemoryQueue>,
+    alerts: Arc<MemoryQueue>,
 }
 
 impl World {
@@ -61,6 +71,7 @@ impl World {
             signals: Arc::default(),
             signal_rows: Arc::default(),
             entity_rows: Arc::default(),
+            alerts: Arc::default(),
             clock,
         };
         world.now_there_are(volumes);
@@ -80,6 +91,7 @@ impl World {
                 signal_rows: self.signal_rows.clone(),
                 entity_rows: self.entity_rows.clone(),
             },
+            alerts: self.alerts.clone(),
             clock: self.clock.clone(),
             program: Arc::new(ProgramClient::of_decision(
                 &built_programs(),
@@ -132,6 +144,49 @@ async fn a_drop_and_a_surge_raise_a_signal_that_everybody_gets() {
     assert_eq!(asked, (signal.window.clone(), 7));
     assert_eq!(sent::<Signal>(&world.signal_rows).await, signals);
     assert_eq!(world.entity_rows.waiting(), 2);
+}
+
+#[tokio::test]
+async fn people_hear_at_once_what_a_surge_costs() {
+    // Two dollars for a million logs, so 2,400,000 more a day cost 4.80.
+    let known = LogSpending {
+        cost_microusd: 14_000_000,
+        logs: 7_000_000,
+    };
+    let costs = "If it goes on, it costs about $4.80 more a day.";
+    let unknown = "What that costs is not known yet.";
+    let nothing = Some(LogSpending::default());
+    for (spending, ending) in [(Some(known), costs), (nothing, unknown), (None, unknown)] {
+        let world = World::with(&[
+            volume("dropped", 0, &USUAL),
+            volume("surged", 100_900, &USUAL),
+        ]);
+        *world.counts.spending.lock().unwrap() = spending;
+        world.check_every_hour(2).await;
+        let [alert]: [Alert; 1] = sent(&world.alerts).await.try_into().unwrap();
+        let begin = "surged sent 100900 logs in the hour before 2026-01-15T12:00:00.000Z. \
+                     In the same hour of the last 7 days it sent at most 900.";
+        assert_eq!(alert.body.as_str(), format!("{begin} {ending}"));
+        assert_eq!(alert.kind, AlertKind::MandatoryAlert);
+        let signals: Vec<Signal> = sent(&world.signals).await;
+        let surge = signals.iter().find(|it| it.mandatory_alert).unwrap();
+        assert_eq!(surge.rule_id.as_str(), "volume_surge");
+        assert_eq!(alert.alert_id.as_str(), surge.signal_id.as_str());
+    }
+}
+
+/// Otherwise people would never hear of it.
+#[tokio::test]
+async fn a_surge_waits_until_its_alert_is_sent() {
+    let world = World::with(&[volume("a", 5000, &USUAL)]);
+    let faults = &world.alerts.faults;
+    faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
+    assert_eq!(world.checker().check().await.unwrap().failed, 1);
+    assert!(!volume_changes(&*world.kv).await.unwrap()[0].is_told);
+    assert_eq!(world.signals.waiting(), 0);
+    world.check_every_hour(1).await;
+    assert_eq!(sent::<Alert>(&world.alerts).await.len(), 1);
+    assert_eq!(world.signals.waiting(), 1);
 }
 
 #[tokio::test]

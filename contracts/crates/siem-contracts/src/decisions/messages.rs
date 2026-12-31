@@ -745,6 +745,73 @@ message! {
 }
 
 decision! {
+    /// V44. If the program fails, the caller changes nothing and asks again at its next look.
+    ///
+    /// Decides how many copies of a program should run, from the work in one of its queues. A program with several queues
+    /// gets the largest answer.
+    CopiesChoice, "copies_wanted", CopiesFacts => CopiesDecision
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct CopiesFacts {
+        /// Pieces of work that nobody has taken.
+        pub waiting: u64,
+        /// Pieces of work that a copy has taken and not finished.
+        pub in_work: u64,
+        /// How many copies there should be since the last decision.
+        pub wanted: u64,
+        /// How many have started.
+        pub running: u64,
+        /// There are never more.
+        pub most: u64,
+        /// For how long nothing waited and the number stayed the same, in milliseconds.
+        pub calm: u64,
+        /// After so much calm there are too many copies.
+        pub shrink_after: u64,
+        /// After so much calm the last copy can go, if it does nothing.
+        pub rest_after: u64,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct CopiesDecision {
+        pub copies: u64,
+    }
+}
+
+decision! {
+    /// V45. If the program fails, the caller goes on as before and asks again at its next look.
+    ///
+    /// Decides whether the work pauses, because as much was spent today as a person allowed.
+    SpendingLimitRule, "spending_limit", LimitFacts => LimitDecision
+}
+
+message! {
+    #[derive(Copy)]
+    pub struct LimitFacts {
+        /// In millionths of a dollar. None if nobody wants a limit.
+        pub daily_limit: Option<u64>,
+        /// UTC day as a number, such as 20260115.
+        pub today: u32,
+        /// The day of the last cost.
+        pub last_day: u32,
+        /// On that day, in millionths of a dollar.
+        pub spent: u64,
+    }
+}
+
+message! {
+    #[derive(Copy)]
+    pub enum LimitDecision {
+        GoOn,
+        /// Until the day is over, or a person changes the limit.
+        Pause,
+    }
+}
+
+decision! {
     /// V20. For tests, not for services. Checks a record of what Storage did with one raw object in
     /// one table against the protocol that is proved to lose nothing.
     CommitTrace, "commit_trace", TraceFacts => TraceVerdict

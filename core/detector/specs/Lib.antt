@@ -117,10 +117,14 @@ after_telling_scoring is_done index batch = cond is_done (after_score index batc
 abbrev pub after_telling_storage : (is_done : Bool) → (index : ℕ) → Batch → Batch
 after_telling_storage is_done index batch = cond is_done (after_store index batch) batch
 
+-- Or nobody has to alert them.
+abbrev pub have_people_heard : Batch → (index : ℕ) → Bool
+have_people_heard batch index = not (is_mandatory_at batch.candidates index) || contains index batch.alerted
+
 abbrev pub has_reached_all : Batch → (index : ℕ) → (match : Option ℕ) → Bool
 has_reached_all _ _ None = true
 has_reached_all batch index (Some _) =
-    (not (is_mandatory_at batch.candidates index) || contains index batch.alerted)
+    have_people_heard batch index
     && (contains index batch.scored && contains index batch.stored)
 
 abbrev pub is_handed_over : Batch → (index : ℕ) → Bool

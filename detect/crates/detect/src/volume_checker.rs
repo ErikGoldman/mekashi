@@ -5,15 +5,15 @@ use serde::{Deserialize, Serialize};
 use siem_contracts::decisions::{
     DecisionProgram, NotedFinding, VolumeCheck, VolumeDecision, VolumeFacts,
 };
-use siem_contracts::interfaces::{Clock, Kv, KvKey};
+use siem_contracts::interfaces::{Clock, Kv, KvKey, Queue};
 use siem_contracts::settings::all_records;
-use siem_contracts::{InterfaceError, SourceId, TimeWindow};
+use siem_contracts::{InterfaceError, Signal, SourceId, TimeWindow};
 
 use crate::findings::{
     CheckError, CheckReport, Note, SignalOutlet, earlier, new_trace_id, unix_ms,
 };
-use crate::signals::volume_signal;
-use crate::{SourceVolume, Volumes};
+use crate::signals::{surge_alert, volume_signal};
+use crate::{LogSpending, SourceVolume, Volumes};
 
 const MINUTE_MS: u64 = 60 * 1000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
@@ -29,11 +29,15 @@ const FINDINGS: &str = "volume";
 /// Raises a signal when a source sent far fewer or far more logs in the last hour than in the same hour of each
 /// of the last seven days.
 ///
+/// People hear of a surge at once, with what it is likely to cost.
+///
 /// The proved program V37 decides. Something must call [`check`](Self::check) again and again.
 pub struct VolumeChecker {
     pub kv: Arc<dyn Kv>,
     pub volumes: Arc<dyn Volumes>,
     pub outlet: SignalOutlet,
+    /// Read by the Console.
+    pub alerts: Arc<dyn Queue>,
     pub clock: Arc<dyn Clock>,
     pub program: Arc<dyn DecisionProgram<VolumeCheck>>,
 }
@@ -120,7 +124,11 @@ impl VolumeChecker {
             }
         };
         if let Some(change) = note.finding.clone() {
-            self.outlet.send(&volume_signal(&change)).await?;
+            let signal = volume_signal(&change);
+            if signal.mandatory_alert {
+                self.alert(&signal, &change.volume).await?;
+            }
+            self.outlet.send(&signal).await?;
             let told = VolumeChange {
                 is_told: true,
                 ..change
@@ -128,6 +136,23 @@ impl VolumeChecker {
             note.replace(kv, &key, Some(told)).await?;
         }
         Ok(true)
+    }
+
+    async fn alert(&self, signal: &Signal, volume: &SourceVolume) -> Result<(), InterfaceError> {
+        let spending = self.recent_spending().await;
+        let spending = spending.inspect_err(|error| {
+            tracing::warn!(%error, "an alert about a surge does not say what it costs");
+        });
+        let alert = surge_alert(signal, volume, spending.ok(), self.clock.now());
+        let alert = serde_json::to_string(&alert).expect("an alert is valid JSON");
+        self.alerts.send(&alert).await
+    }
+
+    async fn recent_spending(&self) -> Result<LogSpending, InterfaceError> {
+        let end = self.clock.now();
+        let start = earlier(&end, u64::from(DAYS) * 24 * HOUR_MS)?;
+        let window = TimeWindow { start, end };
+        self.volumes.spending(&window, &new_trace_id()).await
     }
 }
 

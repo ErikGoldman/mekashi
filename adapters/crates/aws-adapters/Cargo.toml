@@ -9,13 +9,14 @@ workspace = true
 
 [features]
 # A stand-in for AWS on this machine.
-testing = ["tokio/net", "tokio/process"]
+testing = ["tokio/io-util", "tokio/process"]
 
 [dependencies]
 async-trait = "0.1.95"
 aws-config = { version = "1.15.1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-runtime = "1"
 aws-sdk-dynamodb = { version = "1.146.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-ecs = { version = "1.168.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-glue = { version = "1.197.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-s3 = { version = "1.168.0", default-features = false, features = ["default-https-client", "rt-tokio", "sigv4a"] }
 aws-sdk-secretsmanager = { version = "1.135.0", default-features = false, features = ["default-https-client", "rt-tokio"] }

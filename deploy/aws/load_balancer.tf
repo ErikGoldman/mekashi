@@ -32,3 +32,28 @@ resource "aws_lb_listener" "https" {
     target_group_arn = aws_lb_target_group.receive.arn
   }
 }
+
+# The endpoint has no queue whose length could say how busy it is.
+resource "aws_appautoscaling_target" "receive" {
+  service_namespace  = "ecs"
+  scalable_dimension = "ecs:service:DesiredCount"
+  resource_id        = "service/${aws_ecs_cluster.main.name}/${aws_ecs_service.program["receive"].name}"
+  min_capacity       = local.services.receive.count
+  max_capacity       = local.many
+}
+
+resource "aws_appautoscaling_policy" "receive" {
+  name               = "${var.name}-receive"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.receive.service_namespace
+  scalable_dimension = aws_appautoscaling_target.receive.scalable_dimension
+  resource_id        = aws_appautoscaling_target.receive.resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value = 50
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}

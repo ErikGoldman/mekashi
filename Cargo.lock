@@ -528,6 +528,7 @@ dependencies = [
  "aws-config",
  "aws-runtime",
  "aws-sdk-dynamodb",
+ "aws-sdk-ecs",
  "aws-sdk-glue",
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",
@@ -615,9 +616,11 @@ dependencies = [
  "aws-adapters",
  "aws-config",
  "aws-sdk-dynamodb",
+ "aws-sdk-ecs",
  "aws-sdk-secretsmanager",
  "aws-sdk-sqs",
  "axum",
+ "budget",
  "clap",
  "decision-programs",
  "detect",
@@ -686,6 +689,29 @@ dependencies = [
  "regex-lite",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "aws-sdk-ecs"
+version = "1.168.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65717d102deda01d556447e8b009a3542a75f9f7d66f2968afc6f85f1fca3154"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
 ]
 
 [[package]]
@@ -4320,6 +4346,7 @@ name = "pipeline"
 version = "0.1.0"
 dependencies = [
  "anthropic-models",
+ "async-trait",
  "budget",
  "clap",
  "console",
@@ -4331,10 +4358,13 @@ dependencies = [
  "model-gateway",
  "parsers",
  "score",
+ "serde",
  "serde_json",
  "siem-contracts",
  "storage",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

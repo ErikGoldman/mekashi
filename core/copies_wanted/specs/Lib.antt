@@ -1,0 +1,83 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.messages.specs use IsRequestFor, IsRightFor
+pub from Rattle.copies_wanted.types use facts-Facts as Facts
+
+-- ---- How many copies should run
+
+abbrev pub at_most : (limit copies : ℕ) → ℕ
+at_most limit copies = cond (ltb copies limit) copies limit
+
+abbrev pub is_idle : Facts → Bool
+is_idle facts = eqb facts.waiting 0 && eqb facts.in_work 0
+
+-- One look later it can be seen whether twice as many are enough. While some still start, nobody knows.
+abbrev pub is_behind : Facts → Bool
+is_behind facts =
+    ltb facts.in_work facts.waiting && leb facts.wanted facts.waiting && leb facts.wanted facts.running
+
+abbrev pub twice : ℕ → ℕ
+twice copies = cond (leb copies (2 ^ 64 - 1 - copies)) (copies + copies) (2 ^ 64 - 1)
+
+abbrev pub fewer : ℕ → ℕ
+fewer copies = cond (ltb copies 4) (copies - 1) (copies - copies / 4)
+
+abbrev pub when_calm : Facts → ℕ
+when_calm facts =
+    cond (eqb facts.wanted 1) (cond (is_idle facts && leb facts.rest_after facts.calm) 0 1) (fewer facts.wanted)
+
+abbrev pub without_limit : Facts → ℕ
+without_limit facts =
+    cond (eqb facts.wanted 0) (cond (is_idle facts) 0 1)
+      (cond (is_behind facts) (twice facts.wanted)
+        (cond (ltb 0 facts.waiting || ltb facts.calm facts.shrink_after) facts.wanted (when_calm facts)))
+
+abbrev pub decide : Facts → ℕ
+decide facts = at_most facts.most (without_limit facts)
+
+-- ---- The bytes of a request
+
+abbrev pub facts_bytes : Facts → List ℕ
+facts_bytes facts =
+    little_endian 8 facts.waiting ++ (little_endian 8 facts.in_work ++ (little_endian 8 facts.wanted
+    ++ (little_endian 8 facts.running ++ (little_endian 8 facts.most
+    ++ (little_endian 8 facts.calm ++ (little_endian 8 facts.shrink_after ++ little_endian 8 facts.rest_after))))))
+
+-- Its numbers fit their fields.
+abbrev pub IsValid : Facts → Type 0
+IsValid facts =
+    (facts.waiting < 2 ^ 64) × (facts.in_work < 2 ^ 64) × (facts.wanted < 2 ^ 64) × (facts.running < 2 ^ 64)
+    × (facts.most < 2 ^ 64) × (facts.calm < 2 ^ 64) × (facts.shrink_after < 2 ^ 64) × (facts.rest_after < 2 ^ 64)
+
+abbrev pub IsRequest : List ℕ → (request_id : ℕ) → Facts → Type 0
+IsRequest = IsRequestFor facts_bytes IsValid
+
+abbrev pub IsAnswer : Facts → List ℕ → Type 0
+IsAnswer facts answer = answer ≡ little_endian 8 (decide facts)
+
+abbrev pub IsRight : List ℕ → (reply : List ℕ) → Type 0
+IsRight = IsRightFor facts_bytes IsValid IsAnswer
+
+-- ---- What the steps of reading promise
+
+abbrev pub ReadsFacts : List ℕ → Option Facts → Type 0
+ReadsFacts bytes (Some facts) = IsValid facts × (bytes ≡ facts_bytes facts)
+ReadsFacts bytes None = (facts : Facts) → IsValid facts → bytes ≢ facts_bytes facts
+
+abbrev pub ReadsRequest : List ℕ → Option (ℕ × Facts) → Type 0
+ReadsRequest message (Some it) = IsRequest message it.0 it.1
+ReadsRequest message None = (request_id : ℕ) (facts : Facts) → ¬ (IsRequest message request_id facts)

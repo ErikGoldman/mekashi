@@ -147,7 +147,8 @@
         "work_skipped",
         "report_ready",
         "parser_repair",
-        "late_senders"
+        "late_senders",
+        "spending_limit"
       ]
     },
     "AlertPayload": {
@@ -2131,7 +2132,8 @@
         "sign_in_provider",
         "index_types",
         "index_fields",
-        "event_times"
+        "event_times",
+        "spending_limit"
       ]
     },
     "Severity": {
@@ -2369,6 +2371,29 @@
         "source_id": {
           "description": "Absent when the work belongs to no single source.",
           "$ref": "#/$defs/SourceId"
+        }
+      }
+    },
+    "SpendingLimitSetting": {
+      "description": "At this amount, work pauses until the day is over. Logs are still accepted and stored.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "enabled",
+        "daily_limit_microusd"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "enabled": {
+          "description": "Without it, nothing ever pauses because of spending.",
+          "type": "boolean"
+        },
+        "daily_limit_microusd": {
+          "description": "For everything together. A day is a UTC day.",
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

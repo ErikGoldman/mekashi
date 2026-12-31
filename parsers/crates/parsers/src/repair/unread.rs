@@ -42,12 +42,15 @@ pub struct Cause {
     pub given_up: Option<String>,
 }
 
+/// The waiting list.
+pub const UNREAD_LOGS: &str = "unread_logs";
+
 pub(crate) type WaitingSource = Waiting<UnreadLogs>;
 
 pub(crate) fn unread_logs(kv: &dyn Kv) -> WaitingList<'_> {
     WaitingList {
         kv,
-        partition: "unread_logs",
+        partition: UNREAD_LOGS,
     }
 }
 

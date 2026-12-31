@@ -3,15 +3,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use siem_contracts::decisions::{
-    AlertRules, DecisionProgram, ProgramFailure, SpendCounter, SpendFacts,
+    AlertRules, DecisionProgram, ProgramFailure, SpendCounter, SpendFacts, SpendTotals,
 };
 use siem_contracts::interfaces::{Clock, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::{
-    BudgetScope, BudgetSetting, CostLogEntry, ErrorKind, InterfaceError, Timestamp, TraceId,
+    Alert, BudgetScope, BudgetSetting, CostLogEntry, ErrorKind, InterfaceError, TraceId,
 };
 
-use crate::alerts::alerts;
-use crate::totals::{StoredTotals, read_setting};
+use crate::SpendingLimit;
+use crate::alerts::{alerts, limit_alert};
+use crate::totals::{StoredTotals, read_setting, utc_day};
 
 /// More than the number of counters that can run at once.
 const MAX_ATTEMPTS: u32 = 20;
@@ -29,6 +30,7 @@ pub struct CostCounter {
     pub cost_rows: Arc<dyn Queue>,
     pub clock: Arc<dyn Clock>,
     pub program: Arc<dyn DecisionProgram<SpendCounter>>,
+    pub limit: SpendingLimit,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,11 +130,41 @@ impl CostCounter {
         let result = self.program.ask(&facts).await?;
         if let Some(setting) = &setting {
             for alert in alerts(setting, &result, share.trace_id, &self.clock.now()) {
-                let alert = serde_json::to_string(&alert).expect("an alert is valid JSON");
-                self.alerts.send(&alert).await?;
+                self.send(&alert).await?;
             }
         }
+        if *scope == BudgetScope::Total {
+            self.tell_if_work_pauses(&stored.totals, &result.totals, share.trace_id)
+                .await?;
+        }
         Ok(stored.replace(kv, scope, &result.totals).await?)
+    }
+}
+
+impl CostCounter {
+    /// Only for the cost with which the limit is reached.
+    async fn tell_if_work_pauses(
+        &self,
+        before: &SpendTotals,
+        after: &SpendTotals,
+        trace_id: &TraceId,
+    ) -> Result<(), CountError> {
+        let Some(setting) = self.limit.setting().await? else {
+            return Ok(());
+        };
+        let limit = &self.limit;
+        if limit.is_reached_by(Some(&setting), after).await?
+            && !limit.is_reached_by(Some(&setting), before).await?
+        {
+            let alert = limit_alert(&setting, after, trace_id, &self.clock.now());
+            self.send(&alert).await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&self, alert: &Alert) -> Result<(), InterfaceError> {
+        let alert = serde_json::to_string(alert).expect("an alert is valid JSON");
+        self.alerts.send(&alert).await
     }
 }
 
@@ -191,10 +223,4 @@ fn rules(setting: Option<&BudgetSetting>) -> AlertRules {
             .collect(),
         every_percent_after: percent(setting.alert_every_percent_after.get()),
     }
-}
-
-/// Such as 20260115.
-fn utc_day(time: &Timestamp) -> u32 {
-    let digits: String = time[..10].chars().filter(char::is_ascii_digit).collect();
-    digits.parse().expect("a timestamp starts with its date")
 }

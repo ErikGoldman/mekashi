@@ -108,6 +108,15 @@ pub trait Volumes: Send + Sync {
         earlier_days: u32,
         trace_id: &TraceId,
     ) -> Result<Vec<SourceVolume>>;
+
+    /// What was spent for all sources together, and for how many logs.
+    async fn spending(&self, window: &TimeWindow, trace_id: &TraceId) -> Result<LogSpending>;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogSpending {
+    pub cost_microusd: u64,
+    pub logs: u64,
 }
 
 /// How old the newest log of an hour was when it arrived.
@@ -340,6 +349,30 @@ impl Volumes for QueriedEvents {
         let read = |_: &[String], row| to_volume(row, &starts);
         self.all_rows(SOURCES_PER_QUERY, sql, read, Scope::everything(trace_id))
             .await
+    }
+
+    async fn spending(&self, window: &TimeWindow, trace_id: &TraceId) -> Result<LogSpending> {
+        let (start, end) = (quoted(&window.start), quoted(&window.end));
+        let sum = |column, table, time| {
+            format!(
+                "(SELECT coalesce(sum({column}), 0)::BIGINT FROM {table}
+                  WHERE {time} >= {start}::TIMESTAMPTZ AND {time} < {end}::TIMESTAMPTZ)"
+            )
+        };
+        let cost = sum("cost_microusd", "cost_log", "spent_at");
+        let arrived = "(SELECT * FROM stage_stats WHERE stage = 'ingest')";
+        let logs = sum("records_out", arrived, "window_start");
+        let sql = format!("SELECT {cost}, {logs}");
+        let (_, rows) = self.run(sql, Scope::everything(trace_id)).await?;
+        let rows = rows.into_iter().map(Value::Array).collect();
+        let sums = serde_json::from_value(Value::Array(rows));
+        let [(cost_microusd, logs)]: [(u64, u64); 1] = sums.map_err(|error| {
+            InterfaceError::new(ErrorKind::Permanent, format!("not two sums: {error}"))
+        })?;
+        Ok(LogSpending {
+            cost_microusd,
+            logs,
+        })
     }
 }
 
@@ -601,6 +634,11 @@ impl<T: Volumes> Volumes for siem_contracts::testing::Faulty<T> {
     ) -> Result<Vec<SourceVolume>> {
         let work = self.inner().volumes(window, earlier_days, trace_id);
         self.faults.around("stats.volumes", work).await
+    }
+
+    async fn spending(&self, window: &TimeWindow, trace_id: &TraceId) -> Result<LogSpending> {
+        let work = self.inner().spending(window, trace_id);
+        self.faults.around("costs.spending", work).await
     }
 }
 

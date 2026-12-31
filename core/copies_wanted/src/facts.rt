@@ -1,0 +1,31 @@
+use messages::split_u64;
+
+/// The question. `CopiesFacts` in the Rust crate `siem-contracts` describes the fields.
+#[derive(Clone, Copy)]
+pub struct Facts {
+    pub waiting: u64,
+    pub in_work: u64,
+    pub wanted: u64,
+    pub running: u64,
+    pub most: u64,
+    pub calm: u64,
+    pub shrink_after: u64,
+    pub rest_after: u64,
+}
+
+pub fn read_facts(bytes: &[u8]) -> Option<Facts>
+    ensures { specs.ReadsFacts bytes.now result }
+{
+    let (waiting, bytes) = split_u64(bytes)?;
+    let (in_work, bytes) = split_u64(bytes)?;
+    let (wanted, bytes) = split_u64(bytes)?;
+    let (running, bytes) = split_u64(bytes)?;
+    let (most, bytes) = split_u64(bytes)?;
+    let (calm, bytes) = split_u64(bytes)?;
+    let (shrink_after, bytes) = split_u64(bytes)?;
+    let (rest_after, bytes) = split_u64(bytes)?;
+    if bytes.len() > 0 {
+        return None;
+    }
+    Some(Facts { waiting, in_work, wanted, running, most, calm, shrink_after, rest_after })
+}

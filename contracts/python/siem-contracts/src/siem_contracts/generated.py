@@ -16,6 +16,7 @@ class AlertKind(StrEnum):
     report_ready = 'report_ready'
     parser_repair = 'parser_repair'
     late_senders = 'late_senders'
+    spending_limit = 'spending_limit'
 
 
 class AlertPayload(ContractModel):
@@ -421,6 +422,7 @@ class SettingName(StrEnum):
     index_types = 'index_types'
     index_fields = 'index_fields'
     event_times = 'event_times'
+    spending_limit = 'spending_limit'
 
 
 class Severity(StrEnum):
@@ -476,6 +478,22 @@ type SourceScope = Annotated[AllSources | OneSource, Field(discriminator='kind')
 """
 Where a setting applies. A source without its own value follows the global value.
 """
+
+
+class SpendingLimitSetting(ContractModel):
+    """
+    At this amount, work pauses until the day is over. Logs are still accepted and stored.
+    """
+
+    schema_version: SchemaVersion
+    enabled: bool
+    """
+    Without it, nothing ever pauses because of spending.
+    """
+    daily_limit_microusd: Annotated[int, Field(ge=1)]
+    """
+    For everything together. A day is a UTC day.
+    """
 
 
 class Stage(StrEnum):

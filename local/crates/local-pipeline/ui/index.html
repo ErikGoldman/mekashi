@@ -71,6 +71,7 @@
   details { margin: 0 0 8px; }
   summary { cursor: pointer; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace; }
   #problem, #connection { color: var(--bad); }
+  #limit-reached { border-color: var(--bad); color: var(--bad); font-weight: 600; }
   input { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; min-width: 220px; }
   .key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; }
   #chart { position: relative; margin-top: 10px; }
@@ -93,6 +94,8 @@
     <span>Signed in as <b id="me"></b> <span id="role" class="quiet"></span></span>
     <button id="sign-out">Sign out</button>
   </header>
+
+  <section class="card" id="limit-reached" role="alert" hidden></section>
 
   <section class="card bar" aria-label="Send logs">
     <label>Send from <select id="source"></select></label>
@@ -318,6 +321,12 @@
       <label>alert people at $<input name="daily" type="number" min="0.01" step="0.01" value="5" class="number-field"> a day</label>
       <label>and $<input name="monthly" type="number" min="0.01" step="0.01" value="100" class="number-field"> a month</label>
       <button>Save</button>
+    </form>
+    <form class="bar" id="spending-limit" style="margin-top: 8px">
+      <label><input name="enabled" type="checkbox" style="min-width: 0"> pause detection and all other work</label>
+      <label>once $<input name="daily" type="number" min="0.01" step="0.01" value="50" required class="number-field"> was spent in a day</label>
+      <button>Save</button>
+      <span class="quiet">Logs are still accepted and stored, and wait until midnight UTC. Until then nobody hears of an attack.</span>
     </form>
     <form class="bar" id="cost" style="margin: 8px 0">
       <span class="quiet">To see what a budget does, pretend that</span>
@@ -594,6 +603,24 @@ function whyKept({ is_deleted, unfinished_count }) {
   return element("span", { className: "waiting" }, `needed for ${plural(unfinished_count, "request")}`);
 }
 
+let shownLimit;
+
+// The form follows a change by somebody else, and keeps what a person types.
+function showSpendingLimit({ setting, is_reached }) {
+  const amount = setting && `$${(setting.daily_limit_microusd / 1e6).toFixed(2)}`;
+  const notice = byId("limit-reached");
+  notice.hidden = !is_reached;
+  notice.textContent = is_reached
+    ? `Detection is paused, because today's spending reached the limit of ${amount}. Logs are still accepted and stored. It goes on at midnight UTC, or when somebody raises the limit or switches it off.`
+    : "";
+  const saved = JSON.stringify(setting);
+  if (!setting || saved === shownLimit) return;
+  shownLimit = saved;
+  const { enabled, daily } = byId("spending-limit").elements;
+  enabled.checked = setting.enabled;
+  daily.value = setting.daily_limit_microusd / 1e6;
+}
+
 function showLists({ requests, raw_files, signals, cases, groups, watched, volume_changes, slow_attacks, alerts, channels, received_alerts, budgets, totals, models, use_of_models, assignments }) {
   showTable("alerts", ["Raised", "Severity", "Alert", "Details", "Received by"], alerts.map(({ alert, told }) => ({
     cells: [
@@ -622,7 +649,7 @@ function showLists({ requests, raw_files, signals, cases, groups, watched, volum
       spentOf(spent?.this_month_microusd, setting?.monthly_limit_microusd),
       toldAt(spent),
     ],
-  })), "Nothing was spent, and no budget is set. A budget only alerts people. It never stops work.");
+  })), "Nothing was spent, and no budget is set. A budget only alerts people. Only the limit pauses work.");
   showTable("watched", ["Source", "Logs about", "Silent after", "State", ""], watched.map(({ sender, silence }) => ({
     cells: [
       sender.source_id,
@@ -1143,6 +1170,7 @@ async function refresh() {
     const overview = await api("/api/overview");
     showStages(overview);
     showLists(overview);
+    showSpendingLimit(overview.spending_limit);
     showSettings(await api("/api/settings"));
     if (!isChangingParser) await showParsers();
     await showNewTrends(overview.queues.stats.succeeded + overview.queues.signal_rows.succeeded);
@@ -1785,6 +1813,17 @@ byId("budget").onsubmit = async (submitted) => {
     ...(monthly && { monthly_limit_microusd: Math.round(monthly * 1e6) }),
     alert_percents: [50, 80, 100],
     alert_every_percent_after: 50,
+  }));
+  await refresh();
+};
+
+byId("spending-limit").onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const { enabled, daily } = submitted.target.elements;
+  await guarded(() => sendJson("/api/spending-limit", {
+    schema_version: 1,
+    enabled: enabled.checked,
+    daily_limit_microusd: Math.round(daily.value * 1e6),
   }));
   await refresh();
 };

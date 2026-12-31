@@ -26,5 +26,6 @@ pub use grouping::{
     GroupingError, common_entities, groupings, mark_as_common, reset_grouping, save_grouping,
 };
 pub use reader::{GroupStatus, ScoreReader};
+pub use review_requests::REVIEW_REQUESTS;
 pub use scorer::{INVESTIGATE_AT, Scorer};
 pub use verdict_recorder::VerdictRecorder;

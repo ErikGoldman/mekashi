@@ -8,7 +8,7 @@ use siem_contracts::{
 };
 
 use crate::candidates::Candidate;
-use crate::{SlowAttack, VolumeChange, VolumeChangeKind};
+use crate::{LogSpending, SlowAttack, SourceVolume, VolumeChange, VolumeChangeKind};
 
 /// Of more events, a signal names the newest. Otherwise its message could get too large for a queue.
 const MAX_EVENTS_NAMED: usize = 1_000;
@@ -117,7 +117,48 @@ pub(crate) fn volume_signal(change: &VolumeChange) -> Signal {
         VolumeChangeKind::Surge => "volume_surge",
     };
     let source_id = &change.volume.source_id;
-    signal_of_check(rule_id, &change.window, source_id, whole_source(source_id))
+    Signal {
+        // It costs money from now on, whether or not it is an attack.
+        mandatory_alert: change.kind == VolumeChangeKind::Surge,
+        ..signal_of_check(rule_id, &change.window, source_id, whole_source(source_id))
+    }
+}
+
+/// `spending` is None if nobody knows it.
+pub(crate) fn surge_alert(
+    signal: &Signal,
+    volume: &SourceVolume,
+    spending: Option<LogSpending>,
+    created_at: Timestamp,
+) -> Alert {
+    let usual = volume.usual.iter().max().copied().unwrap_or(0);
+    let source_id = signal.source_id.as_str();
+    let cost = more_a_day(volume.logs.saturating_sub(usual), spending).map_or_else(
+        || "What that costs is not known yet.".to_owned(),
+        |cost| format!("If it goes on, it costs about {cost} more a day."),
+    );
+    let body = format!(
+        "{source_id} sent {} logs in the hour before {}. In the same hour of the last {} days it sent at most {usual}. {cost}",
+        volume.logs,
+        signal.window.end.as_str(),
+        volume.usual.len(),
+    );
+    let title = format!("{source_id} suddenly sends far more logs");
+    Alert {
+        body: body.parse().expect("it is not empty"),
+        ..alert(&title.parse().expect("it is not empty"), signal, created_at)
+    }
+}
+
+/// At the average cost of a log. None if nothing was spent yet.
+fn more_a_day(logs_an_hour: u64, spending: Option<LogSpending>) -> Option<String> {
+    let LogSpending {
+        cost_microusd,
+        logs,
+    } = spending.filter(|known| known.cost_microusd > 0 && known.logs > 0)?;
+    let microusd = u128::from(logs_an_hour) * 24 * u128::from(cost_microusd) / u128::from(logs);
+    let cents = microusd / 10_000;
+    Some(format!("${}.{:02}", cents / 100, cents % 100))
 }
 
 fn whole_source(source_id: &SourceId) -> Entity {
