@@ -93,7 +93,7 @@ pub struct LocalPipeline {
 }
 
 /// Changes when a new version cannot read older data. There is no migration for local data.
-const DATA_FORMAT: &str = "12";
+const DATA_FORMAT: &str = "13";
 
 /// Without this, a stage would fail on an old message or table and drop what it cannot read.
 fn check_data_format(data: &Path) -> Result<()> {

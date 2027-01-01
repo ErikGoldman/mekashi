@@ -11,7 +11,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use decision_programs::check_host;
 use parsers::run_in_sandbox;
-use pipeline::{Job, PROGRAM_TIME_LIMIT, Stage, log_to_stderr_and_hear_alarms};
+use pipeline::{Job, PROGRAM_TIME_LIMIT, Stage};
 use siem_contracts::{NonEmptyText, SourceId};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -117,6 +117,7 @@ async fn add(
     Ok(())
 }
 
+/// CloudWatch keeps it, and tells the operators of each `alarm: ` in it. See `monitoring.tf`.
 fn log_to_stderr() {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -135,10 +136,9 @@ async fn receive_at(places: &Places, address: SocketAddr) -> Result<(), Box<dyn 
 
 #[tokio::main]
 async fn run(settings: &AwsSettings, stages: &[Stage], jobs: &[Job]) -> Result<(), Box<dyn Error>> {
-    let recorder = log_to_stderr_and_hear_alarms();
+    log_to_stderr();
     let stopping = Stopping::when_asked()?;
     let pipeline = open(settings).await?;
-    tokio::spawn(recorder.keep_recording(pipeline.seams.kv.clone()));
     let mut running = JoinSet::new();
     for stage in stages {
         running.spawn(pipeline.clone().keep_running(*stage, stopping.clone()));
@@ -155,7 +155,7 @@ async fn run(settings: &AwsSettings, stages: &[Stage], jobs: &[Job]) -> Result<(
 
 #[tokio::main]
 async fn do_once(settings: &AwsSettings, jobs: Vec<Job>) -> Result<(), Box<dyn Error>> {
-    let recorder = log_to_stderr_and_hear_alarms();
+    log_to_stderr();
     let stopping = Stopping::when_asked()?;
     let pipeline = open(settings).await?;
     let mut failed = Vec::new();
@@ -164,9 +164,6 @@ async fn do_once(settings: &AwsSettings, jobs: Vec<Job>) -> Result<(), Box<dyn E
             failed.push(job);
         }
     }
-    recorder
-        .record_what_was_heard(pipeline.seams.kv.clone())
-        .await;
     match failed.is_empty() {
         true => Ok(()),
         false => Err(format!("these jobs failed: {failed:?}").into()),

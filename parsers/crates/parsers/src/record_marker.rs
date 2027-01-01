@@ -6,7 +6,9 @@ use siem_contracts::decisions::{
 };
 use siem_contracts::interfaces::{Disposition, Handler, Kv, Message};
 use siem_contracts::settings::find_with_version;
-use siem_contracts::{BlobPath, InterfaceError, ParsedBatch, RawObjectStatus, SourceId, kv_keys};
+use siem_contracts::{
+    BlobPath, InterfaceError, ParsedBatch, RawObjectStatus, SourceId, kv_keys, unquoted,
+};
 
 /// Notes which records of a raw object are finished. The sweeper deletes the object only if all are, so
 /// a wrong note would lose logs. The proved program V32 decides what to note.
@@ -108,7 +110,12 @@ impl Handler for RecordMarker {
                 Ok(batch) => match self.note_stored(&batch).await {
                     Ok(()) | Err(MarkError::Gone) => &mut disposition.succeeded,
                     Err(MarkError::Mismatch) => {
-                        tracing::error!(?batch, "alarm: these are not the records of the file");
+                        tracing::error!(
+                            source_id = batch.source_id.as_str(),
+                            raw_object_id = batch.raw_object_id.as_str(),
+                            parser_id = batch.parser_id.as_str(),
+                            "alarm: these are not the records of the file"
+                        );
                         &mut disposition.dead_letter
                     }
                     Err(error) => {
@@ -117,7 +124,8 @@ impl Handler for RecordMarker {
                     }
                 },
                 Err(error) => {
-                    tracing::error!(%error, "alarm: a parsed batch cannot be read");
+                    let (message_id, error) = (&message.message_id, unquoted(&error));
+                    tracing::error!(message_id, error, "alarm: a parsed batch cannot be read");
                     &mut disposition.dead_letter
                 }
             };

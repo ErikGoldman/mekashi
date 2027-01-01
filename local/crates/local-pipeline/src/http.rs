@@ -37,6 +37,7 @@ use sign_in::{Pages, Person, SignInError, protect};
 use storage::TableSize;
 use uuid::Uuid;
 
+use crate::alarms::{Alarm, HeardAlarms};
 use crate::alert_channels::{
     NewChannel, RECEIVER_PATH, ReceivedAlerts, add_channel, enable_channel, own_credential,
 };
@@ -51,6 +52,7 @@ use crate::sign_in_providers::{NewProvider, add_provider};
 use crate::{Inspector, LocalPipeline};
 
 const PAGE: &str = include_str!("../ui/index.html");
+const OPERATOR_PAGE: &str = include_str!("../ui/operator.html");
 const INGESTION_SCRIPT: &str = include_str!("../ui/ingestion.js");
 const CHANGES_SHOWN: usize = 50;
 /// The files of each source tell of one attack, in this order.
@@ -82,16 +84,18 @@ struct App {
     pipeline: Arc<LocalPipeline>,
     inspector: Inspector,
     received: ReceivedAlerts,
+    alarms: HeardAlarms,
 }
 
 /// The intake endpoint that senders use, and beside it the page and what the page needs. Only the first is for others than
 /// people who are signed in.
-pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
+pub fn router(pipeline: Arc<LocalPipeline>, alarms: HeardAlarms) -> Router {
     let endpoint = ingest::router(pipeline.endpoint.clone());
     let app = Arc::new(App {
         inspector: Inspector::new(pipeline.clone()),
         pipeline,
         received: ReceivedAlerts::default(),
+        alarms,
     });
     let sign_in = app.pipeline.sign_in.clone();
     // The pipeline posts to it itself, with its own credential.
@@ -168,6 +172,9 @@ pub fn router(pipeline: Arc<LocalPipeline>) -> Router {
         .with_state(app.clone());
     let for_admins = Router::new()
         .route("/api/sign-in-providers", post(new_provider))
+        // Whoever runs the system locally is an admin. Nobody else could repair it.
+        .route("/operator", get(|| async { Html(OPERATOR_PAGE) }))
+        .route("/api/alarms", get(show_alarms))
         .with_state(app);
     let pages = Pages {
         usual: page,
@@ -302,6 +309,9 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if self.status.is_server_error() {
+            tracing::error!(error = self.message, "a request was not answered");
+        }
         (self.status, Json(json!({ "error": self.message }))).into_response()
     }
 }
@@ -312,6 +322,10 @@ async fn overview(State(app): State<Arc<App>>) -> ApiResult {
     let mut overview = app.inspector.overview().await?;
     overview["received_alerts"] = json!(app.received.all());
     Ok(Json(overview))
+}
+
+async fn show_alarms(State(app): State<Arc<App>>) -> Json<Vec<Alarm>> {
+    Json(app.alarms.all())
 }
 
 async fn request(State(app): State<Arc<App>>, Path(message_id): Path<String>) -> ApiResult {

@@ -36,6 +36,7 @@
   textarea { width: 100%; box-sizing: border-box; }
   .code { font: 12px/1.45 ui-monospace, monospace; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  a { color: var(--accent); }
   button, select { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -94,6 +95,7 @@
     <span id="problem" role="alert"></span>
     <span style="flex: 1"></span>
     <span>Signed in as <b id="me"></b> <span id="role" class="quiet"></span></span>
+    <a id="operator" href="/operator" hidden>For operators</a>
     <button id="sign-out">Sign out</button>
   </header>
 
@@ -504,9 +506,9 @@ const byId = (id) => document.getElementById(id);
 const LARGE_BODY_BYTES = 300_000;
 const REFRESH_MS = 1000;
 let samples = {};
-// What this system writes about itself. Nobody can send to these.
-const OWN_SOURCES = ["mekashi_audit", "mekashi_system"];
-const allSources = () => [...Object.keys(samples), ...OWN_SOURCES];
+// What people do here. Nobody can send to it.
+const AUDIT_SOURCE = "mekashi_audit";
+const allSources = () => [...Object.keys(samples), AUDIT_SOURCE];
 let selected = null;
 let lastNumbers = {};
 
@@ -2082,6 +2084,7 @@ await guarded(async () => {
   byId("role").textContent = role === "admin" ? "" : "analyst: you can look, search and give verdicts";
   if (role === "admin") {
     byId("administration").hidden = false;
+    byId("operator").hidden = false;
     await showAccounts();
   }
   samples = await api("/api/samples");

@@ -274,6 +274,7 @@ def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) 
     _assert_logs_become_signals(services, credentials, aws, settings, tmp_path)
     _assert_checks_work(checks, tmp_path)
     _assert_operators_hear_of_late_detection(aws)
+    _assert_operators_hear_every_program(aws, {service.name for service in services})
 
     deployment.tofu("destroy", "-auto-approve", "-input=false", "-parallelism=60")
     assert _everything_in(aws) == before
@@ -293,6 +294,11 @@ def _assert_no_right_is_broad(deployment: Deployment) -> None:
     }
     assert [action for action in actions if "*" in action] == []
     assert anywhere == allowed
+    # What the programs write is for the operators, so no program can show it to a user.
+    about_logs = {
+        action for action in actions if action.startswith(("logs:", "cloudwatch:", "sns:"))
+    }
+    assert about_logs == {"logs:CreateLogStream", "logs:PutLogEvents"}
 
 
 def _as_list(value: str | list[str]) -> list[str]:
@@ -339,6 +345,27 @@ def _assert_operators_hear_of_late_detection(aws: Aws) -> None:
     assert queue.endswith("committed")
     [topic] = alarm["AlarmActions"]
     assert topic.endswith("-operators")
+
+
+def _assert_operators_hear_every_program(aws: Aws, programs: set[str]) -> None:
+    """The stand-in counts no lines, so this only shows that the parts fit together."""
+    groups = {f"/{VARIABLES['name']}/{program}" for program in programs}
+    filters = aws.client("logs").describe_metric_filters()["metricFilters"]
+    assert {one["logGroupName"] for one in filters} == groups
+    assert {one["filterPattern"] for one in filters} == {'"alarm: "'}
+    cloudwatch = aws.client("cloudwatch")
+    heard = {
+        (alarm["Namespace"], alarm["MetricName"])
+        for alarm in cloudwatch.describe_alarms()["MetricAlarms"]
+        if [action.split(":")[-1] for action in alarm["AlarmActions"]]
+        == [f"{VARIABLES['name']}-operators"]
+    }
+    for one in filters:
+        [metric] = one["metricTransformations"]
+        assert (metric["metricNamespace"], metric["metricName"]) in heard
+    dashboard = cloudwatch.get_dashboard(DashboardName=VARIABLES["name"])["DashboardBody"]
+    [shown] = [one for one in json.loads(dashboard)["widgets"] if one["type"] == "log"]
+    assert all(f"SOURCE '{group}'" in shown["properties"]["query"] for group in groups)
 
 
 def _add_source(source: str, settings: dict[str, str], aws: Aws) -> str:
@@ -501,6 +528,10 @@ def _everything_in(aws: Aws) -> dict[str, list[str]]:
         "load balancers": [
             one["LoadBalancerName"]
             for one in aws.client("elbv2").describe_load_balancers()["LoadBalancers"]
+        ],
+        "metric filters": [
+            one["filterName"]
+            for one in aws.client("logs").describe_metric_filters()["metricFilters"]
         ],
         "alarms": [
             alarm["AlarmName"]

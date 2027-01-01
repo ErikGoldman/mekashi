@@ -64,9 +64,9 @@
 
 ## Logs of this system itself
 
-- **There are two sources of our own**: `mekashi_audit` has what people changed and who signed in, and `mekashi_system` has alarms.
-  They take the way of all other logs, so people search them in the same place and rules can look at them.
-- **Nobody outside can send to them.** They have no credential, and no source can be added with a name that starts with `mekashi_`.
+- **There is one source of our own**: `mekashi_audit` has what people changed and who signed in. It takes the way of all other logs, so
+  people search it in the same place and rules can look at it. Alarms of the system are not in it, because customers cannot act on them.
+- **Nobody outside can send to it.** It has no credential, and no source can be added with a name that starts with `mekashi_`.
   Otherwise somebody could make up what people did.
 - **Whoever has something to write leaves it in the database**, and one job sends it to the batcher. A change of a setting leaves its log
   before the change happens, so that no change goes unnoticed. If somebody else was faster, the log is taken back.

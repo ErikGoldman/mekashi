@@ -10,7 +10,7 @@ use siem_contracts::{
 use crate::condition::Condition;
 use crate::fields::Fields;
 
-const STARTER_RULES: [&str; 10] = [
+const STARTER_RULES: [&str; 9] = [
     include_str!("../../../rules/aws_cloudtrail_stopped.json"),
     include_str!("../../../rules/aws_root_login_without_mfa.json"),
     include_str!("../../../rules/aws_access_key_created.json"),
@@ -20,7 +20,6 @@ const STARTER_RULES: [&str; 10] = [
     include_str!("../../../rules/google_many_failed_logins.json"),
     include_str!("../../../rules/ssh_login_after_failures.json"),
     include_str!("../../../rules/ssh_many_failed_logins.json"),
-    include_str!("../../../rules/mekashi_alarm.json"),
 ];
 
 /// What to look for in the events of one source.

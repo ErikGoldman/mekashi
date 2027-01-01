@@ -307,7 +307,10 @@ impl Tables for IcebergTables {
             .swap_files(&definition.name, &swaps, most_snapshots);
         for (result, swap) in swapped.await?.into_iter().zip(&swaps) {
             if result == Swapped::OtherRows {
-                tracing::error!(%table, ?swap, "alarm: a merge has other rows than its files");
+                // Not the whole description of the new files, because it has the least and the greatest value of each column.
+                let replaced = &swap.replaced;
+                let new_rows: u64 = swap.added.iter().map(DescribedFile::rows).sum();
+                tracing::error!(%table, ?replaced, new_rows, "alarm: a merge has other rows than its files");
             }
         }
         Ok(())

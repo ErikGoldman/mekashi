@@ -22,7 +22,7 @@ It has never run on AWS itself, and nobody has built the container yet, because 
   proofs assume Linux 6.18 and level 3, and Fargate may have neither. One wrong answer ends the process, and AWS goes back to the
   version before.
 - CloudWatch has a dashboard with the queues and the services. An e-mail goes to the operators if a dead letter waits, or if work
-  waits for more than an hour.
+  waits for more than an hour, if detection is 10 minutes behind, or if a program writes an alarm.
 
 ## How to deploy
 
@@ -48,7 +48,7 @@ It has never run on AWS itself, and nobody has built the container yet, because 
   that `receive` can only look up sources, or that nobody can replace a file.
 - The rights that only an alert channel or a model needs: the secrets, and most of what `think` does.
 - Whether a container starts, passes its health check, and reaches the registry.
-- Whether the alarms fire.
+- Whether the alarms fire. The stand-in neither counts the lines with `alarm: ` nor runs the query of the dashboard nor sends an e-mail.
 - What it costs. By the prices that I remember, it takes roughly 80 dollars a month when idle: the load balancer, the addresses, two endpoints,
   `scale`, and the short runs of the jobs. Check that first.
 - How fast many copies are, and how long Fargate takes to start them.

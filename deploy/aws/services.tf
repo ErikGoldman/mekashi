@@ -171,8 +171,9 @@ resource "aws_ecs_cluster" "main" {
 resource "aws_cloudwatch_log_group" "program" {
   for_each = local.services
 
-  name              = "/${var.name}/${each.key}"
-  retention_in_days = 30
+  name = "/${var.name}/${each.key}"
+  # Operators look back in it when they hear of an alarm.
+  retention_in_days = 365
 }
 
 resource "aws_ecs_task_definition" "program" {

@@ -31,6 +31,6 @@ pub mod waiting_list;
 
 pub use address::{is_this_machine, protected_address};
 pub use generated::*;
-pub use interface_error::{InterfaceError, Result};
+pub use interface_error::{InterfaceError, Result, unquoted};
 pub use setting_changes::{SettingEditor, setting_changes};
 pub use time::{InvalidTime, SystemClock};

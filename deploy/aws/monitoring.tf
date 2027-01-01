@@ -19,6 +19,11 @@ locals {
     }
   ]...)
 
+  # Operators have to look at each line of a program that has this. Users of the system see none of them.
+  alarm_text = "alarm: "
+  # The name of a metric is the one of the program.
+  program_alarms = "${var.name}/alarms"
+
   charts = [
     { title = "Seconds that detection is behind", queues = [aws_sqs_queue.work["committed"]], metric = "ApproximateAgeOfOldestMessage" },
     { title = "Messages that wait", queues = aws_sqs_queue.work, metric = "ApproximateNumberOfMessagesVisible" },
@@ -57,11 +62,71 @@ resource "aws_cloudwatch_metric_alarm" "queue" {
   alarm_actions      = [aws_sns_topic.operators.arn]
 }
 
+resource "aws_cloudwatch_log_metric_filter" "program" {
+  for_each = local.services
+
+  name           = "alarms"
+  log_group_name = aws_cloudwatch_log_group.program[each.key].name
+  pattern        = jsonencode(local.alarm_text)
+
+  metric_transformation {
+    namespace = local.program_alarms
+    name      = each.key
+    value     = "1"
+  }
+}
+
+# One for each program, so that operators also hear of the second while the first still fails.
+resource "aws_cloudwatch_metric_alarm" "program" {
+  for_each = local.services
+
+  alarm_name          = "${var.name}/program_alarm/${each.key}"
+  alarm_description   = "The program wrote an alarm. The dashboard ${var.name} shows the text."
+  namespace           = local.program_alarms
+  metric_name         = each.key
+  statistic           = "Sum"
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  period              = 300
+  evaluation_periods  = 1
+  # A program without an alarm reports nothing.
+  treat_missing_data = "notBreaching"
+  alarm_actions      = [aws_sns_topic.operators.arn]
+}
+
 resource "aws_cloudwatch_dashboard" "main" {
   dashboard_name = var.name
 
   dashboard_body = jsonencode({
     widgets = concat(
+      [
+        {
+          type   = "log"
+          width  = 24
+          height = 7
+          properties = {
+            title  = "Alarms of the programs"
+            region = var.region
+            view   = "table"
+            query = join(" | ", concat(
+              [for group in aws_cloudwatch_log_group.program : "SOURCE '${group.name}'"],
+              ["fields @timestamp, @log, @message", "filter @message like ${jsonencode(local.alarm_text)}", "sort @timestamp desc", "limit 100"],
+            ))
+          }
+        },
+        {
+          type   = "metric"
+          width  = 24
+          height = 7
+          properties = {
+            title   = "Number of alarms of each program"
+            region  = var.region
+            stat    = "Sum"
+            period  = 300
+            metrics = [for name in keys(local.services) : [local.program_alarms, name]]
+          }
+        },
+      ],
       [
         for chart in local.charts : {
           type   = "metric"

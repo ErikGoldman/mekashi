@@ -1,5 +1,6 @@
-//! What this system writes about itself: what people changed and who signed in, and what went wrong. These logs take the way
-//! of all others, so people can search them and rules can look at them.
+//! What this system writes about itself: what people changed and who signed in. These logs take the way of all others, so
+//! people can search them and rules can look at them. What goes wrong here is not among them, because those who use the system
+//! cannot repair it.
 //!
 //! Whoever has something to write only leaves it in the KV store. Ingest sends it from there. So nobody else needs the right
 //! to send logs, and a log is there for certain once [`OwnLog::leave`] returns.
@@ -19,8 +20,6 @@ const OWN: &str = "mekashi_";
 pub enum OwnSource {
     /// What people did here.
     Audit,
-    /// What went wrong, so that somebody has to look at it.
-    System,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,12 +31,11 @@ pub struct OwnLog {
 }
 
 impl OwnSource {
-    pub const ALL: [Self; 2] = [Self::Audit, Self::System];
+    pub const ALL: [Self; 1] = [Self::Audit];
 
     pub fn id(self) -> SourceId {
         let name = match self {
             Self::Audit => "audit",
-            Self::System => "system",
         };
         format!("{OWN}{name}").parse().expect("a valid source ID")
     }

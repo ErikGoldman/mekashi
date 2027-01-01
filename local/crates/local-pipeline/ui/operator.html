@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Alarms for operators</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f6f7f9, #14171c);
+    --card: light-dark(#fff, #1d2128);
+    --line: light-dark(#d9dde4, #343a45);
+    --text: light-dark(#1b2029, #e6e9ef);
+    --quiet: light-dark(#5c6675, #98a2b3);
+    --accent: light-dark(#1f5fd0, #7fb0ff);
+    --bad: light-dark(#b3261e, #ff8f87);
+  }
+  body { margin: 0; padding: 20px; background: var(--page); color: var(--text); font: 14px/1.45 system-ui, sans-serif; }
+  main { max-width: 1280px; margin: auto; display: grid; gap: 16px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; }
+  h1 { font-size: 18px; margin: 0; }
+  a { color: var(--accent); }
+  .quiet { color: var(--quiet); }
+  #problem { color: var(--bad); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { text-align: left; font-weight: 500; color: var(--quiet); }
+  th, td { padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+  td.text { white-space: normal; overflow-wrap: anywhere; min-width: 240px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Alarms for operators</h1>
+    <span class="quiet">What went wrong in the system itself since it started. Its users do not see this, and the output of the program has all of it</span>
+    <span id="problem" role="alert"></span>
+    <a href="/">Back to the pipeline</a>
+  </header>
+  <section class="card" aria-label="Alarms">
+    <p class="quiet" id="none" hidden>No alarm since the start.</p>
+    <table id="alarms" hidden>
+      <thead><tr><th>Last (UTC)</th><th>First (UTC)</th><th>Times</th><th>Part</th><th>What</th><th>Details</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+</main>
+<script type="module">
+const REFRESH_MS = 5000;
+const byId = (id) => document.getElementById(id);
+const shortTime = (timestamp) => timestamp.replace("T", " ").replace("Z", "");
+
+// Only ever as text, because nobody knows what is in an error.
+function cell(text, className = "") {
+  return Object.assign(document.createElement("td"), { textContent: text, className });
+}
+
+function row({ last_at, first_at, times, component, fields: { message, ...details } }) {
+  const made = document.createElement("tr");
+  const said = Object.entries(details).map(([name, value]) => `${name}: ${value}`).join(", ");
+  made.append(cell(shortTime(last_at)), cell(shortTime(first_at)), cell(times.toLocaleString()), cell(component), cell(message, "text"), cell(said, "text"));
+  return made;
+}
+
+async function refresh() {
+  const response = await fetch("/api/alarms");
+  if (response.status === 401) location.assign("/sign-in");
+  const answer = await response.json();
+  if (!response.ok) throw new Error(answer.error);
+  byId("alarms").tBodies[0].replaceChildren(...answer.map(row));
+  byId("alarms").hidden = answer.length === 0;
+  byId("none").hidden = answer.length > 0;
+}
+
+async function keepRefreshing() {
+  try {
+    await refresh();
+    byId("problem").textContent = "";
+  } catch (error) {
+    byId("problem").textContent = error.message;
+  }
+  setTimeout(keepRefreshing, REFRESH_MS);
+}
+keepRefreshing();
+</script>
+</body>
+</html>

@@ -1,7 +1,6 @@
 //! Connects the stages with each other. It says nothing about where queues, files and tables are, so the pipeline
 //! is the same on this machine and in a cloud.
 
-mod alarms;
 mod jobs;
 mod outside;
 mod paid_changes;
@@ -13,7 +12,6 @@ mod stage;
 mod starter_settings;
 mod unrecorded_costs;
 
-pub use alarms::{AlarmRecorder, log_to_stderr_and_hear_alarms};
 pub use jobs::{Job, Jobs};
 pub use outside::{STORAGE_TIME_LIMIT, WEBHOOK_TIME_LIMIT, model_providers};
 pub use paid_changes::PaidChanges;

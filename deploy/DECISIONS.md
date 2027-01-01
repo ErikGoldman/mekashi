@@ -60,10 +60,15 @@
 - **Operators hear after 10 minutes that detection is behind**, and after an hour for every other queue. That goes to `operator_emails` and to the
   dashboard in CloudWatch, and not to the sources or pages of the customer, who cannot repair it. It also fires if the spending limit
   holds detection back. Files of events wait for the detector as long as that takes, at most about 35 to 70 days.
-- **Each message that starts with `alarm:` is also a log** of the source `mekashi_system`, and a starter rule with high severity finds it. So it
-  opens a case, which costs an investigation if a model is assigned. Each place in the code is heard once an hour for each source and
-  program. So an alarm about these logs cannot make ever more of them.
-- **The output of the programs stays the more complete one.** It has every repetition, and it has the alarm if the database is out. The endpoint and
-  the program that scales have only this output.
-- **Alarms and the audit log arrive within about 10 minutes on AWS**, because a check sends them. A job would need a program that always
+- **A message with `alarm: ` is only for operators.** It never becomes a log, a signal or a case, because a customer can only act on what is about
+  their own sources, rules and budgets. The owner of the project decided that.
+- **On AWS, the output of each program is the place for alarms.** CloudWatch counts these messages in it, tells `operator_emails` within about
+  5 minutes, and shows the texts on the dashboard. This needs no database, so it also works while that is out, and it includes the endpoint
+  and the program that scales. The output is kept for 365 days. No program has the right to read it.
+- **Each program has an alarm of its own in CloudWatch**, because one that already rings does not ring again when a second program fails.
+- **Locally, `/operator` shows the alarms** to admins. They are in memory, so they are gone after a restart. There is no role for operators,
+  because whoever runs the system on one machine is its admin too.
+- **An alarm has only IDs, names, counts and kinds of errors.** An error about unreadable JSON would quote the JSON, and with it a customer's log. Other messages
+  in the output of a program are not checked for that yet.
+- **The audit log arrives within about 10 minutes on AWS**, because a check sends it. A job would need a program that always
   runs. Locally it takes 5 seconds.

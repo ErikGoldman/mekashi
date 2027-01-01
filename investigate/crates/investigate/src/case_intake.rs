@@ -8,7 +8,7 @@ use siem_contracts::decisions::{
     Alerting, AlertingCall, AlertingReply, ChannelState, Services, StageProgram,
 };
 use siem_contracts::interfaces::{Clock, Disposition, Handler, Kv, Message};
-use siem_contracts::{CaseRequest, Result};
+use siem_contracts::{CaseRequest, Result, unquoted};
 
 use crate::waiting_cases::{merge, waiting_cases};
 
@@ -81,7 +81,12 @@ impl IntakeServices<'_> {
                 AlertingReply::Channels(vec![ChannelState::Waits; CHANNELS])
             }
             Err(error) => {
-                tracing::error!(%error, "alarm: nobody can read a request for an investigation");
+                let (message_id, error) = (&message.message_id, unquoted(&error));
+                tracing::error!(
+                    message_id,
+                    error,
+                    "alarm: nobody can read a request for an investigation"
+                );
                 AlertingReply::Unusable
             }
         }

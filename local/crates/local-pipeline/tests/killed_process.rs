@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use decision_programs::built_programs;
 use local_pipeline::{
-    Inspector, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router,
+    HeardAlarms, Inspector, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers,
+    router,
 };
 use pipeline::{Stage, parser_sandbox};
 use serde_json::{Value, json};
@@ -190,7 +191,7 @@ async fn serve_page(pipeline: &Arc<LocalPipeline>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     pipeline.show_alerts_at(address).await.unwrap();
-    let router = router(pipeline.clone());
+    let router = router(pipeline.clone(), HeardAlarms::default());
     tokio::spawn(async move { axum::serve(listener, router).await });
 }
 

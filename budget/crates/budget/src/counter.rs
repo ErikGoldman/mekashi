@@ -7,7 +7,7 @@ use siem_contracts::decisions::{
 };
 use siem_contracts::interfaces::{Clock, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::{
-    Alert, BudgetScope, BudgetSetting, CostLogEntry, ErrorKind, InterfaceError, TraceId,
+    Alert, BudgetScope, BudgetSetting, CostLogEntry, ErrorKind, InterfaceError, TraceId, unquoted,
 };
 
 use crate::SpendingLimit;
@@ -57,7 +57,8 @@ impl Handler for CostCounter {
             match serde_json::from_str(&message.body) {
                 Ok(entry) => entries.push((&message.message_id, entry)),
                 Err(error) => {
-                    tracing::error!(%error, "alarm: a cost cannot be read");
+                    let (message_id, error) = (&message.message_id, unquoted(&error));
+                    tracing::error!(message_id, error, "alarm: a cost cannot be read");
                     disposition.dead_letter.push(message.message_id.clone());
                 }
             }

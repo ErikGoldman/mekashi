@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use siem_contracts::Verdict;
 use siem_contracts::interfaces::{Disposition, Handler, Message};
+use siem_contracts::{Verdict, unquoted};
 
 use crate::CaseStatuses;
 
@@ -21,7 +21,8 @@ impl Handler for VerdictRecorder {
                     }
                 },
                 Err(error) => {
-                    tracing::error!(%error, "alarm: a verdict cannot be read");
+                    let (message_id, error) = (&message.message_id, unquoted(&error));
+                    tracing::error!(message_id, error, "alarm: a verdict cannot be read");
                     &mut disposition.dead_letter
                 }
             };

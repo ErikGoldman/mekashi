@@ -3,9 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use local_pipeline::{LocalPipeline, PipelineSettings, model_providers, router};
+use local_pipeline::{
+    LocalPipeline, PipelineSettings, log_to_stderr_and_hear_alarms, model_providers, router,
+};
 use parsers::run_in_sandbox;
-use pipeline::{Job, Stage, log_to_stderr_and_hear_alarms, parser_sandbox};
+use pipeline::{Job, Stage, parser_sandbox};
 use sign_in::{AccountName, PageAddress};
 use tokio::net::TcpListener;
 
@@ -58,17 +60,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn run_pipeline(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
-    let recorder = log_to_stderr_and_hear_alarms();
+    let alarms = log_to_stderr_and_hear_alarms();
     // Only this machine can connect, because the connection is not encrypted and the credential of the senders is public.
     let listener = TcpListener::bind(("127.0.0.1", arguments.port)).await?;
     let address = listener.local_addr()?;
     let pipeline = Arc::new(LocalPipeline::open(settings(arguments, address.port())?).await?);
     pipeline.show_alerts_at(address).await?;
     println!("listening on http://{address}");
+    println!("alarms for whoever runs it are at http://{address}/operator");
     if let Some(link) = pipeline.sign_in.first_account_link().await? {
         eprintln!("There is no account yet. Create the first one within a day at {link}");
     }
-    tokio::spawn(recorder.keep_recording(pipeline.kv.clone()));
     tokio::spawn(pipeline.clone().keep_checking_the_limit());
     for stage in Stage::all() {
         tokio::spawn(pipeline.clone().keep_running(stage));
@@ -76,7 +78,7 @@ async fn run_pipeline(arguments: Arguments) -> Result<(), Box<dyn std::error::Er
     for job in Job::all() {
         tokio::spawn(pipeline.clone().keep_doing(job));
     }
-    axum::serve(listener, router(pipeline)).await?;
+    axum::serve(listener, router(pipeline, alarms)).await?;
     Ok(())
 }
 

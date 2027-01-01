@@ -12,14 +12,17 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use decision_programs::built_programs;
 use detect::{EnoughSignals, LogSpending, QueriedEvents, StoredEvents, Volumes, WeakSignals};
-use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router};
+use local_pipeline::{
+    AlarmListener, HeardAlarms, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers,
+    router,
+};
 use pipeline::{Stage, parser_sandbox};
 use serde_json::{Value, json};
 use siem_contracts::SystemClock;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Clock, Kv, QueryEngine, Queue};
 use siem_contracts::last_arrivals::last_arrivals;
-use siem_contracts::own_logs::{OwnLog, OwnSource, UNSENT_LOGS};
+use siem_contracts::own_logs::{OwnLog, UNSENT_LOGS};
 use siem_contracts::query::run_to_end;
 use siem_contracts::settings::all_records;
 use siem_contracts::table_parts::{FIRST_PART, TablePart};
@@ -34,6 +37,8 @@ use table_rows::event_rows;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// The starter parsers are version 1. The settings of [`accept_old_logs`] make this one.
 const FIRST_VERSION: u64 = 2;
@@ -49,6 +54,7 @@ struct Page {
     pipeline: Arc<LocalPipeline>,
     router: Router,
     person: SignedIn,
+    alarms: HeardAlarms,
 }
 
 impl Page {
@@ -66,12 +72,14 @@ impl Page {
             model_providers: model_providers(),
         };
         let pipeline = Arc::new(LocalPipeline::open(settings).await.unwrap());
-        let router = router(pipeline.clone());
+        let alarms = HeardAlarms::default();
+        let router = router(pipeline.clone(), alarms.clone());
         let page = Self {
             _folder: folder,
             person: SignedIn::as_first_person(&pipeline.sign_in, PERSON).await,
             pipeline,
             router,
+            alarms,
         };
         page.receive_alerts().await;
         accept_old_logs(&*page.pipeline.kv).await;
@@ -1475,6 +1483,8 @@ async fn an_analyst_can_only_look_and_judge() {
         ("/api/settings", StatusCode::OK),
         ("/api/accounts", StatusCode::FORBIDDEN),
         ("/api/sign-in-providers", StatusCode::FORBIDDEN),
+        ("/operator", StatusCode::FORBIDDEN),
+        ("/api/alarms", StatusCode::FORBIDDEN),
     ] {
         let request = analyst.ask(Request::get(path));
         let (status, _) = page.call(request.body(Body::empty()).unwrap()).await;
@@ -1547,22 +1557,36 @@ async fn what_a_person_changes_can_be_searched() {
     assert_eq!(page.get("/api/overview").await["signal_count"], 0);
 }
 
+/// Those who use the system cannot repair it, and those who run it must not see the logs of a customer.
 #[tokio::test]
-async fn an_alarm_of_the_system_itself_opens_a_case() {
+async fn an_alarm_is_only_for_operators_and_quotes_no_log() {
     let page = Page::new().await;
-    let fields = json!({
-        "kind": "alarm", "component": "detect", "message": "too many machines",
-    });
-    let fields = fields.as_object().unwrap().clone();
-    let alarm = OwnLog::new(OwnSource::System, SystemClock.now(), fields);
-    alarm.leave(&*page.pipeline.kv, "1").await.unwrap();
+    let listener = AlarmListener {
+        heard: page.alarms.clone(),
+        clock: Arc::new(SystemClock),
+    };
+    let _guard = tracing_subscriber::registry().with(listener).set_default();
+    let unreadable = json!({ "schema_version": "a password" }).to_string();
+    let verdicts = &page.pipeline.queues.verdicts;
+    verdicts.send(&unreadable).await.unwrap();
+    page.finish().await;
+
+    let alarms = page.get("/api/alarms").await;
+    assert_eq!(alarms.as_array().unwrap().len(), 1, "{alarms}");
+    assert_eq!(alarms[0]["component"], "score");
+    assert_eq!(
+        alarms[0]["fields"]["message"],
+        "alarm: a verdict cannot be read"
+    );
+    assert!(!alarms.to_string().contains("a password"), "{alarms}");
+
     page.send_own_logs().await;
     let overview = page.get("/api/overview").await;
-    assert_eq!(overview["signal_count"], 1, "{overview}");
-    let signal = &overview["signals"][0];
-    assert_eq!(signal["source_id"], "mekashi_system");
-    assert_eq!(signal["severity"], "high");
-    let id = signal["signal_id"].as_str().unwrap();
-    let details = page.get(&format!("/api/signals/{id}")).await;
-    assert!(details["case_id"].is_string(), "{details}");
+    assert_eq!(overview["signal_count"], 0);
+    assert_eq!(overview["alert_count"], 0);
+    assert!(
+        page.find_events("", "a verdict cannot be read")
+            .await
+            .is_empty()
+    );
 }

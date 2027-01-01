@@ -1,5 +1,0 @@
-{
-  "schema_version": 1,
-  "scope": { "kind": "source", "source_id": "mekashi_system" },
-  "group_fields": [{ "field": "unmapped.component", "entity_type": "mekashi_component" }]
-}

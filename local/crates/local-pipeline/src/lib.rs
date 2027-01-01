@@ -5,6 +5,7 @@
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod alarms;
 mod alert_channels;
 mod cases;
 mod http;
@@ -17,6 +18,7 @@ mod pretend_model;
 mod search;
 mod sign_in_providers;
 
+pub use alarms::{Alarm, AlarmListener, HeardAlarms, log_to_stderr_and_hear_alarms};
 pub use http::router;
 pub use inspect::{Inspector, RawFile};
 pub use pipeline::{

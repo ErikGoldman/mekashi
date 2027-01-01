@@ -9,7 +9,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use decision_programs::built_programs;
-use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, router};
+use local_pipeline::{HeardAlarms, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, router};
 use model_gateway::ModelProvider;
 use pipeline::parser_sandbox;
 use serde_json::{Value, json};
@@ -58,7 +58,7 @@ impl World {
         applied.expect("the settings are valid");
         Self {
             person: SignedIn::as_first_person(&pipeline.sign_in, "alex").await,
-            router: router(pipeline.clone()),
+            router: router(pipeline.clone(), HeardAlarms::default()),
             pipeline,
             _folder: settings.folder,
         }

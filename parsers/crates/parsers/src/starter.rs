@@ -11,7 +11,7 @@ pub struct StarterParser {
     pub program: &'static str,
 }
 
-pub const STARTER_PARSERS: [StarterParser; 5] = [
+pub const STARTER_PARSERS: [StarterParser; 4] = [
     StarterParser {
         source_id: "cloudtrail",
         program: include_str!("../../../starter/cloudtrail.vrl"),
@@ -27,10 +27,6 @@ pub const STARTER_PARSERS: [StarterParser; 5] = [
     StarterParser {
         source_id: "mekashi_audit",
         program: include_str!("../../../starter/mekashi_audit.vrl"),
-    },
-    StarterParser {
-        source_id: "mekashi_system",
-        program: include_str!("../../../starter/mekashi_system.vrl"),
     },
 ];
 

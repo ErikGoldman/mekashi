@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use local_pipeline::{model_providers, router};
+use local_pipeline::{HeardAlarms, model_providers, router};
 use pipeline::{Job, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -47,7 +47,7 @@ impl World {
             tokio::spawn(pipeline.clone().keep_running(stage));
         }
         tokio::spawn(pipeline.clone().keep_doing(Job::TidyTables(FIRST_PART)));
-        let router = router(pipeline.clone());
+        let router = router(pipeline.clone(), HeardAlarms::default());
         tokio::spawn(async move { axum::serve(listener, router).await });
         Self { world, address }
     }

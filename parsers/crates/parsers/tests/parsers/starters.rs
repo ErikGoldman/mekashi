@@ -186,16 +186,3 @@ fn an_audit_log_says_who_came_in() {
         assert_eq!(unmapped["provider"], "password");
     }
 }
-
-#[test]
-fn an_alarm_is_an_event_with_everything_that_was_said() {
-    let body = json!({
-        "time": TIME, "kind": "alarm", "component": "detect", "message": "too many", "left_out": 7,
-    });
-    let (time, ocsf, unmapped) = only_event("mekashi_system", &body.to_string());
-    assert_eq!(time, TIME);
-    assert_eq!(ocsf["message"], "too many");
-    assert_eq!(ocsf["severity_id"], 4);
-    let expected = json!({ "kind": "alarm", "component": "detect", "left_out": 7 });
-    assert_eq!(unmapped, expected);
-}
