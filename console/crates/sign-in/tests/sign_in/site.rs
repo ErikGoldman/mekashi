@@ -11,6 +11,8 @@ use axum::routing::get;
 use decision_programs::{ProgramClient, built_programs};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::Kv;
+use siem_contracts::own_logs::{OwnLog, UNSENT_LOGS};
+use siem_contracts::settings::all_records;
 use siem_contracts::testing::{ManualClock, MemoryKv, MemorySecrets};
 use sign_in::{PageAddress, Pages, Person, SignIn, SignInServices, protect};
 use tower::ServiceExt;
@@ -70,6 +72,13 @@ impl Site {
             clock: self.clock.clone(),
             secrets: self.secrets.clone(),
         }
+    }
+
+    /// From the oldest to the newest.
+    pub async fn audit_logs(&self) -> Vec<Value> {
+        let logs: Vec<OwnLog> = all_records(&*self.kv, UNSENT_LOGS).await.unwrap();
+        let body = |log: &OwnLog| serde_json::from_slice(&log.body()).unwrap();
+        logs.iter().map(body).collect()
     }
 
     pub fn browser(&self) -> Browser<'_> {

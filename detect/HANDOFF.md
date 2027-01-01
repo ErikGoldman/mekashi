@@ -33,13 +33,20 @@
 - **An alert waits if the detector cannot read the new files or its notes.** The message is tried again.
 - **One copy of the detector handled 25,000 events a second** on a developer's machine, 2,000 users at once, with a database in memory. More
   copies share the work. The biggest part of the time goes into turning rows into events and into one question to the program for each group.
+- **A very busy group without a match can slow its detectors down.** A rule such as "a login after many failures" writes notes for each batch
+  until the login comes. Above about 1,000 KB a second for one group, the database refuses some, and the messages are tried again.
 - **If our own pipeline stops, everybody looks silent.** The check cannot tell a machine that stopped from logs that
   wait in a queue. Then each sender gets one signal.
 - **If a sender is retired before its signal was sent, that signal is dropped.**
-- **The query for the last arrival reads the entities of all events**, once for every 1,000 senders. With 10 million events
-  it took 0.3 seconds.
+- **A silence is noticed up to a minute late**, because the last arrival is known to the minute.
+- **The detectors read the list of expected senders again every minute.** It is one list for all, so a very long one costs each
+  of them memory and time.
 - **The names in an inventory must be those in the logs.** `web-1` and `web-1.example.com` are two machines, and the one that
   never logs looks silent. A list can have 5,000 machines.
+- **Of a raw file that names more than 1,000 machines, only the gaps of some are noted**, and the log says how many were
+  left out. Whoever writes logs chooses the names, and each new name costs a write.
+- **The check for late machines reads one record for each machine**, and keeps all of them in memory. That is fine for
+  hundreds of thousands. For more, each source should be a task of its own.
 - **A machine that is late but sends in fewer than 3 hours of 3 days is not flagged**, because nobody can tell yet.
 - **A source lists 500 late machines at most.** Those beyond that are only counted, and can give another alert each day.
 - **One slow attack can give several signals**, such as one about the address and one about the user. They share no

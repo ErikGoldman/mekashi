@@ -8,27 +8,34 @@
 
 mod avro;
 mod catalog;
+mod changed_days;
 mod commit;
 mod data_files;
 mod day;
 mod errors;
 mod files;
 mod finished_files;
+mod leftovers;
 mod manifest;
 mod merge;
 mod metadata;
+mod opened_manifests;
+mod row_search;
 mod rows;
 mod schema;
 mod snapshot_files;
 mod store;
 
 pub use catalog::{Catalog, NewTable};
+pub use changed_days::SeenManifests;
 pub use commit::{Change, Replaced};
 pub use day::{Day, Days};
 pub use files::TableFiles;
 pub use finished_files::DescribedFile;
-pub use merge::{FileSwap, MergeLimits, Swapped};
+pub use leftovers::NamedFiles;
+pub use merge::{FileSwap, MergeLimits, OldFile, Swapped};
 pub use metadata::Snapshot;
+pub use row_search::WantedRows;
 pub use rows::rows_from_json;
 pub use schema::{
     Column, ColumnKind, Nested, Primitive, Schema, SchemaField, TableDefinition, Type,

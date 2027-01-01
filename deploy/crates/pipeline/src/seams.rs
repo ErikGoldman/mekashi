@@ -7,11 +7,12 @@ use budget::{CostCounter, CostRecorder, SpendingLimit};
 use console::AlertSender;
 use decision_programs::ProgramClient;
 use detect::{
-    ArrivalGaps, Arrivals, Detector, LatenessChecker, Rule, RuleBook, RuleTrials, SignalOutlet,
-    SilenceChecker, SlowAttackFinder, StoredEvents, VolumeChecker, Volumes, WeakSignals,
+    ArrivalGaps, Detector, KnownGroups, LatenessChecker, NotedGaps, Rule, RuleBook, RuleTrials,
+    SignalOutlet, SilenceChecker, SlowAttackFinder, StoredEvents, VolumeChecker, Volumes,
+    WatchedArrivals, WeakSignals,
 };
 use iceberg_tables::{TablePlace, TablePrograms, TableStore};
-use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper, UploadMemory};
+use ingest::{Batcher, Endpoint, InboxSweeper, OwnLogSender, PartChoice, RawSweeper, UploadMemory};
 use investigate::{CASE_LIMIT, CaseIntake, Investigator};
 use model_gateway::{ModelProvider, RegisteredModels};
 use parsers::{
@@ -24,21 +25,27 @@ use siem_contracts::decisions::{
     RawRetention, RecordMarking, Repairing, Reviewing, Scoring, SilenceCheck, SlowAttackRule,
     SpendCounter, SpendingLimitRule, StageProgram, VolumeCheck,
 };
+use siem_contracts::detected_files::DetectedFiles;
 use siem_contracts::interfaces::{
     BlobStore, Clock, Kv, QueryEngine, Queue, RunningCounts, Secrets, Webhooks,
 };
+use siem_contracts::last_arrivals::LastArrivals;
+use siem_contracts::table_parts::{PartNumber, PerPart, name_of_part};
 use siem_contracts::{
     CaseHistory, CostLogEntry, GroupReview, Signal, SignalEntity, StageStat, SystemClock,
 };
 use storage::{
-    AppendCommitter, EventCommitter, FailureCommitter, IcebergTables, RowWriter, Stores,
+    AppendCommitter, EventCommitter, FailureCommitter, IcebergTables, LeftoverSweeper,
+    ReplacedFileSweeper, ReplacedFiles, RowWriter, SHARED_SEARCH_TIME_LIMIT, Searcher, Stores,
     TableTurns, Tables, TidyCommitter, TidyPlanner, TidyWorker,
 };
 
 /// For one answer of a proved program.
 pub const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
 pub const PARSER_SANDBOX: &str = "parser-sandbox";
-const QUERY_TIME_LIMIT: Duration = Duration::from_secs(60);
+/// A large search first waits for the searchers.
+const QUERY_TIME_LIMIT: Duration =
+    SHARED_SEARCH_TIME_LIMIT.saturating_add(Duration::from_secs(2 * 60));
 
 /// Everything through which the stages reach other processes. The chaos test disturbs each of
 /// them, so a stage must not get anything else from outside.
@@ -57,7 +64,6 @@ pub struct Seams {
     pub table_turns: TableTurns,
     /// What the tables have, as a query sees it. For trials of new rules.
     pub events: Arc<dyn StoredEvents>,
-    pub arrivals: Arc<dyn Arrivals>,
     pub weak_signals: Arc<dyn WeakSignals>,
     pub volumes: Arc<dyn Volumes>,
     pub gaps: Arc<dyn ArrivalGaps>,
@@ -76,7 +82,8 @@ pub struct Seams {
     pub wait_for_more: Duration,
 }
 
-/// One queue for each hand-over between two stages.
+/// One queue for each hand-over between two stages. Where the next stage commits to a table that has parts, each part has a
+/// queue of its own.
 #[derive(Clone)]
 pub struct Queues<Q> {
     /// From the endpoint to the batcher.
@@ -84,9 +91,9 @@ pub struct Queues<Q> {
     /// From the batcher to the parse worker.
     pub announced: Q,
     /// From the parse worker to the event committer.
-    pub parsed: Q,
+    pub parsed: PerPart<Q>,
     /// From the event committer to the failure committer.
-    pub failures: Q,
+    pub failures: PerPart<Q>,
     /// From every stage to the stat committer.
     pub stats: Q,
     /// From the event committer to the detector.
@@ -117,8 +124,10 @@ pub struct Queues<Q> {
     pub cost_rows: Q,
     /// From the job that looks at the tables to the tidy workers.
     pub tidy_tasks: Q,
+    /// From whoever searches stored events to the searchers.
+    pub search_tasks: Q,
     /// From the tidy workers and that job to the tidy committer.
-    pub tidied: Q,
+    pub tidied: PerPart<Q>,
 }
 
 impl<Q> Queues<Q> {
@@ -126,8 +135,8 @@ impl<Q> Queues<Q> {
         Self {
             accepted: create("accepted"),
             announced: create("parse"),
-            parsed: create("parsed"),
-            failures: create("failures"),
+            parsed: PerPart::new(|part| create(&queue_of_part("parsed", part))),
+            failures: PerPart::new(|part| create(&queue_of_part("failures", part))),
             stats: create("stats"),
             committed: create("committed"),
             stored: create("stored"),
@@ -143,17 +152,22 @@ impl<Q> Queues<Q> {
             costs: create("costs"),
             cost_rows: create("cost_rows"),
             tidy_tasks: create("tidy_tasks"),
-            tidied: create("tidied"),
+            search_tasks: create("search_tasks"),
+            tidied: PerPart::new(|part| create(&queue_of_part("tidied", part))),
         }
     }
 
     /// Makes another kind of queue from each one and its name.
-    pub fn map<R>(&self, mut convert: impl FnMut(&str, &Q) -> R) -> Queues<R> {
+    pub fn map<'a, R>(&'a self, mut convert: impl FnMut(&str, &'a Q) -> R) -> Queues<R> {
         Queues {
             accepted: convert("accepted", &self.accepted),
             announced: convert("parse", &self.announced),
-            parsed: convert("parsed", &self.parsed),
-            failures: convert("failures", &self.failures),
+            parsed: self
+                .parsed
+                .map(|part, queue| convert(&queue_of_part("parsed", part), queue)),
+            failures: self
+                .failures
+                .map(|part, queue| convert(&queue_of_part("failures", part), queue)),
             stats: convert("stats", &self.stats),
             committed: convert("committed", &self.committed),
             stored: convert("stored", &self.stored),
@@ -169,56 +183,22 @@ impl<Q> Queues<Q> {
             costs: convert("costs", &self.costs),
             cost_rows: convert("cost_rows", &self.cost_rows),
             tidy_tasks: convert("tidy_tasks", &self.tidy_tasks),
-            tidied: convert("tidied", &self.tidied),
+            search_tasks: convert("search_tasks", &self.search_tasks),
+            tidied: self
+                .tidied
+                .map(|part, queue| convert(&queue_of_part("tidied", part), queue)),
         }
     }
 
-    pub fn all(&self) -> [&Q; 20] {
-        let Self {
-            accepted,
-            announced,
-            parsed,
-            failures,
-            stats,
-            committed,
-            stored,
-            alerts,
-            signals,
-            signal_rows,
-            entity_rows,
-            group_reviews,
-            escalations,
-            case_history,
-            case_requests,
-            verdicts,
-            costs,
-            cost_rows,
-            tidy_tasks,
-            tidied,
-        } = self;
-        [
-            accepted,
-            announced,
-            parsed,
-            failures,
-            stats,
-            committed,
-            stored,
-            alerts,
-            signals,
-            signal_rows,
-            entity_rows,
-            group_reviews,
-            escalations,
-            case_history,
-            case_requests,
-            verdicts,
-            costs,
-            cost_rows,
-            tidy_tasks,
-            tidied,
-        ]
+    pub fn all(&self) -> Vec<&Q> {
+        let mut all = Vec::new();
+        self.map(|_, queue| all.push(queue));
+        all
     }
+}
+
+fn queue_of_part(name: &str, part: PartNumber) -> String {
+    name_of_part(name, '_', part)
 }
 
 #[derive(Clone)]
@@ -315,6 +295,8 @@ impl Seams {
             blobs: self.blobs.clone(),
             announcements: self.queues.announced.clone(),
             stats: self.queues.stats.clone(),
+            arrivals: LastArrivals::new(self.kv.clone()),
+            parts: PartChoice::new(self.kv.clone(), self.clock.clone()),
             program: self.programs.batcher.clone(),
         }
     }
@@ -360,18 +342,19 @@ impl Seams {
         }
     }
 
-    pub fn event_committer(&self) -> EventCommitter {
+    pub fn event_committer(&self, part: PartNumber) -> EventCommitter {
         EventCommitter::new(
             self.stores(),
+            part,
             self.programs.committer.clone(),
             self.queues.committed.clone(),
             self.queues.stored.clone(),
-            self.queues.failures.clone(),
+            self.queues.failures.of(part).clone(),
         )
     }
 
-    pub fn failure_committer(&self) -> FailureCommitter {
-        FailureCommitter::new(self.stores(), self.programs.committer.clone())
+    pub fn failure_committer(&self, part: PartNumber) -> FailureCommitter {
+        FailureCommitter::new(self.stores(), part, self.programs.committer.clone())
     }
 
     pub fn stat_committer(&self) -> AppendCommitter<StageStat> {
@@ -379,25 +362,37 @@ impl Seams {
     }
 
     /// For the job that looks at the tables.
-    pub fn tidy_planner(&self, tables: Arc<IcebergTables>) -> TidyPlanner {
+    pub fn tidy_planner(&self, tables: Arc<IcebergTables>, part: PartNumber) -> TidyPlanner {
         TidyPlanner::new(
             tables,
+            part,
             self.queues.tidy_tasks.clone(),
-            self.queues.tidied.clone(),
+            self.queues.tidied.of(part).clone(),
             self.clock.clone(),
         )
     }
 
     pub fn tidy_worker(&self) -> TidyWorker {
         TidyWorker {
-            files: self.rows.files.clone(),
+            rows: self.rows.clone(),
             tidied: self.queues.tidied.clone(),
+        }
+    }
+
+    pub fn searcher(&self) -> Searcher {
+        Searcher {
+            files: self.rows.files.clone(),
+            clock: self.clock.clone(),
         }
     }
 
     pub fn tidy_committer(&self) -> TidyCommitter {
         TidyCommitter {
             stores: self.stores(),
+            replaced: ReplacedFiles {
+                blobs: self.rows.files.blobs.clone(),
+                clock: self.clock.clone(),
+            },
         }
     }
 
@@ -419,14 +414,18 @@ impl Seams {
     pub fn detector(&self) -> Detector {
         Detector {
             table_files: self.rows.files.blobs.clone(),
+            detected: self.detected_files(),
             rules: self.rule_book(),
             counts: self.counts.clone(),
+            known_groups: KnownGroups::default(),
             notes: self.group_notes.clone(),
             alerts: self.queues.alerts.clone(),
             signals: self.queues.signals.clone(),
             signal_rows: self.queues.signal_rows.clone(),
             entity_rows: self.queues.entity_rows.clone(),
             stats: self.queues.stats.clone(),
+            arrivals: WatchedArrivals::new(self.kv.clone(), self.clock.clone()),
+            gaps: NotedGaps::new(self.kv.clone(), self.clock.clone()),
             clock: self.clock.clone(),
             program: self.programs.detector.clone(),
             look_check: self.programs.look_check.clone(),
@@ -436,7 +435,6 @@ impl Seams {
     pub fn silence_checker(&self) -> SilenceChecker {
         SilenceChecker {
             kv: self.kv.clone(),
-            arrivals: self.arrivals.clone(),
             outlet: self.signal_outlet(),
             clock: self.clock.clone(),
             program: self.programs.silence_check.clone(),
@@ -637,6 +635,38 @@ impl Seams {
             blobs: self.blobs.clone(),
             clock: self.clock.clone(),
             retention: self.programs.retention.clone(),
+        }
+    }
+
+    pub fn own_log_sender(&self) -> OwnLogSender {
+        OwnLogSender {
+            kv: self.kv.clone(),
+            blobs: self.blobs.clone(),
+            queue: self.queues.accepted.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+
+    pub fn leftover_sweeper(&self, tables: Arc<IcebergTables>) -> LeftoverSweeper {
+        LeftoverSweeper {
+            tables,
+            clock: self.clock.clone(),
+        }
+    }
+
+    pub fn replaced_file_sweeper(&self) -> ReplacedFileSweeper {
+        ReplacedFileSweeper {
+            tables: self.tables.clone(),
+            blobs: self.rows.files.blobs.clone(),
+            detected: self.detected_files(),
+            clock: self.clock.clone(),
+        }
+    }
+
+    fn detected_files(&self) -> DetectedFiles {
+        DetectedFiles {
+            kv: self.kv.clone(),
+            clock: self.clock.clone(),
         }
     }
 

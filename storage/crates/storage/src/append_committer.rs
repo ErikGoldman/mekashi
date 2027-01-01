@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use siem_contracts::decisions::{Committing, ParserVersion, StageProgram};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Disposition, Handler, Message};
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{
     CaseChange, CaseHistory, CostLogEntry, GroupReview, Result, Signal, SignalEntity, SnapshotId,
     StageStat, TableName,
@@ -162,7 +163,7 @@ impl Item for AppendedKey {
 impl<A: Append> AppendCommitter<A> {
     pub fn new(stores: Stores, program: Arc<dyn StageProgram<Committing>>) -> Self {
         Self {
-            log: CommitLog::new(stores, A::TABLE),
+            log: CommitLog::new(stores, TablePart::first_of(A::TABLE)),
             program,
             request: PhantomData,
         }
@@ -186,7 +187,7 @@ impl<A: Append> Committer for AppendCommitter<A> {
         Changes {
             files: Vec::new(),
             rows: requests.iter().map(|request| request.row()).collect(),
-            replaced_raw_objects: Vec::new(),
+            replaced: Vec::new(),
             items: requests.iter().map(|request| Self::item(request)).collect(),
         }
     }

@@ -95,11 +95,26 @@ impl<'a> Look<'a> {
     }
 
     async fn read_file(&self, file: &FinishedFile) -> Result<Vec<Event>, InterfaceError> {
-        let bytes = self.detector.table_files.get(&file.path).await?;
+        let bytes = match self.detector.table_files.get(&file.path).await {
+            Err(error) if error.kind == ErrorKind::NotFound && self.was_detected(file).await? => {
+                return Ok(Vec::new());
+            }
+            read => read?,
+        };
         table_rows::read_events(bytes).map_err(|error| {
             let message = format!("{} cannot be read: {error}", file.path.as_str());
             InterfaceError::new(ErrorKind::Permanent, message)
         })
+    }
+
+    /// Then the message came again long after everybody knew what is in the file.
+    async fn was_detected(&self, file: &FinishedFile) -> Result<bool, InterfaceError> {
+        let noted = self
+            .detector
+            .detected
+            .are_noted(std::slice::from_ref(&file.path))
+            .await?;
+        Ok(noted == [true])
     }
 
     /// Only after `named`.
@@ -124,6 +139,6 @@ impl<'a> Look<'a> {
     }
 }
 
-fn read_committed(message: &Message) -> Result<BatchCommitted, LookError> {
+pub(crate) fn read_committed(message: &Message) -> Result<BatchCommitted, LookError> {
     serde_json::from_str(&message.body).map_err(LookError::NotCommitted)
 }

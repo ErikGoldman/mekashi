@@ -147,6 +147,8 @@ impl FromRequestParts<Arc<SignIn>> for Caller {
         Ok(Self {
             directory: Directory {
                 kv: kv.clone(),
+                clock: sign_in.services.clock.clone(),
+                provider_id: provider_id.clone(),
                 id: scim.directory_id,
             },
             address: sign_in.scim_address(&provider_id),

@@ -17,6 +17,14 @@ pub struct OutOfBounds {
     max: u64,
 }
 
+impl<const MIN: u64, const MAX: u64> Bounded<MIN, MAX> {
+    pub const LEAST: Self = Self(MIN);
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        (MIN..=MAX).map(Self)
+    }
+}
+
 impl<const MIN: u64, const MAX: u64> TryFrom<u64> for Bounded<MIN, MAX> {
     type Error = OutOfBounds;
 

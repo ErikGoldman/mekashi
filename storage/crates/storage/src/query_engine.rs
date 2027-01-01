@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -9,17 +9,18 @@ use siem_contracts::decisions::{
     DecisionProgram, FileFacts, ProgramFailure, QueryRoute, RouteDecision, RouteFacts,
 };
 use siem_contracts::interfaces::QueryEngine;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{
-    Entity, ErrorKind, Id, InterfaceError, InvalidTime, Microusd, NonEmptyText, QueryEstimate,
-    QueryPage, QueryRequest, QueryStatus, Result, TableName, TimeWindow,
+    Entity, ErrorKind, FinishedFile, Id, InterfaceError, InvalidTime, Microusd, NonEmptyText,
+    QueryEstimate, QueryPage, QueryRequest, QueryStatus, Result, TableName, TimeWindow,
 };
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::definitions::{self, definition};
-use crate::iceberg::{CopiesOfEvent, path_for_duckdb};
+use crate::iceberg::{CopiesOfEvent, path_for_duckdb, without_file_scheme};
 use crate::worker::{QueriedTable, Worker};
-use crate::{IcebergTables, WorkerSettings};
+use crate::{IcebergTables, SharedSearches, WorkerSettings, value_index};
 
 const MAX_ROWS: usize = 10_000;
 const ROWS_PER_PAGE: usize = 1_000;
@@ -46,6 +47,7 @@ struct QueriedFiles {
     settings: WorkerSettings,
     tables: Arc<IcebergTables>,
     route: Route,
+    shared: SharedSearches,
 }
 
 /// Which events a query sees.
@@ -127,12 +129,18 @@ impl Queries {
 }
 
 impl DuckDbEngine {
-    pub fn new(settings: WorkerSettings, tables: Arc<IcebergTables>, route: Route) -> Self {
+    pub fn new(
+        settings: WorkerSettings,
+        tables: Arc<IcebergTables>,
+        route: Route,
+        shared: SharedSearches,
+    ) -> Self {
         Self {
             files: QueriedFiles {
                 settings,
                 tables,
                 route,
+                shared,
             },
             queries: Arc::default(),
         }
@@ -200,11 +208,7 @@ impl Drop for Query {
 #[async_trait]
 impl QueryEngine for DuckDbEngine {
     async fn estimate(&self, request: &QueryRequest) -> Result<QueryEstimate> {
-        let mut worker = Worker::new(self.files.settings.clone());
-        let files = self
-            .files
-            .find(&mut worker, &WantedEvents::of(request))
-            .await?;
+        let files = self.files.find(&WantedEvents::of(request)).await?;
         let files = files.iter().flat_map(|(_, files)| files);
         Ok(QueryEstimate {
             // The most that the query can read.
@@ -273,25 +277,52 @@ enum RouteError {
 impl QueriedFiles {
     async fn run(&self, sql: &str, wanted: &WantedEvents) -> Result<QueryPage> {
         let mut worker = Worker::new(self.settings.clone());
-        let files = self.find(&mut worker, wanted).await?;
-        let tables = queried_tables(&files);
+        let files = self.find(wanted).await?;
+        let mut tables = queried_tables(&files);
+        if !wanted.having.is_empty() {
+            self.share_if_large(&files, &wanted.having, &mut tables)
+                .await?;
+        }
         worker.query(sql, MAX_ROWS, wanted, &tables).await
+    }
+
+    /// Lets the query read copies of the few events that it is about.
+    async fn share_if_large(
+        &self,
+        files: &[(TableName, Vec<PlannedFile>)],
+        having: &[Entity],
+        tables: &mut [QueriedTable],
+    ) -> Result<()> {
+        let is_events = |table: TableName| table == TableName::Events;
+        let events = files.iter().find(|(table, _)| is_events(*table));
+        let queried = tables.iter_mut().find(|table| is_events(table.name));
+        let (Some((_, events)), Some(queried)) = (events, queried) else {
+            return Ok(());
+        };
+        let files = self.tables.table_files();
+        let events = events.iter().map(|file| file.finished(files));
+        let events: Vec<FinishedFile> = events.collect::<Result<_>>()?;
+        if self.shared.is_worth_it(&events) {
+            let search = self.shared.start(&events, having).await?;
+            let copies = search.wait(files).await?;
+            let copies = copies.iter().map(|path| files.address(path));
+            queried.files = copies
+                .map(|address| without_file_scheme(&address).to_owned())
+                .collect();
+        }
+        Ok(())
     }
 
     /// Only of events for which the list is wrong, and not of all at once.
     async fn outdated_copies(&self) -> Result<Vec<CopiesOfEvent>> {
         let mut worker = Worker::new(self.settings.clone());
-        let files = self.find(&mut worker, &WantedEvents::default()).await?;
+        let files = self.find(&WantedEvents::default()).await?;
         let tables = queried_tables(&files);
         worker.outdated_copies(EVENTS_PER_CHANGE, &tables).await
     }
 
     /// The files of every table that a query may read.
-    async fn find(
-        &self,
-        worker: &mut Worker,
-        wanted: &WantedEvents,
-    ) -> Result<Vec<(TableName, Vec<PlannedFile>)>> {
+    async fn find(&self, wanted: &WantedEvents) -> Result<Vec<(TableName, Vec<PlannedFile>)>> {
         let days = wanted.days().map_err(|error| {
             InterfaceError::new(ErrorKind::Permanent, format!("the window: {error}"))
         })?;
@@ -313,10 +344,7 @@ impl QueriedFiles {
         if let Some((_, files)) = events
             && !wanted.having.is_empty()
         {
-            match self
-                .which_to_read(worker, &wanted.having, &days, files)
-                .await
-            {
+            match self.which_to_read(&wanted.having, &days, files).await {
                 Ok(reads) => {
                     let mut reads = reads.into_iter();
                     files.retain(|_| reads.next().expect("there is one for each file"));
@@ -332,17 +360,12 @@ impl QueriedFiles {
     /// The proved program V14 decides which files have none of the values.
     async fn which_to_read(
         &self,
-        worker: &mut Worker,
         values: &[Entity],
         days: &Days,
         files: &[PlannedFile],
     ) -> std::result::Result<Vec<bool>, RouteError> {
         let index = self.tables.files(TableName::ValueIndex, days).await?;
-        let index: Vec<&str> = index.iter().map(path_for_duckdb).collect();
-        let known: HashMap<String, bool> = match index.is_empty() {
-            true => HashMap::new(),
-            false => worker.look_up(values, &index).await?.into_iter().collect(),
-        };
+        let known = value_index::look_up(self.tables.table_files(), &index, values).await?;
         let facts = files
             .iter()
             .map(|file| match known.get(path_for_duckdb(file)) {
@@ -372,13 +395,13 @@ fn queried_tables(files: &[(TableName, Vec<PlannedFile>)]) -> Vec<QueriedTable> 
 }
 
 fn queried(table: TableName, files: &[PlannedFile]) -> QueriedTable {
-    let definition = definition(table);
+    let definition = definition(TablePart::first_of(table));
     let columns = Schema::new(&definition.columns).fields;
     let columns = columns
         .into_iter()
         .map(|field| (field.name, field.kind.sql()));
     QueriedTable {
-        name: definition.name,
+        name: table,
         columns: columns.collect(),
         files: files
             .iter()

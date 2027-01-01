@@ -5,7 +5,7 @@ import json
 import sys
 from typing import Any
 
-from storage_worker import queries, value_index
+from storage_worker import queries
 from storage_worker.connection import Place
 
 # What the caller should do about an error. The names are those of `ErrorKind` in Rust.
@@ -23,8 +23,6 @@ def answer(place: Place, request: dict[str, Any]) -> Any:
             return queries.run(place, wanted=wanted, tables=_tables(request), **request)
         case "outdated_copies":
             return queries.outdated_copies(place, tables=_tables(request), **request)
-        case "look_up":
-            return value_index.look_up(place, **request)
         case other:
             raise ValueError(f"unknown operation {other}")
 

@@ -2,12 +2,17 @@ locals {
   # Bucket names are shared by all accounts.
   bucket       = "${var.name}-${data.aws_caller_identity.current.account_id}-${var.region}"
   queue_prefix = "${var.name}_"
+  # Tables with very many rows have parts, and each part has a service and queues of its own. The first part is that of the
+  # services and queues without a number.
+  last_part       = jsondecode(file("${path.module}/../../contracts/schemas/v1/tables.json"))["$defs"].PartNumber.maximum
+  later_parts     = [for part in range(1, local.last_part + 1) : tostring(part)]
+  queues_of_parts = { for name in ["parsed", "failures", "tidied"] : name => [for part in local.later_parts : "${name}_${part}"] }
   # The names in `Queues::new`.
-  queues = toset([
+  queues = toset(concat(flatten(values(local.queues_of_parts)), [
     "accepted", "parse", "parsed", "failures", "stats", "committed", "stored", "alerts", "signals", "signal_rows",
     "entity_rows", "group_reviews", "escalations", "case_history", "case_requests", "verdicts", "costs", "cost_rows",
-    "tidy_tasks", "tidied",
-  ])
+    "tidy_tasks", "tidied", "search_tasks",
+  ]))
   longest_retention_seconds = 14 * 24 * 60 * 60
 }
 
@@ -34,6 +39,20 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
 
     abort_incomplete_multipart_upload {
       days_after_initiation = 2
+    }
+  }
+
+  # Copies of events for one search each.
+  rule {
+    id     = "files-for-a-short-time"
+    status = "Enabled"
+
+    filter {
+      prefix = "tmp/"
+    }
+
+    expiration {
+      days = 1
     }
   }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use local_pipeline::{LocalPipeline, PipelineSettings, model_providers, router};
 use parsers::run_in_sandbox;
-use pipeline::{Job, Stage, parser_sandbox};
+use pipeline::{Job, Stage, log_to_stderr_and_hear_alarms, parser_sandbox};
 use sign_in::{AccountName, PageAddress};
 use tokio::net::TcpListener;
 
@@ -58,9 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn run_pipeline(arguments: Arguments) -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .init();
+    let recorder = log_to_stderr_and_hear_alarms();
     // Only this machine can connect, because the connection is not encrypted and the credential of the senders is public.
     let listener = TcpListener::bind(("127.0.0.1", arguments.port)).await?;
     let address = listener.local_addr()?;
@@ -70,11 +68,12 @@ async fn run_pipeline(arguments: Arguments) -> Result<(), Box<dyn std::error::Er
     if let Some(link) = pipeline.sign_in.first_account_link().await? {
         eprintln!("There is no account yet. Create the first one within a day at {link}");
     }
+    tokio::spawn(recorder.keep_recording(pipeline.kv.clone()));
     tokio::spawn(pipeline.clone().keep_checking_the_limit());
-    for stage in Stage::ALL {
+    for stage in Stage::all() {
         tokio::spawn(pipeline.clone().keep_running(stage));
     }
-    for job in Job::ALL {
+    for job in Job::all() {
         tokio::spawn(pipeline.clone().keep_doing(job));
     }
     axum::serve(listener, router(pipeline)).await?;

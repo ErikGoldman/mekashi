@@ -11,12 +11,13 @@ use iceberg_tables::{
     Day, Days, Schema, TableFiles, TablePlace, TablePrograms, TableStore, rows_from_json,
 };
 use serde_json::{Value, json};
-use siem_contracts::interfaces::{BlobPage, BlobStore};
+use siem_contracts::interfaces::{BlobPage, BlobStore, Queue};
+use siem_contracts::table_parts::{FIRST_PART, PerPart, TablePart};
 use siem_contracts::testing::{MemoryKv, MemoryQueue};
 use siem_contracts::{BlobPath, Result, SnapshotId, SystemClock, TableName, Timestamp};
 use storage::{
-    Commit, CommittedFiles, IcebergTables, RowWriter, Stores, TableTurns, Tables, TidyCommitter,
-    TidyPlanner, TidyWorker, definition,
+    Commit, CommittedFiles, IcebergTables, ReplacedFiles, RowWriter, Stores, TableTurns, Tables,
+    TidyCommitter, TidyPlanner, TidyWorker, definition,
 };
 use tempfile::TempDir;
 
@@ -57,7 +58,7 @@ async fn measure_saves(with_rows: bool) {
             saves += 1;
             if with_rows && saves % 10 == 0 {
                 tidying.tidy().await;
-                let past = tables.listed_commits(TableName::Events).await;
+                let past = tables.listed_commits(EVENTS).await;
                 listed.head = past.unwrap().head;
             }
         }
@@ -76,12 +77,14 @@ async fn measure_saves(with_rows: bool) {
     }
     let (fresh, _) = open(&folder);
     let started = Instant::now();
-    fresh.listed_commits(TableName::Events).await.unwrap();
+    fresh.listed_commits(EVENTS).await.unwrap();
     println!(
         "a new process reads what the table lists in {}",
         in_ms(started.elapsed())
     );
 }
+
+const EVENTS: TablePart = TablePart::first_of(TableName::Events);
 
 /// All that merges the files, in this process.
 struct Tidying {
@@ -103,12 +106,27 @@ impl Tidying {
             turns: TableTurns::default(),
         };
         Self {
-            planner: TidyPlanner::new(tables.clone(), tasks.clone(), tidied.clone(), clock),
+            planner: TidyPlanner::new(
+                tables.clone(),
+                FIRST_PART,
+                tasks.clone(),
+                tidied.clone(),
+                clock.clone(),
+            ),
             worker: TidyWorker {
-                files,
-                tidied: tidied.clone(),
+                rows: RowWriter {
+                    files: files.clone(),
+                    clock: clock.clone(),
+                },
+                tidied: PerPart::new(|_| -> Arc<dyn Queue> { tidied.clone() }),
             },
-            committer: TidyCommitter { stores },
+            committer: TidyCommitter {
+                stores,
+                replaced: ReplacedFiles {
+                    blobs: files.blobs.clone(),
+                    clock: clock.clone(),
+                },
+            },
             tasks,
             tidied,
         }
@@ -144,11 +162,11 @@ impl Listed {
 
 fn empty_commit() -> Commit {
     Commit {
-        table: TableName::Events,
+        table: EVENTS,
         base: None,
         files: Vec::new(),
         rows: Vec::new(),
-        replaced_raw_objects: Vec::new(),
+        replaced: Vec::new(),
         items: Vec::new(),
         forgotten: None,
     }
@@ -178,15 +196,16 @@ async fn measure_finished_files() {
     let (tables, _) = open(&folder);
     let writer = RowWriter {
         files: local_adapters::tables_in(folder.path()).unwrap().files,
+        clock: Arc::new(SystemClock),
     };
-    let schema = Schema::new(&definition(TableName::Events).columns);
+    let schema = Schema::new(&definition(EVENTS).columns);
     let mut listed = Listed::default();
     println!("\ncommits of {FILES_OF_A_COMMIT} finished files\n files  this one");
     for number in 1..=COMMITS_OF_FILES {
         let written = (0..FILES_OF_A_COMMIT).map(async |file| {
             let id = format!("{number}-{file}");
             let rows = rows_from_json(&schema, &[event(&id, 0)]).unwrap();
-            let files = writer.write(TableName::Events, &id, rows).await.unwrap();
+            let files = writer.write(EVENTS, &id, vec![rows]).await.unwrap();
             let committed = CommittedFiles {
                 files,
                 row_count: 1,

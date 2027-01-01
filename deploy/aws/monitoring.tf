@@ -3,6 +3,11 @@ locals {
   alarms = {
     dead_letters = { queues = aws_sqs_queue.dead_letters, metric = "ApproximateNumberOfMessagesVisible", limit = 0 }
     late_work    = { queues = aws_sqs_queue.work, metric = "ApproximateAgeOfOldestMessage", limit = 60 * 60 }
+    # Until then, nobody hears of an attack.
+    late_detection = {
+      queues = { for name in ["committed"] : name => aws_sqs_queue.work[name] }
+      metric = "ApproximateAgeOfOldestMessage", limit = 10 * 60
+    }
   }
   alarms_of_queues = merge([
     for reason, alarm in local.alarms : {
@@ -15,12 +20,14 @@ locals {
   ]...)
 
   charts = [
+    { title = "Seconds that detection is behind", queues = [aws_sqs_queue.work["committed"]], metric = "ApproximateAgeOfOldestMessage" },
     { title = "Messages that wait", queues = aws_sqs_queue.work, metric = "ApproximateNumberOfMessagesVisible" },
     { title = "Seconds that the oldest message waits", queues = aws_sqs_queue.work, metric = "ApproximateAgeOfOldestMessage" },
     { title = "Dead letters", queues = aws_sqs_queue.dead_letters, metric = "ApproximateNumberOfMessagesVisible" },
   ]
 }
 
+# For those who run the system. Nothing here is shown to its users, because they cannot repair it.
 resource "aws_sns_topic" "operators" {
   name = "${var.name}-operators"
 }

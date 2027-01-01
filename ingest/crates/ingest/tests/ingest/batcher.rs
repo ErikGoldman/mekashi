@@ -1,12 +1,17 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use decision_programs::ProgramClient;
+use serde_json::json;
 use siem_contracts::decisions::Batching;
+use siem_contracts::interfaces::Clock;
 use siem_contracts::interfaces::{BlobStore, Queue};
+use siem_contracts::settings::save_record;
+use siem_contracts::table_parts::FIRST_PART;
 use siem_contracts::testing::FaultTiming;
-use siem_contracts::{ErrorKind, raw_object};
+use siem_contracts::{ErrorKind, kv_keys, raw_object};
 
 use crate::pipeline::Pipeline;
 
@@ -146,4 +151,71 @@ async fn each_raw_object_is_counted_once_however_often_it_is_retried() {
     assert_eq!((stat.records_in, stat.records_out, stat.bytes), (1, 1, 5));
     assert_eq!(stat.window.start.as_str(), "2026-01-15T00:00:00.000Z");
     assert_eq!(stat.window.end.as_str(), "2026-01-15T00:00:00.001Z");
+}
+
+/// Otherwise the same events would be in two parts of the table.
+#[tokio::test]
+async fn a_raw_object_stays_in_its_part_when_others_open_between_two_tries() {
+    let pipeline = Pipeline::new().await;
+    for number in 0..8 {
+        let key = number.to_string();
+        pipeline
+            .send_until_accepted("syslog", &key, key.as_bytes())
+            .await;
+    }
+    while pipeline
+        .blobs
+        .list("raw/", None, 10)
+        .await
+        .unwrap()
+        .paths
+        .len()
+        < 8
+    {
+        let faults = &pipeline.announced.faults;
+        faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
+        pipeline
+            .accepted
+            .deliver(&pipeline.batcher, 1)
+            .await
+            .unwrap();
+    }
+    assert_eq!(pipeline.accepted.waiting(), 8);
+
+    pipeline.clock.advance_ms(60 * 60 * 1000);
+    open_all_parts(&pipeline).await;
+    // The next batcher asks anew, so it knows of them.
+    let next = pipeline.new_batcher();
+    while pipeline.accepted.waiting() > 0 {
+        pipeline.accepted.deliver(&next, 1).await.unwrap();
+    }
+    let references = pipeline.announcements().await;
+    assert_eq!(references.len(), 8);
+    for reference in references {
+        assert_eq!(reference.table_part, FIRST_PART);
+    }
+}
+
+#[tokio::test]
+async fn new_raw_objects_go_to_all_open_parts() {
+    let pipeline = Pipeline::new().await;
+    open_all_parts(&pipeline).await;
+    for number in 0..90 {
+        let key = number.to_string();
+        pipeline
+            .send_until_accepted("syslog", &key, key.as_bytes())
+            .await;
+    }
+    pipeline.run_batcher(1).await;
+    let references = pipeline.announcements().await;
+    let parts: HashSet<u64> = references.iter().map(|it| it.table_part.into()).collect();
+    assert_eq!(parts.len(), 8);
+}
+
+async fn open_all_parts(pipeline: &Pipeline) {
+    let since = pipeline.clock.now();
+    let open = json!({ "schema_version": 1, "changes": [{ "since": since, "last": 7 }] });
+    save_record(&*pipeline.kv, &kv_keys::open_parts(), &open)
+        .await
+        .unwrap();
 }

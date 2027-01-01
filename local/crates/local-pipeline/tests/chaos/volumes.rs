@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use detect::{LogSpending, SourceVolume, VolumeChangeKind, Volumes, volume_changes};
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{Result, Stage, StageStat, TableName, TimeWindow, Timestamp, TraceId};
 use storage::testing::MemoryTables;
 
@@ -25,7 +26,7 @@ impl Volumes for VolumesInMemory {
         _: &TraceId,
     ) -> Result<Vec<SourceVolume>> {
         let mut arrived = 0;
-        for row in self.0.rows(TableName::StageStats) {
+        for row in self.0.rows(TablePart::first_of(TableName::StageStats)) {
             let stat: StageStat = serde_json::from_value(row).unwrap();
             let start = &stat.window.start;
             let is_inside = *start >= window.start && *start < window.end;

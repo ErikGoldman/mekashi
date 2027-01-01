@@ -1,0 +1,17 @@
+# What went wrong in this system itself. See `own_logs.rs` in `contracts/`.
+body = object!(parse_json!(string!(.body)))
+time = parse_timestamp!(del(body.time), "%+")
+ocsf = {
+  "category_uid": 0,
+  "class_uid": 0,
+  "activity_id": 0,
+  "type_uid": 0,
+  "severity_id": 4,
+  "message": string!(del(body.message)),
+  "metadata": {
+    "version": "1.3.0",
+    "product": { "name": "Mekashi", "vendor_name": "Mekashi" },
+    "log_name": "system"
+  }
+}
+[{ "event_time": time, "ocsf": ocsf, "unmapped": body }]

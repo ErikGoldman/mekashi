@@ -5,15 +5,23 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use siem_contracts::interfaces::{Kv, KvKey};
-use siem_contracts::settings::{find_record, find_with_version, records_with_prefix};
+use serde_json::{Value, json};
+use siem_contracts::interfaces::{Clock, Kv, KvKey, KvRecord};
+use siem_contracts::own_logs::{OwnLog, OwnSource};
+use siem_contracts::settings::{
+    expire_record, find_record, find_with_version, records_with_prefix,
+};
 use siem_contracts::{ErrorKind, InterfaceError, Result};
 use uuid::Uuid;
+
+use crate::audit::{new_log_id, object};
 
 /// Of one provider. If a person turns SCIM off and on again, a new one begins, because nobody knows what the old one missed.
 #[derive(Clone)]
 pub(crate) struct Directory {
     pub kv: Arc<dyn Kv>,
+    pub clock: Arc<dyn Clock>,
+    pub provider_id: String,
     pub id: String,
 }
 
@@ -22,10 +30,19 @@ pub(crate) trait Entry: Serialize + DeserializeOwned + Clone + Send + Sync {
     const PARTITION: &'static str;
     fn id(&self) -> &str;
     fn is_deleted(&self) -> bool;
+    /// What the audit log says about a change. None if nothing is different.
+    fn difference(&self, old: Option<&Self>) -> Option<Difference>;
+}
+
+/// The old and the new values. A group can have very many members, so it has only those that come or go.
+pub(crate) struct Difference {
+    what: &'static str,
+    old: Value,
+    new: Value,
 }
 
 /// Only what decides who may come in. A provider can send much more about people, and nothing of that is kept.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Member {
     pub id: String,
     pub user_name: String,
@@ -54,6 +71,13 @@ impl Entry for Member {
     fn is_deleted(&self) -> bool {
         self.is_deleted
     }
+    fn difference(&self, old: Option<&Self>) -> Option<Difference> {
+        (old != Some(self)).then(|| Difference {
+            what: "directory_member",
+            old: old.map_or_else(|| json!({}), |old| json!(old)),
+            new: json!(self),
+        })
+    }
 }
 
 impl Entry for Group {
@@ -63,6 +87,23 @@ impl Entry for Group {
     }
     fn is_deleted(&self) -> bool {
         self.is_deleted
+    }
+    fn difference(&self, old: Option<&Self>) -> Option<Difference> {
+        let nobody = BTreeSet::new();
+        let before = old.map_or(&nobody, |old| &old.members);
+        let about = |group: &Self| json!({ "id": group.id, "name": group.name, "external_id": group.external_id, "is_deleted": group.is_deleted });
+        let old_about = old.map_or_else(|| json!({}), about);
+        let mut new_about = about(self);
+        if old_about == new_about && *before == self.members {
+            return None;
+        }
+        new_about["members_added"] = json!(self.members.difference(before).collect::<Vec<_>>());
+        new_about["members_removed"] = json!(before.difference(&self.members).collect::<Vec<_>>());
+        Some(Difference {
+            what: "directory_group",
+            old: old_about,
+            new: new_about,
+        })
     }
 }
 
@@ -84,6 +125,7 @@ impl Member {
 impl Directory {
     pub async fn add<T: Entry>(&self, entry: &T) -> Result<()> {
         let key = self.key::<T>(entry.id());
+        self.note(None, entry).await?;
         self.kv.put_if_absent(&key, &to_json(entry), None).await?;
         Ok(())
     }
@@ -117,15 +159,42 @@ impl Directory {
                 return Ok(None);
             };
             let new = new(&old)?;
+            let note = self.note(Some(&old), &new).await?;
             let changed = self
                 .kv
                 .compare_and_set(&key, &version, &to_json(&new), None)
                 .await;
             match changed {
-                Err(error) if error.kind == ErrorKind::Conflict => {}
+                Err(error) if error.kind == ErrorKind::Conflict => {
+                    if let Some(note) = note {
+                        expire_record(&*self.kv, &note, &self.clock.now()).await?;
+                    }
+                }
                 changed => return Ok(changed.map(|_| Some(new))?),
             }
         }
+    }
+
+    /// For the audit log. Comes before the change, so that none goes unnoticed.
+    async fn note<T: Entry>(&self, old: Option<&T>, new: &T) -> Result<Option<KvRecord>> {
+        let Some(difference) = new.difference(old) else {
+            return Ok(None);
+        };
+        let action = match (old, new.is_deleted()) {
+            (None, _) => "create",
+            (Some(_), false) => "update",
+            (Some(_), true) => "delete",
+        };
+        let fields = object(json!({
+            "kind": "directory_change",
+            "user": self.provider_id,
+            "what": difference.what,
+            "action": action,
+            "old_value": difference.old,
+            "new_value": difference.new,
+        }));
+        let log = OwnLog::new(OwnSource::Audit, self.clock.now(), fields);
+        Ok(Some(log.leave(&*self.kv, &new_log_id()).await?))
     }
 
     /// Of the person with this address. None if the provider never told us about them. If it knows several, one that is out

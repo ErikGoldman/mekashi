@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 use siem_contracts::interfaces::KvKey;
-use siem_contracts::settings::find_record;
+use siem_contracts::own_logs::{OwnLog, OwnSource, UNSENT_LOGS};
+use siem_contracts::settings::{all_records, find_record};
 use siem_contracts::testing::{FaultTiming, Faulty, ManualClock, MemoryKv};
 use siem_contracts::{
     ErrorKind, Result, SettingChange, SettingEditor, SettingName, setting_changes,
@@ -51,6 +52,14 @@ impl World {
         let changes = setting_changes(&self.kv).await.unwrap();
         let values = |it: SettingChange| (it.old_value.into(), it.new_value.into());
         changes.into_iter().map(values).collect()
+    }
+
+    /// What the audit log gets.
+    async fn logs(&self) -> Vec<Value> {
+        let logs: Vec<OwnLog> = all_records(&self.kv, UNSENT_LOGS).await.unwrap();
+        let body = |log: &OwnLog| serde_json::from_slice(&log.body()).unwrap();
+        assert!(logs.iter().all(|it| it.source_id == OwnSource::Audit.id()));
+        logs.iter().map(body).collect()
     }
 }
 
@@ -117,6 +126,7 @@ async fn a_change_that_lost_against_another_is_not_noted() {
     let error = world.save(json!({ "limit": 2 })).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Conflict);
     assert_eq!(world.changes().await, [(nothing(), first)]);
+    assert_eq!(world.logs().await.len(), 1);
 }
 
 /// The database may have saved the setting although it reported an error.
@@ -133,4 +143,25 @@ async fn a_change_that_may_have_happened_stays_noted() {
         assert_eq!(world.setting().await.as_ref(), Some(now));
         assert_eq!(world.changes().await.last(), Some(&(first, second)));
     }
+}
+
+#[tokio::test]
+async fn every_change_is_in_the_audit_log() {
+    let world = World::new();
+    world.save(json!({ "limit": 1 })).await.unwrap();
+    world.save(json!({ "limit": 2 })).await.unwrap();
+    world.remove().await.unwrap();
+    let logs = world.logs().await;
+    let actions: Vec<_> = logs.iter().map(|log| &log["action"]).collect();
+    assert_eq!(actions, ["create", "update", "delete"]);
+    let expected = json!({
+        "kind": "setting_change",
+        "time": "2026-01-15T10:00:02.000Z",
+        "user": "alice",
+        "what": "budget",
+        "action": "update",
+        "old_value": { "limit": 1 },
+        "new_value": { "limit": 2 },
+    });
+    assert_eq!(logs[1], expected);
 }

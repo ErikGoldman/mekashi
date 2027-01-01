@@ -5,16 +5,24 @@
 invariant = "I1"
 name = "a request is acknowledged although the queue refused it"
 file = "ingest/crates/ingest/src/endpoint.rs"
-old = "self.queue.send(&message).await?;"
-new = "let _ = self.queue.send(&message).await;"
+old = "queue.send(&message).await"
+new = "queue.send(&message).await.or(Ok(()))"
+test = "cargo test -p ingest"
+
+[[bug]]
+invariant = "I1"
+name = "a log of the system itself is crossed off although it was not sent"
+file = "ingest/crates/ingest/src/own_log_sender.rs"
+old = "hand_over(&*self.queue, &*self.blobs, header, &log.body()).await?;"
+new = "let _ = hand_over(&*self.queue, &*self.blobs, header, &log.body()).await;"
 test = "cargo test -p ingest"
 
 [[bug]]
 invariant = "I1"
 name = "a large body is acknowledged although it was not stored"
 file = "ingest/crates/ingest/src/endpoint.rs"
-old = "inbox::store(&*self.blobs, &path, &submission.body).await?;"
-new = "let _ = inbox::store(&*self.blobs, &path, &submission.body).await;"
+old = "inbox::store(blobs, &path, body).await?;"
+new = "let _ = inbox::store(blobs, &path, body).await;"
 test = "cargo test -p ingest"
 
 [[bug]]
@@ -32,6 +40,35 @@ file = "adapters/crates/local-adapters/src/blobs.rs"
 old = "write_new_file(&root, &file, &data)"
 new = "{ let _ = fs::remove_file(&file); write_new_file(&root, &file, &data) }"
 test = "cargo test -p local-adapters"
+
+[[bug]]
+invariant = "I1"
+name = "a file is deleted although it got into its table after all"
+file = "storage/crates/storage/src/leftover_sweeper.rs"
+old = """
+        let leftovers = self.tables.leftovers(named, files).await?;
+        file_lists::delete_all("""
+new = """
+        let _ = named;
+        let leftovers: Vec<BlobPath> = files;
+        file_lists::delete_all("""
+test = "cargo test -p storage --test tables"
+
+[[bug]]
+invariant = "I1"
+name = "a replaced file is deleted before the detector read it"
+file = "storage/crates/storage/src/replaced_files.rs"
+old = "is_detected.then_some(file)"
+new = "(is_detected || !is_detected).then_some(file)"
+test = "cargo test -p storage --test tables"
+
+[[bug]]
+invariant = "I1"
+name = "the detector releases a file although not everybody knows what is in it"
+file = "detect/crates/detect/src/detector.rs"
+old = "|message: &&Message| disposition.succeeded.contains(&message.message_id)"
+new = "|_: &&Message| true"
+test = "cargo test -p detect"
 
 [[bug]]
 invariant = "I3"
@@ -61,7 +98,7 @@ test = "cargo test -p storage"
 invariant = "I1"
 name = "a replay loses the other rows of a file"
 file = "storage/crates/iceberg/src/commit.rs"
-old = "rows.push(rest);"
+old = "added.extend(rest);"
 new = "let _ = rest;"
 test = "cargo test -p storage"
 
@@ -69,8 +106,8 @@ test = "cargo test -p storage"
 invariant = "I1"
 name = "a merge leaves out a file that it replaces"
 file = "storage/crates/storage/src/tidy_worker.rs"
-old = "files.iter().map(|file| self.files.all_rows"
-new = "files.iter().skip(1).map(|file| self.files.all_rows"
+old = ".map(|file| self.rows.files.all_rows"
+new = ".skip(1).map(|file| self.rows.files.all_rows"
 test = "cargo test -p storage"
 
 [[bug]]
@@ -80,6 +117,30 @@ file = "storage/crates/iceberg/src/merge.rs"
 old = "self.keeps_rows && old_rows != new_rows"
 new = "self.keeps_rows && old_rows < new_rows"
 test = "cargo test -p iceberg-tables"
+
+[[bug]]
+invariant = "I3"
+name = "a raw object that is stored again goes to the parts that are open now"
+file = "ingest/crates/ingest/src/part_choice.rs"
+old = "open.last_at(received_at)"
+new = "open.newest_last()"
+test = "cargo test -p ingest"
+
+[[bug]]
+invariant = "I3"
+name = "older rows are looked for on the days of the newer ones"
+file = "storage/crates/storage/src/parser_output.rs"
+old = "        days: known.item.days.clone(),"
+new = "        days: items.iter().flat_map(|item| item.days.clone()).collect(),"
+test = "cargo test -p storage --test committers"
+
+[[bug]]
+invariant = "I3"
+name = "a large search ends before all of its parts are done"
+file = "storage/crates/storage/src/shared_search.rs"
+old = "found.done.len() == self.tasks"
+new = "found.done.len() * 2 >= self.tasks"
+test = "cargo test -p storage"
 
 [[bug]]
 invariant = "I4"

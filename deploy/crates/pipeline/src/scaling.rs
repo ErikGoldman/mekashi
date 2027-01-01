@@ -10,6 +10,7 @@ use siem_contracts::decisions::{CopiesChoice, CopiesFacts, DecisionProgram};
 use siem_contracts::interfaces::{Budget, Clock, Copies, Fleet, Kv, Work};
 use siem_contracts::waiting_list::WorkInList;
 
+use crate::part_opener::PartOpener;
 use crate::running_costs::RunningCosts;
 use crate::{Job, Queues, Stage};
 
@@ -55,6 +56,7 @@ pub struct ScalerSeams {
 pub struct Scaler {
     seams: ScalerSeams,
     programs: Vec<WatchedProgram>,
+    part_opener: PartOpener,
     is_limit_reached: bool,
 }
 
@@ -105,9 +107,19 @@ impl Scaler {
         };
         Self {
             programs: programs.into_iter().map(watched).collect(),
+            part_opener: PartOpener::new(seams.kv.clone(), queues.parsed.clone()),
             seams,
             is_limit_reached: false,
         }
+    }
+
+    /// At the spending limit nobody commits, so more parts would not help.
+    async fn open_or_close_parts(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        if self.is_limit_reached {
+            return Ok(());
+        }
+        let now_ms = self.seams.clock.now().unix_ms()?;
+        Ok(self.part_opener.look(now_ms).await?)
     }
 
     /// Trouble with one program does not stop the others. Its number of copies stays as it is until the next look.
@@ -115,6 +127,9 @@ impl Scaler {
         match self.seams.limit.status().await {
             Ok(limit) => self.is_limit_reached = limit.is_reached,
             Err(error) => tracing::error!(%error, "the spending limit was not checked"),
+        }
+        if let Err(error) = self.open_or_close_parts().await {
+            tracing::error!(%error, "the number of open parts was not checked");
         }
         for program in &mut self.programs {
             let looked = program.look(&self.seams, self.is_limit_reached).await;

@@ -28,4 +28,4 @@ decision-programs = { path = "../../../core/crates/decision-programs" }
 detect = { path = ".", features = ["testing"] }
 iceberg-tables = { path = "../../../storage/crates/iceberg" }
 storage = { path = "../../../storage/crates/storage" }
-tokio = { version = "1.55.1", features = ["macros", "rt"] }
+tokio = { version = "1.55.1", features = ["macros", "rt", "sync"] }

@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use ingest::{Batcher, Endpoint, Submission, UploadMemory};
+use ingest::{Batcher, Endpoint, PartChoice, Submission, UploadMemory};
 use serde::de::DeserializeOwned;
 use siem_contracts::decisions::{Batching, RecordState};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message};
+use siem_contracts::last_arrivals::LastArrivals;
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, unpack};
 use siem_contracts::{
@@ -71,7 +72,7 @@ impl Pipeline {
                 clock: clock.clone(),
                 memory: UploadMemory::new(UPLOAD_MEMORY),
             }),
-            batcher: batcher(&kv, &blobs, &announced, &counted),
+            batcher: batcher(&clock, &kv, &blobs, &announced, &counted),
             clock,
             kv,
             blobs,
@@ -161,11 +162,18 @@ impl Pipeline {
 
     /// The same batcher as in `batcher`. A test can replace its program.
     pub fn new_batcher(&self) -> Batcher {
-        batcher(&self.kv, &self.blobs, &self.announced, &self.counted)
+        batcher(
+            &self.clock,
+            &self.kv,
+            &self.blobs,
+            &self.announced,
+            &self.counted,
+        )
     }
 }
 
 fn batcher(
+    clock: &Arc<ManualClock>,
     kv: &Arc<MemoryKv>,
     blobs: &Arc<MemoryBlobStore>,
     announced: &Arc<MemoryQueue>,
@@ -176,6 +184,8 @@ fn batcher(
         blobs: blobs.clone(),
         announcements: announced.clone(),
         stats: counted.clone(),
+        arrivals: LastArrivals::new(kv.clone()),
+        parts: PartChoice::new(kv.clone(), clock.clone()),
         program: Arc::new(ProgramClient::<Batching>::of_stage(
             &built_programs(),
             Duration::from_secs(10),

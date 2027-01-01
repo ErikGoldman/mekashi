@@ -132,7 +132,10 @@ impl<'a> BatchServices<'a> {
         let first = logs.first().ok_or(ServiceError::Unknown)?;
 
         // The ID comes from the content, so a repeated group finds its own object.
-        let raw_object_id = Id::try_from(sha256(framed).to_string()).expect("hex digits");
+        let digest = sha256(framed);
+        let parts = &self.batcher.parts;
+        let table_part = parts.part_for(&digest, newest(&logs)).await?;
+        let raw_object_id = Id::try_from(digest.to_string()).expect("hex digits");
         let path = raw_object::path(&first.source_id, newest(&logs), &raw_object_id);
         let stored = self.write_once(&path, framed).await?;
         let reference = RawObjectRef {
@@ -143,6 +146,7 @@ impl<'a> BatchServices<'a> {
             source_id: first.source_id.clone(),
             record_count: logs.len() as u64,
             sha256: stored.sha256,
+            table_part,
             is_replay: None,
         };
         self.saved = Some(SavedObject { reference, logs });
@@ -194,6 +198,10 @@ impl<'a> BatchServices<'a> {
     }
 
     async fn count_records(&self) -> Result<(), ServiceError> {
+        let SavedObject { reference, logs } = self.saved()?;
+        let arrivals = &self.batcher.arrivals;
+        let source_id = &reference.source_id;
+        arrivals.note(source_id, None, newest(logs)).await?;
         let message = to_json(&self.saved()?.stat());
         Ok(self.batcher.stats.send(&message).await?)
     }

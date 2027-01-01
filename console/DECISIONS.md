@@ -69,3 +69,9 @@
   request that can change something must also have the `Origin` of our page. V38 decides that.
 - **Without encryption the page works only on the own machine.** Everywhere else the address must start with `https://`.
 - **If a program fails, nobody gets in.** This is the only place where the choice is not to go on, because no log waits for it.
+- **The audit log has every change of a setting, every account, and what a provider changes over SCIM.** It also has who signed in and out, and wrong
+  passwords. The log of a sign-in comes before it, so that nobody gets in unnoticed.
+- **A wrong name is not in the log**, because people sometimes enter their password there.
+- **What happens at a provider is not in it**: somebody who fails at a provider such as Okta is in the log of that provider. Addresses of
+  browsers, and what people search for, are not in it yet.
+- **After ten wrong passwords for a name, further tries are not in it.** The ten before tell enough.

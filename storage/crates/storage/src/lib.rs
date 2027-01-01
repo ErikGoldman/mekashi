@@ -9,11 +9,16 @@ mod committer;
 mod definitions;
 mod event_committer;
 mod failure_committer;
+mod file_lists;
 mod iceberg;
+mod leftover_sweeper;
 mod notes;
 mod parser_output;
 mod query_engine;
+mod replaced_files;
 mod row_writer;
+mod searcher;
+mod shared_search;
 mod table_turns;
 mod tables;
 #[cfg(feature = "testing")]
@@ -21,6 +26,7 @@ pub mod testing;
 mod tidy_committer;
 mod tidy_planner;
 mod tidy_worker;
+mod value_index;
 mod worker;
 
 pub use append_committer::{Append, AppendCommitter};
@@ -29,10 +35,16 @@ pub use definitions::definition;
 pub use event_committer::EventCommitter;
 pub use failure_committer::FailureCommitter;
 pub use iceberg::{IcebergTables, TableSize};
+pub use leftover_sweeper::{KEEP_LEFTOVER_DAYS, LeftoverReport, LeftoverSweeper};
 pub use query_engine::DuckDbEngine;
+pub use replaced_files::{KEEP_REPLACED_DAYS, ReplacedFileSweeper, ReplacedFiles, ReplacedReport};
 pub use row_writer::RowWriter;
+pub use searcher::Searcher;
+pub use shared_search::{
+    LARGE_SEARCH_BYTES, SEARCH_TASK_BYTES, SHARED_SEARCH_TIME_LIMIT, SharedSearches, StartedSearch,
+};
 pub use table_turns::TableTurns;
-pub use tables::{Commit, CommittedFiles, ListedCommits, PastCommit, Tables};
+pub use tables::{Commit, CommittedFiles, ListedCommits, PastCommit, StoredRows, Tables};
 pub use tidy_committer::TidyCommitter;
 pub use tidy_planner::{TidyPlan, TidyPlanner};
 pub use tidy_worker::TidyWorker;

@@ -6,8 +6,8 @@ use serde_json::Value;
 use siem_contracts::interfaces::QueryEngine;
 use siem_contracts::query::{quoted, read_event, run_to_end};
 use siem_contracts::{
-    Entity, ErrorKind, Event, ExpectedSender, Id, InterfaceError, Microusd, NonEmptyText,
-    QueryRequest, Result, SourceId, SpendContext, Stage, TimeWindow, Timestamp, TraceId,
+    Entity, ErrorKind, Event, Id, InterfaceError, Microusd, NonEmptyText, QueryRequest, Result,
+    SourceId, SpendContext, Stage, TimeWindow, Timestamp, TraceId,
 };
 use uuid::Uuid;
 
@@ -19,10 +19,7 @@ use crate::signals::SLOW_ATTACK_RULE;
 const EVENTS_PER_QUERY: usize = 10_000;
 const SUSPECTS_PER_QUERY: usize = 5_000;
 const SOURCES_PER_QUERY: usize = 5_000;
-/// Each can have an entry for every hour of three days.
-const SENDERS_PER_QUERY: usize = 2_000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const END_OF_TIME: &str = "9999-12-31T23:59:59.999Z";
 
 /// The events that are in the table now. Each is there once, as the newest parser made it.
 #[async_trait]
@@ -33,17 +30,6 @@ pub trait StoredEvents: Send + Sync {
         window: &TimeWindow,
         trace_id: &TraceId,
     ) -> Result<Vec<Event>>;
-}
-
-#[async_trait]
-pub trait Arrivals: Send + Sync {
-    /// When the last log of each sender arrived, in the same order. None if none is known. It does not
-    /// use the time in the log, because the clock of a machine can be wrong.
-    async fn last_arrivals(
-        &self,
-        senders: &[ExpectedSender],
-        trace_id: &TraceId,
-    ) -> Result<Vec<Option<Timestamp>>>;
 }
 
 /// What an entity needs to be worth a look.
@@ -93,35 +79,6 @@ pub trait Volumes: Send + Sync {
 pub struct LogSpending {
     pub cost_microusd: u64,
     pub logs: u64,
-}
-
-/// How old the newest log of an hour was when it arrived.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-pub struct HourGap {
-    pub hour_unix_ms: u64,
-    /// 0 if the clock of the machine is ahead.
-    pub gap_ms: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SenderGaps {
-    pub source_id: SourceId,
-    /// None for all logs of the source together, also those that name no machine.
-    pub machine: Option<NonEmptyText>,
-    /// The hours in which something arrived, the oldest first.
-    pub hours: Vec<HourGap>,
-}
-
-#[async_trait]
-pub trait ArrivalGaps: Send + Sync {
-    /// Of every machine and every source with logs that arrived `since` then. No such log is about a time before
-    /// `oldest_event`.
-    async fn gaps(
-        &self,
-        since: &Timestamp,
-        oldest_event: &Timestamp,
-        trace_id: &TraceId,
-    ) -> Result<Vec<SenderGaps>>;
 }
 
 /// What a query is about.
@@ -175,63 +132,6 @@ impl StoredEvents for QueriedEvents {
         };
         self.all_rows(EVENTS_PER_QUERY, sql, read_event, scope)
             .await
-    }
-}
-
-#[async_trait]
-impl Arrivals for QueriedEvents {
-    /// Ingest's count of a raw object says when the object's logs arrived.
-    async fn last_arrivals(
-        &self,
-        senders: &[ExpectedSender],
-        trace_id: &TraceId,
-    ) -> Result<Vec<Option<Timestamp>>> {
-        if senders.is_empty() {
-            return Ok(Vec::new());
-        }
-        let wanted = senders.iter().enumerate().map(|(place, sender)| {
-            let (type_, value) = sender.entity.as_ref().map_or(("", ""), |entity| {
-                (entity.type_.as_str(), entity.value.as_str())
-            });
-            let source_id = quoted(&sender.source_id);
-            format!(
-                "({place}, {source_id}, {}, {})",
-                quoted(type_),
-                quoted(value)
-            )
-        });
-        let wanted = wanted.collect::<Vec<_>>().join(", ");
-        // It reads the events once, however many senders there are.
-        let sql = format!(
-            "WITH wanted(place, source_id, type, value) AS (VALUES {wanted}),
-             files AS (
-                 SELECT stat_id AS raw_object_id, source_id, max(window_end) AS arrival
-                 FROM stage_stats WHERE stage = 'ingest' GROUP BY ALL
-             ),
-             named AS (
-                 SELECT DISTINCT source_id, raw_object_id, entity.type AS type, entity.value AS value
-                 FROM (SELECT source_id, raw_object_id, unnest(entities) AS entity FROM stored_events)
-                 WHERE (source_id, entity.type, entity.value) IN
-                     (SELECT (source_id, type, value) FROM wanted)
-             ),
-             heard AS (
-                 SELECT source_id, '' AS type, '' AS value, arrival FROM files
-                 UNION ALL
-                 SELECT source_id, type, value, arrival
-                 FROM named JOIN files USING (source_id, raw_object_id)
-             )
-             SELECT place, max(arrival) AS last_arrival
-             FROM wanted LEFT JOIN heard USING (source_id, type, value)
-             GROUP BY place ORDER BY place"
-        );
-        let (_, rows) = self.run(sql, Scope::everything(trace_id)).await?;
-        let arrivals = rows.into_iter().map(|mut row| {
-            let arrival = row.pop().unwrap_or_default();
-            serde_json::from_value(arrival).map_err(|error| {
-                InterfaceError::new(ErrorKind::Permanent, format!("not a time: {error}"))
-            })
-        });
-        arrivals.collect()
     }
 }
 
@@ -338,59 +238,6 @@ impl Volumes for QueriedEvents {
     }
 }
 
-#[async_trait]
-impl ArrivalGaps for QueriedEvents {
-    /// An event can have the time of arrival instead of the one that the log has. Then the log's own counts here.
-    async fn gaps(
-        &self,
-        since: &Timestamp,
-        oldest_event: &Timestamp,
-        trace_id: &TraceId,
-    ) -> Result<Vec<SenderGaps>> {
-        let sql = |last: Option<&SenderGaps>| {
-            let (source_id, machine) = last.map_or(("", ""), |last| {
-                let machine = last.machine.as_ref().map_or("", |it| it.as_str());
-                (last.source_id.as_str(), machine)
-            });
-            format!(
-                "WITH arrived AS (
-                     SELECT source_id, date_trunc('hour', received_at) AS hour, received_at,
-                         lower(trim(coalesce(json_extract_string(ocsf, '$.device.hostname'), ''))) AS machine,
-                         CASE WHEN event_time = received_at THEN coalesce(
-                             TRY_CAST(json_extract_string(ocsf, '$.metadata.original_time') AS TIMESTAMPTZ), event_time
-                         ) ELSE event_time END AS written_at
-                     FROM stored_events
-                     WHERE received_at >= {}::TIMESTAMPTZ
-                 ),
-                 hours AS (
-                     SELECT source_id, coalesce(machine, '') AS machine, epoch_ms(hour) AS hour_unix_ms,
-                         greatest(min(epoch_ms(received_at) - epoch_ms(written_at)), 0) AS gap_ms
-                     FROM arrived
-                     GROUP BY GROUPING SETS ((source_id, hour), (source_id, machine, hour))
-                     HAVING machine IS NULL OR machine <> ''
-                 )
-                 SELECT source_id, machine,
-                     list({{hour_unix_ms: hour_unix_ms, gap_ms: gap_ms}} ORDER BY hour_unix_ms) AS hours
-                 FROM hours WHERE (source_id, machine) > ({}, {})
-                 GROUP BY source_id, machine ORDER BY source_id, machine LIMIT {SENDERS_PER_QUERY}",
-                quoted(since),
-                quoted(source_id),
-                quoted(machine),
-            )
-        };
-        let read = |_: &[String], row| to_gaps(row);
-        let window = TimeWindow {
-            start: oldest_event.clone(),
-            end: END_OF_TIME.parse().expect("it is a time"),
-        };
-        let scope = Scope {
-            window: Some(&window),
-            ..Scope::everything(trace_id)
-        };
-        self.all_rows(SENDERS_PER_QUERY, sql, read, scope).await
-    }
-}
-
 impl QueriedEvents {
     /// Asks again until a query gives fewer rows than its limit. `sql` gets the last row that is known, and must
     /// ask for those after it. `read` gets the names of the columns too.
@@ -475,21 +322,6 @@ fn to_volume(row: Vec<Value>, starts: &[Timestamp]) -> Result<SourceVolume> {
     })
 }
 
-fn to_gaps(row: Vec<Value>) -> Result<SenderGaps> {
-    let row = serde_json::from_value(Value::Array(row));
-    let (source_id, machine, hours): (SourceId, String, Vec<HourGap>) = row.map_err(|error| {
-        InterfaceError::new(
-            ErrorKind::Permanent,
-            format!("not the gaps of a machine: {error}"),
-        )
-    })?;
-    Ok(SenderGaps {
-        source_id,
-        machine: machine.parse().ok(),
-        hours,
-    })
-}
-
 #[cfg(feature = "testing")]
 #[async_trait]
 impl<T: StoredEvents> StoredEvents for siem_contracts::testing::Faulty<T> {
@@ -501,19 +333,6 @@ impl<T: StoredEvents> StoredEvents for siem_contracts::testing::Faulty<T> {
     ) -> Result<Vec<Event>> {
         let work = self.inner().in_window(source_id, window, trace_id);
         self.faults.around("events.in_window", work).await
-    }
-}
-
-#[cfg(feature = "testing")]
-#[async_trait]
-impl<T: Arrivals> Arrivals for siem_contracts::testing::Faulty<T> {
-    async fn last_arrivals(
-        &self,
-        senders: &[ExpectedSender],
-        trace_id: &TraceId,
-    ) -> Result<Vec<Option<Timestamp>>> {
-        let work = self.inner().last_arrivals(senders, trace_id);
-        self.faults.around("events.last_arrivals", work).await
     }
 }
 
@@ -547,19 +366,5 @@ impl<T: Volumes> Volumes for siem_contracts::testing::Faulty<T> {
     async fn spending(&self, window: &TimeWindow, trace_id: &TraceId) -> Result<LogSpending> {
         let work = self.inner().spending(window, trace_id);
         self.faults.around("costs.spending", work).await
-    }
-}
-
-#[cfg(feature = "testing")]
-#[async_trait]
-impl<T: ArrivalGaps> ArrivalGaps for siem_contracts::testing::Faulty<T> {
-    async fn gaps(
-        &self,
-        since: &Timestamp,
-        oldest_event: &Timestamp,
-        trace_id: &TraceId,
-    ) -> Result<Vec<SenderGaps>> {
-        let work = self.inner().gaps(since, oldest_event, trace_id);
-        self.faults.around("events.gaps", work).await
     }
 }

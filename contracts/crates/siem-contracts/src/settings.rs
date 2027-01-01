@@ -122,6 +122,42 @@ pub async fn save_record(kv: &dyn Kv, key: &KvKey, record: &impl Serialize) -> R
     Ok(())
 }
 
+/// Several workers can improve the same record at once.
+const MAX_TRIES: usize = 10;
+
+/// Replaces a record with what `better` makes of it. That gets None if there is no record, and returns the new one and when
+/// it expires, or None if nothing has to change. It can be called several times.
+pub async fn improve_record<T: Serialize + DeserializeOwned>(
+    kv: &dyn Kv,
+    key: &KvKey,
+    better: impl Fn(Option<&T>) -> Option<(T, Option<Timestamp>)>,
+) -> Result<()> {
+    for _ in 0..MAX_TRIES {
+        let known = find_with_version(kv, key).await?;
+        let (record, version) = known.unzip();
+        let Some((record, expires_at)) = better(record.as_ref()) else {
+            return Ok(());
+        };
+        let value = serde_json::to_string(&record).expect("contract records are valid JSON");
+        let expires_at = expires_at.as_ref();
+        let written = match version {
+            Some(version) => {
+                let replaced = kv.compare_and_set(key, &version, &value, expires_at);
+                replaced.await
+            }
+            None => kv.put_if_absent(key, &value, expires_at).await,
+        };
+        match written {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind == ErrorKind::Conflict => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let KvKey { partition, sort } = key;
+    let message = format!("others kept changing {partition}/{sort}");
+    Err(InterfaceError::new(ErrorKind::Retryable, message))
+}
+
 /// The interface has no delete, but a record is gone once it expires. Returns the new version.
 pub async fn expire_record(kv: &dyn Kv, record: &KvRecord, now: &Timestamp) -> Result<String> {
     kv.compare_and_set(&record.key, &record.version, &record.value, Some(now))

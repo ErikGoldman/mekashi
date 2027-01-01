@@ -11,7 +11,8 @@
 - **The pause button of the local page pauses every job**, also the two that delete old files. Before, those went on.
 - **Nine services instead of one for each stage and job.** Stages with nearly the same rights share a role, because 27 services
   would cost three times as much when idle. Separate are those that meet strangers: the endpoint, the parsers that an AI wrote,
-  the AI models, and the alerts that go to addresses people chose. Only `store` can change the tables.
+  the AI models, and the alerts that go to addresses people chose. Only `store` and its siblings `store-1` and so on can change
+  the tables.
 - **Programs have public addresses and no way in.** A NAT gateway would hide the addresses, and costs extra for every gigabyte.
 - **Jobs that run by the clock are not part of a service.** The scheduler of AWS starts each in a short run of its own, with the
   rights of the service that it belongs to. Otherwise no service could ever stop. A run that fails tries again up to five times.
@@ -32,8 +33,17 @@
 - **`parse` may write new files into the folders of two tables**, but not see or change the tables. It runs parsers that an AI wrote,
   so S3 has to refuse every write to a name that exists. No program ever replaces a file, so that holds for all of them.
 - **`tidy` writes merged files and the index, with as many copies as there is work.** It may write new data files for every table, and can change none.
+- **`search` does parts of large searches**, with as many copies as there is work, and none otherwise. It may read all tables, and write only into
+  `tmp/searches/`, where the bucket deletes everything after a day. At the spending limit it stops, and then a large search fails.
 - **`store` has one copy at most**, because a table takes one commit at a time. So everything that takes long is done by others, and it takes
-  large batches. `think` has one, because no limit of cost was tried with more.
+  large batches. The services `store-1` and so on do the same for the later parts of the largest tables. They have no copies
+  until `scale` opens their parts.
+- **`scale` opens twice as many parts when more than 30,000 raw objects wait for each open one**, and waits five minutes before it opens more.
+  After an hour with little to do it closes half of them. At the spending limit nothing changes, because then nobody commits.
+  The numbers are guesses. Too many parts cost little, because their services stop when nothing waits.
+- **Each part adds three queues**, and `scale` asks each queue every 15 seconds. By the prices that I remember, all of them cost about a dollar or two a month.
+- **`scale` may write one record of the database**, the one that says which parts are open.
+  `think` has one, because no limit of cost was tried with more.
 - **The number of endpoints follows their processor**, because they have no queue. AWS does that itself.
 - **What waits for its next try counts as work**, because SQS does not tell the two apart. So many failing messages can hide that there
   are too few copies, and a program stays as long as something fails.
@@ -47,3 +57,13 @@
 - **OpenTofu gets the names of the queues, stages and jobs a second time.** `make check-deployment` fails if they differ from Rust.
 - **The host check runs at every start, not once per deployment**, because AWS can start a container on other hardware later. It
   takes less than a second. Programs that run a whole stage have no known answers, so they only get an empty batch.
+- **Operators hear after 10 minutes that detection is behind**, and after an hour for every other queue. That goes to `operator_emails` and to the
+  dashboard in CloudWatch, and not to the sources or pages of the customer, who cannot repair it. It also fires if the spending limit
+  holds detection back. Files of events wait for the detector as long as that takes, at most about 35 to 70 days.
+- **Each message that starts with `alarm:` is also a log** of the source `mekashi_system`, and a starter rule with high severity finds it. So it
+  opens a case, which costs an investigation if a model is assigned. Each place in the code is heard once an hour for each source and
+  program. So an alarm about these logs cannot make ever more of them.
+- **The output of the programs stays the more complete one.** It has every repetition, and it has the alarm if the database is out. The endpoint and
+  the program that scales have only this output.
+- **Alarms and the audit log arrive within about 10 minutes on AWS**, because a check sends them. A job would need a program that always
+  runs. Locally it takes 5 seconds.

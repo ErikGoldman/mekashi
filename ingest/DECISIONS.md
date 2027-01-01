@@ -51,3 +51,29 @@
 - **A body is deleted 35 days after it arrived, and only if it is in a raw object.** No queue keeps a
   message that long, so nothing can ask for the body again.
 - **A body that is in no raw object stays forever.** Its message failed, and a person must look at it.
+
+## Parts of the tables
+
+- **The part of a raw object follows from its content and from when its newest log arrived.** The record `open_parts` says which parts were open
+  at what time. So whoever stores an object again gets the same part, even if its file and its status were deleted in between. Before, the
+  first choice was in the status. The chaos test found events in two parts when a message came back after the deletion.
+- **A change counts two minutes after it was written**, and a batcher asks again after one. So nobody can miss a change that already counts,
+  as long as clocks differ by less than a minute.
+- **The record forgets changes after 60 days.** No queue keeps a message for that long, even if a person sends a dead letter again.
+- **The content decides, not the source**, so one large source fills all parts evenly.
+
+## Logs of this system itself
+
+- **There are two sources of our own**: `mekashi_audit` has what people changed and who signed in, and `mekashi_system` has alarms.
+  They take the way of all other logs, so people search them in the same place and rules can look at them.
+- **Nobody outside can send to them.** They have no credential, and no source can be added with a name that starts with `mekashi_`.
+  Otherwise somebody could make up what people did.
+- **Whoever has something to write leaves it in the database**, and one job sends it to the batcher. A change of a setting leaves its log
+  before the change happens, so that no change goes unnoticed. If somebody else was faster, the log is taken back.
+- **The job waits 5 seconds before it sends a log**, because it can be taken back until then. If that takes longer, or the program stops in
+  between, the log can tell of a change that did not happen. The other choice would be a change without a log.
+- **The ID of a record is made from its place in the database.** If the job stops after sending and sends again, both count as one.
+- **Raw files of these sources go when the setting for all sources says so.** They can have a setting of their own, which makes sense if
+  somebody must keep the audit log for longer.
+- **A damaged record of a source stops the sweep**, and not only the sweep of that source as before. That keeps data, and the log of the
+  program says it.

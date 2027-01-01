@@ -1,0 +1,76 @@
+-- V49. Nobody misses a replaced file once it is deleted.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.replaced_files.specs use
+    Added, Deleted, Detected, Follows, Left, Listed, Step, is_in_table, next, start, was_added, was_deleted, was_detected,
+    was_listed
+
+was_in_table : (is_announced : Bool) (past : List Step) → Follows is_announced past → was_listed past ≡ true
+    → was_added past ≡ true
+was_in_table _ [] _ none = absurd (grind (none))
+was_in_table _ (Added ∷ _) _ _ = refl
+was_in_table is_announced (Left ∷ past) (next _ _ before _) listed = was_in_table is_announced past before listed
+was_in_table is_announced (Detected ∷ past) (next _ _ before _) listed = was_in_table is_announced past before listed
+was_in_table _ (Listed ∷ _) (next _ _ _ added) _ = added
+was_in_table is_announced (Deleted ∷ past) (next _ _ before _) listed = was_in_table is_announced past before listed
+
+so_far : (is_announced : Bool) (later past : List Step) → Follows is_announced (later ++ past) → Follows is_announced past
+so_far _ [] past so = so
+so_far is_announced (_ ∷ later) past (next _ _ before _) = so_far is_announced later past before
+
+-- Once the file was in the table and is not there any more, it never comes back.
+stays_outside : (is_announced : Bool) (later past : List Step) → Follows is_announced (later ++ past)
+    → was_added past ≡ true → is_in_table past ≡ false
+    → (was_added (later ++ past) ≡ true) × (is_in_table (later ++ past) ≡ false)
+stays_outside _ [] past _ added outside = (added, outside)
+stays_outside is_announced (Added ∷ later) past (next _ _ before never) added outside =
+    absurd (grind ((stays_outside is_announced later past before added outside).0, never))
+stays_outside is_announced (Left ∷ later) past (next _ _ before _) added outside =
+    ((stays_outside is_announced later past before added outside).0, refl)
+stays_outside is_announced (Detected ∷ later) past (next _ _ before _) added outside =
+    stays_outside is_announced later past before added outside
+stays_outside is_announced (Listed ∷ later) past (next _ _ before _) added outside =
+    stays_outside is_announced later past before added outside
+stays_outside is_announced (Deleted ∷ later) past (next _ _ before _) added outside =
+    stays_outside is_announced later past before added outside
+
+outside_when_deleted : (is_announced : Bool) (past : List Step) → Follows is_announced past → was_deleted past ≡ true
+    → (was_added past ≡ true) × (is_in_table past ≡ false)
+outside_when_deleted _ [] _ none = absurd (grind (none))
+outside_when_deleted is_announced (Added ∷ past) (next _ _ before never) deleted =
+    absurd (grind ((outside_when_deleted is_announced past before deleted).0, never))
+outside_when_deleted is_announced (Left ∷ past) (next _ _ before _) deleted =
+    ((outside_when_deleted is_announced past before deleted).0, refl)
+outside_when_deleted is_announced (Detected ∷ past) (next _ _ before _) deleted =
+    outside_when_deleted is_announced past before deleted
+outside_when_deleted is_announced (Listed ∷ past) (next _ _ before _) deleted =
+    outside_when_deleted is_announced past before deleted
+outside_when_deleted is_announced (Deleted ∷ past) (next _ _ before ((later, earlier, parts, listed, outside), _)) _ =
+    let so = subst (Follows is_announced) parts before in
+    let added = was_in_table is_announced earlier (so_far is_announced later earlier so) listed in
+    subst (λ all. (was_added all ≡ true) × (is_in_table all ≡ false)) (sym parts)
+      (stays_outside is_announced later earlier so added outside)
+
+-- However much happens after the deletion, the table never names a file that is gone.
+pub the_table_has_no_deleted_file : (is_announced : Bool) (past : List Step) → Follows is_announced past
+    → was_deleted past ≡ true → is_in_table past ≡ false
+the_table_has_no_deleted_file is_announced past so deleted = (outside_when_deleted is_announced past so deleted).1
+
+-- If the detector still has to read a file, the file is there.
+pub the_detector_was_finished_with_it : (past : List Step) → Follows true past → was_deleted past ≡ true
+    → was_detected past ≡ true
+the_detector_was_finished_with_it [] _ none = absurd (grind (none))
+the_detector_was_finished_with_it (Added ∷ past) (next _ _ before _) deleted =
+    the_detector_was_finished_with_it past before deleted
+the_detector_was_finished_with_it (Left ∷ past) (next _ _ before _) deleted =
+    the_detector_was_finished_with_it past before deleted
+the_detector_was_finished_with_it (Detected ∷ _) _ _ = refl
+the_detector_was_finished_with_it (Listed ∷ past) (next _ _ before _) deleted =
+    the_detector_was_finished_with_it past before deleted
+the_detector_was_finished_with_it (Deleted ∷ past) (next _ _ _ (_, known)) _ =
+    elim known [ inl none ↦ absurd (grind (none)) | inr detected ↦ detected ]

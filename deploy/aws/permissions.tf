@@ -138,7 +138,7 @@ data "aws_iam_policy_document" "program" {
       for_each = [
         for partitions in lookup({
           receive = [["source"]]
-          scale   = [["review_request", "waiting_case", "unread_logs", "spending_limit", "spent"]]
+          scale   = [["review_request", "waiting_case", "unread_logs", "spending_limit", "spent", "open_parts"]]
         }, each.key, []) : partitions
       ]
 
@@ -146,6 +146,22 @@ data "aws_iam_policy_document" "program" {
         test     = "ForAllValues:StringEquals"
         variable = "dynamodb:LeadingKeys"
         values   = condition.value
+      }
+    }
+  }
+
+  dynamic "statement" {
+    for_each = each.key == "scale" ? [1] : []
+
+    content {
+      sid       = "OpenParts"
+      actions   = ["dynamodb:PutItem"]
+      resources = [aws_dynamodb_table.records.arn]
+
+      condition {
+        test     = "ForAllValues:StringEquals"
+        variable = "dynamodb:LeadingKeys"
+        values   = ["open_parts"]
       }
     }
   }

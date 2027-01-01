@@ -81,7 +81,7 @@ it_is_followed =
     brings : Brings stored counted (0, 1) example_group [ found ]
     brings =
         ( stored, now stored, before _ _ _ (now stored)
-        , λ _. (stored, is_there stored, now stored, now counted, counts_all
+        , λ _. inr (stored, is_there stored, now stored, now counted, counts_all
           , λ _. inr (inr (is_there counted, sees_both, (0, refl, refl)))) )
 
 no_message_is_left : IsAllDone everything

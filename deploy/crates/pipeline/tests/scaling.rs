@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use budget::{CostRecorder, SpendingLimit, save_spending_limit};
 use decision_programs::{ProgramClient, built_programs};
-use pipeline::{LOOK_INTERVAL, PROGRAM_TIME_LIMIT, Queues, Scaler, ScalerSeams};
+use pipeline::{Job, LOOK_INTERVAL, PROGRAM_TIME_LIMIT, Queues, Scaler, ScalerSeams};
 use serde_json::json;
 use siem_contracts::interfaces::{AmountOfWork, Clock, Copies, Fleet, Kv, KvKey, Work};
+use siem_contracts::table_parts::{FIRST_PART, open_parts};
 use siem_contracts::testing::{ManualClock, MemoryKv, MemoryQueue, test_editor};
 use siem_contracts::waiting_list::WaitingList;
 use siem_contracts::{CostLogEntry, ErrorKind, InterfaceError, Result, Stage};
@@ -140,6 +141,25 @@ impl World {
         self.fleet.copies(program).await.unwrap().wanted
     }
 
+    async fn reach_the_spending_limit(&self) {
+        let setting = json!({ "schema_version": 1, "enabled": true, "daily_limit_microusd": 5 });
+        let setting = serde_json::from_value(setting).unwrap();
+        let editor = test_editor(&*self.kv, &*self.clock);
+        save_spending_limit(&editor, &setting).await.unwrap();
+        let spent = json!({
+            "scope": { "kind": "total" }, "day": 20_260_115, "today_microusd": 5, "this_month_microusd": 5,
+            "alerted_today": 0, "alerted_this_month": 0,
+        });
+        let key = KvKey {
+            partition: "spent".into(),
+            sort: "total".into(),
+        };
+        self.kv
+            .put_if_absent(&key, &spent.to_string(), None)
+            .await
+            .unwrap();
+    }
+
     fn has(&self, waiting: u64, in_work: u64) {
         self.queues.accepted.waiting.store(waiting, Relaxed);
         self.queues.accepted.in_work.store(in_work, Relaxed);
@@ -244,27 +264,16 @@ async fn what_waits_for_a_job_starts_its_program() {
 async fn at_the_spending_limit_only_what_stores_logs_goes_on() {
     let mut world = World::new();
     world.has(1_000, 0);
-    world.queues.parsed.waiting.store(1_000, Relaxed);
+    world
+        .queues
+        .parsed
+        .of(FIRST_PART)
+        .waiting
+        .store(1_000, Relaxed);
     for expected in [1, 2, 4] {
         assert_eq!(world.look("store").await, expected);
     }
-    let setting = json!({ "schema_version": 1, "enabled": true, "daily_limit_microusd": 5 });
-    let setting = serde_json::from_value(setting).unwrap();
-    let editor = test_editor(&*world.kv, &*world.clock);
-    save_spending_limit(&editor, &setting).await.unwrap();
-    let spent = json!({
-        "scope": { "kind": "total" }, "day": 20_260_115, "today_microusd": 5, "this_month_microusd": 5,
-        "alerted_today": 0, "alerted_this_month": 0,
-    });
-    let key = KvKey {
-        partition: "spent".into(),
-        sort: "total".into(),
-    };
-    world
-        .kv
-        .put_if_absent(&key, &spent.to_string(), None)
-        .await
-        .unwrap();
+    world.reach_the_spending_limit().await;
     assert_eq!(world.look("store").await, 0);
     assert_eq!(world.look("collect").await, 16);
     // The day is over.
@@ -275,7 +284,7 @@ async fn at_the_spending_limit_only_what_stores_logs_goes_on() {
 #[tokio::test]
 async fn copies_cost_something_while_they_run() {
     let mut world = World::new();
-    world.queues.parsed.in_work.store(1, Relaxed);
+    world.queues.parsed.of(FIRST_PART).in_work.store(1, Relaxed);
     // One copy for a minute costs a tenth of a cent, and nobody hears of less than ten cents.
     for _ in 0..=100 * LOOKS_IN_A_MINUTE {
         assert_eq!(world.costs.waiting(), 0);
@@ -290,4 +299,68 @@ async fn copies_cost_something_while_they_run() {
     };
     let cost: CostLogEntry = serde_json::from_str(cost).unwrap();
     assert_eq!((*cost.cost_microusd, cost.stage), (100_000, Stage::Store));
+}
+
+impl World {
+    /// Looks for some minutes, and returns how many parts of the tables are open then.
+    async fn open_parts_after(&mut self, minutes: usize) -> u64 {
+        for _ in 0..minutes * LOOKS_IN_A_MINUTE {
+            self.look("store").await;
+        }
+        u64::from(open_parts(&*self.kv).await.unwrap().newest_last()) + 1
+    }
+
+    fn waits_in_part(&self, part: u64, waiting: u64) {
+        let part = self.queues.parsed.of(part.try_into().unwrap());
+        part.waiting.store(waiting, Relaxed);
+    }
+}
+
+#[tokio::test]
+async fn parts_open_while_the_commits_cannot_keep_up_and_close_when_it_is_calm() {
+    let mut world = World::new();
+    world.waits_in_part(0, 20_000);
+    assert_eq!(world.open_parts_after(30).await, 1);
+
+    world.waits_in_part(0, 100_000);
+    assert_eq!(world.open_parts_after(1).await, 2);
+    // Now each has 50,000, and the new one needs some time.
+    assert_eq!(world.open_parts_after(1).await, 2);
+    assert_eq!(world.open_parts_after(4).await, 4);
+    // 25,000 for each are not too many.
+    assert_eq!(world.open_parts_after(120).await, 4);
+    world.waits_in_part(3, 1_000_000);
+    assert_eq!(world.open_parts_after(30).await, 8);
+
+    world.waits_in_part(0, 0);
+    world.waits_in_part(3, 0);
+    assert_eq!(world.open_parts_after(50).await, 8);
+    for expected in [4, 2, 1, 1] {
+        assert_eq!(world.open_parts_after(61).await, expected);
+    }
+}
+
+/// Nobody commits then, so what waits says nothing about how fast that is.
+#[tokio::test]
+async fn no_part_opens_at_the_spending_limit() {
+    let mut world = World::new();
+    world.reach_the_spending_limit().await;
+    world.waits_in_part(0, 1_000_000);
+    assert_eq!(world.open_parts_after(10).await, 1);
+}
+
+#[test]
+fn every_stage_and_job_is_found_by_its_name() {
+    for stage in pipeline::Stage::all() {
+        assert_eq!(stage.name().parse(), Ok(stage));
+    }
+    for job in Job::all() {
+        assert_eq!(job.name().parse(), Ok(job));
+    }
+    assert_eq!(
+        "event-committer-3".parse(),
+        Ok(pipeline::Stage::EventCommitter(3.try_into().unwrap()))
+    );
+    assert!("event-committer-1000".parse::<pipeline::Stage>().is_err());
+    assert!("event-committer-0".parse::<pipeline::Stage>().is_err());
 }

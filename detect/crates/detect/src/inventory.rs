@@ -14,7 +14,7 @@ use crate::silence_checker::expected_senders;
 
 const MOST_MACHINES: usize = 5_000;
 /// DNS allows no more.
-const LONGEST_NAME: usize = 253;
+pub(crate) const LONGEST_NAME: usize = 253;
 
 type Minutes = Bounded<1, 525_600>;
 

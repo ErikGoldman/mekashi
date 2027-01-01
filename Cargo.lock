@@ -4353,7 +4353,6 @@ dependencies = [
  "anthropic-models",
  "async-trait",
  "budget",
- "clap",
  "console",
  "decision-programs",
  "detect",
@@ -4369,6 +4368,7 @@ dependencies = [
  "storage",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -5540,6 +5540,7 @@ dependencies = [
  "borsh",
  "chrono",
  "fastrand",
+ "futures",
  "http",
  "json-serde",
  "regress",

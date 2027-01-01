@@ -4,9 +4,11 @@ use async_trait::async_trait;
 use siem_contracts::batch::run_stage;
 use siem_contracts::decisions::{Batching, StageProgram};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
+use siem_contracts::last_arrivals::LastArrivals;
 use siem_contracts::raw_object::MAX_FRAMED_BYTES;
 use siem_contracts::{Envelope, EnvelopeBody, SourceId};
 
+use crate::PartChoice;
 use crate::batch_services::BatchServices;
 
 /// Moves logs from the endpoint's queue into raw objects.
@@ -21,6 +23,8 @@ pub struct Batcher {
     pub announcements: Arc<dyn Queue>,
     /// Receives a [`StageStat`](siem_contracts::StageStat) for every raw object. Read by Storage.
     pub stats: Arc<dyn Queue>,
+    pub arrivals: LastArrivals,
+    pub parts: PartChoice,
     pub program: Arc<dyn StageProgram<Batching>>,
 }
 

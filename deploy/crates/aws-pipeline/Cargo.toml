@@ -15,7 +15,7 @@ aws-sdk-ecs = { version = "1.168.0", default-features = false }
 aws-sdk-secretsmanager = { version = "1.135.0", default-features = false }
 aws-sdk-sqs = { version = "1.128.0", default-features = false }
 axum = "0.8.9"
-clap = { version = "4.6.10", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string"] }
 budget = { path = "../../../budget/crates/budget" }
 decision-programs = { path = "../../../core/crates/decision-programs" }
 detect = { path = "../../../detect/crates/detect" }

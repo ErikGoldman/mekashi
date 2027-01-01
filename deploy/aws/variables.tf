@@ -35,7 +35,7 @@ variable "allowed_senders" {
 }
 
 variable "operator_emails" {
-  description = "Who hears about dead letters and late work. AWS asks each address to confirm."
+  description = "Who hears about dead letters, late work and late detection. AWS asks each address to confirm."
   type        = list(string)
 }
 

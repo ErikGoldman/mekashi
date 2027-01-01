@@ -1,9 +1,11 @@
 //! The library with the proved programs, on tables that Storage does not have.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,9 +16,9 @@ use decision_programs::{ProgramClient, built_programs};
 use futures::future::{BoxFuture, try_join_all};
 use iceberg_tables::ColumnKind::Single;
 use iceberg_tables::{
-    Catalog, Change, Column, Day, Days, FileSwap, MergeLimits, NewTable, PlannedFile, Primitive,
-    Replaced, Schema, Swapped, Table, TableDefinition, TableFiles, TablePlace, TablePrograms,
-    TableStore, rows_from_json,
+    Catalog, Change, Column, Day, Days, FileSwap, MergeLimits, NewTable, OldFile, PlannedFile,
+    Primitive, Replaced, Schema, SeenManifests, Swapped, Table, TableDefinition, TableFiles,
+    TablePlace, TablePrograms, TableStore, WantedRows, rows_from_json,
 };
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{BlobPage, BlobStore};
@@ -31,13 +33,14 @@ const DAY_MS: i64 = 86_400_000;
 /// A row can lack its time, and then it has no day.
 fn definition() -> TableDefinition {
     TableDefinition {
-        name: NAME,
+        name: NAME.to_owned(),
         columns: vec![
             Column::required("owner", Single(Primitive::String)),
             Column::required("number", Single(Primitive::Long)),
             Column::optional("seen_at", Single(Primitive::Timestamptz)),
         ],
         day_of: Some("seen_at"),
+        sorted_by: &[],
     }
 }
 
@@ -75,10 +78,12 @@ fn adding<'a>(table: &Table, rows: &[Value]) -> Change<'a> {
 /// On top of what is there.
 async fn commit(store: &TableStore, rows: &[Value], replaced: &[String]) {
     let table = table(store).await;
+    let files = store.files(&table, &Days::All).await.unwrap();
     let change = Change {
         replaced: Some(Replaced {
             column: "owner",
             texts: replaced,
+            days: &files.iter().map(|file| file.day).collect(),
         }),
         ..adding(&table, rows)
     };
@@ -220,9 +225,15 @@ const LIMITS: MergeLimits = MergeLimits {
     least_files: 3,
 };
 
+fn on(day: Option<Day>, file: &PlannedFile) -> OldFile {
+    let address = file.address.clone();
+    OldFile { address, day }
+}
+
 /// Does all of it in one process. Returns how many files were replaced.
 async fn merge_small_files(store: &TableStore, table: &Table, limits: MergeLimits) -> usize {
-    let chosen = store.choose_merges(table, limits, |_| true).await.unwrap();
+    let files = store.files(table, &Days::All).await.unwrap();
+    let chosen = store.choose_merges(files, limits).await.unwrap();
     let mut swaps = Vec::new();
     for old in &chosen {
         let rows = old
@@ -235,7 +246,7 @@ async fn merge_small_files(store: &TableStore, table: &Table, limits: MergeLimit
         let described = written.iter().map(|file| store.describe(table, file));
         swaps.push(FileSwap {
             keeps_rows: true,
-            replaced: old.iter().map(|file| file.address.clone()).collect(),
+            replaced: old.iter().map(|file| on(file.day, file)).collect(),
             added: try_join_all(described).await.unwrap(),
         });
     }
@@ -290,7 +301,7 @@ async fn swaps_that_cannot_happen_are_left_out() {
     };
     let mut by_number = BTreeMap::new();
     for file in &old {
-        by_number.insert(number(file).await, file.address.clone());
+        by_number.insert(number(file).await, on(file.day, file));
     }
     let swap = async |keeps_rows, replaced: &[i64], added: Option<&FinishedFile>| {
         let added = added.map(|file| store.describe(&seen, file));
@@ -360,12 +371,13 @@ async fn only_files_that_the_table_could_have_written_come_in() {
     };
     let without_days = TableDefinition {
         day_of: None,
+        sorted_by: &[],
         ..definition()
     };
     let mut with_other_columns = definition();
     with_other_columns.columns.swap(0, 1);
     let elsewhere = TableDefinition {
-        name: "others",
+        name: "others".to_owned(),
         ..definition()
     };
     let one_day = [sighting("a", 1, Some(1)), sighting("a", 2, Some(1))];
@@ -479,6 +491,7 @@ async fn a_merge_keeps_to_its_limits() {
 struct WatchedBlobs {
     inner: Arc<dyn BlobStore>,
     read: Arc<Mutex<Vec<String>>>,
+    bytes_read: Arc<AtomicU64>,
 }
 
 impl WatchedBlobs {
@@ -500,7 +513,9 @@ impl BlobStore for WatchedBlobs {
 
     async fn get_range(&self, path: &BlobPath, offset: u64, length: u64) -> Result<Vec<u8>> {
         self.note(path);
-        self.inner.get_range(path, offset, length).await
+        let read = self.inner.get_range(path, offset, length).await?;
+        self.bytes_read.fetch_add(read.len() as u64, Relaxed);
+        Ok(read)
     }
 
     async fn list(&self, prefix: &str, page: Option<&str>, limit: usize) -> Result<BlobPage> {
@@ -519,6 +534,7 @@ fn watched(folder: &TempDir) -> (TableStore, Arc<Mutex<Vec<String>>>) {
     let blobs = WatchedBlobs {
         inner: files.blobs,
         read: read.clone(),
+        bytes_read: Arc::default(),
     };
     let files = TableFiles {
         blobs: Arc::new(blobs),
@@ -666,4 +682,142 @@ async fn a_table_with_unknown_features_is_refused() {
         let error = store.find(NAME).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Permanent, "{field}");
     }
+}
+
+fn manifests_in(read: &Mutex<Vec<String>>) -> usize {
+    let read = std::mem::take(&mut *read.lock().unwrap());
+    let manifests = read.iter().filter(|path| path.ends_with(".avro"));
+    manifests.filter(|path| !path.contains("/snap-")).count()
+}
+
+/// A table with years of days would otherwise need all of its manifests for each merge.
+#[tokio::test]
+async fn a_swap_opens_only_the_manifests_of_its_days() {
+    let folder = TempDir::new().unwrap();
+    let store = open(place(&folder));
+    for day in 0..15 {
+        commit(&store, &[sighting("a", i64::from(day), Some(day))], &[]).await;
+    }
+    let (fresh, read) = watched(&folder);
+    let seen = table(&store).await;
+    let old = store.files(&seen, &Days::only(Some(Day(4)))).await.unwrap();
+    let swap = |day| FileSwap {
+        keeps_rows: false,
+        replaced: vec![on(Some(Day(day)), &old[0])],
+        added: Vec::new(),
+    };
+    // The file is not there, so it stays.
+    let results = fresh.swap_files(NAME, &[swap(5)], None).await.unwrap();
+    assert_eq!(results, [Swapped::TooLate]);
+    assert_eq!(manifests_in(&read), 1);
+    let results = fresh.swap_files(NAME, &[swap(4)], None).await.unwrap();
+    assert_eq!(results, [Swapped::Done]);
+    assert_eq!(manifests_in(&read), 1);
+}
+
+#[tokio::test]
+async fn a_day_has_changed_once_for_each_new_manifest() {
+    let folder = TempDir::new().unwrap();
+    let store = open(place(&folder));
+    let mut seen = SeenManifests::default();
+    let mut changed = async || {
+        let table = table(&store).await;
+        let days = store.changed_days(&table, &mut seen).await.unwrap();
+        days.into_iter()
+            .map(|day| day.map(|Day(day)| day))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(changed().await, []);
+    let rows = [
+        sighting("a", 1, Some(1)),
+        sighting("a", 2, Some(9)),
+        sighting("a", 3, None),
+    ];
+    commit(&store, &rows, &[]).await;
+    assert_eq!(changed().await, [None, Some(1), Some(9)]);
+    assert_eq!(changed().await, []);
+    commit(&store, &[sighting("a", 4, Some(3))], &[]).await;
+    assert_eq!(changed().await, [Some(3)]);
+}
+
+/// A new parser would otherwise search years of files for a few rows.
+#[tokio::test]
+async fn a_replacement_opens_only_what_is_of_its_days() {
+    let folder = TempDir::new().unwrap();
+    let store = open(place(&folder));
+    for day in 0..15 {
+        commit(&store, &[sighting("a", i64::from(day), Some(day))], &[]).await;
+    }
+    let (fresh, read) = watched(&folder);
+    let table = table(&fresh).await;
+    let change = Change {
+        replaced: Some(Replaced {
+            column: "owner",
+            texts: &["a".to_owned()],
+            days: &[Some(Day(3)), Some(Day(8))].into(),
+        }),
+        ..Change::default()
+    };
+    fresh.commit(&table, table.head(), change).await.unwrap();
+    let files: BTreeSet<_> = read.lock().unwrap().iter().cloned().collect();
+    assert_eq!(
+        files.iter().filter(|it| it.ends_with(".parquet")).count(),
+        2
+    );
+    let mut rest: Vec<i64> = (0..15).collect();
+    rest.retain(|number| ![3, 8].contains(number));
+    assert_eq!(numbers(&read_with_others(&folder).await["rows"]), rest);
+}
+
+/// A search would otherwise read whole files for a few rows.
+#[tokio::test]
+async fn a_search_reads_only_the_blocks_that_can_have_the_text() {
+    let folder = TempDir::new().unwrap();
+    let store = open(place(&folder));
+    let definition = TableDefinition {
+        name: "words".to_owned(),
+        columns: vec![
+            Column::required("word", Single(Primitive::String)),
+            Column::required("number", Single(Primitive::Long)),
+        ],
+        day_of: None,
+        sorted_by: &["word", "number"],
+    };
+    let table = store.find_or_create(&definition).await.unwrap();
+    // In another order than that of the table, and each text twice.
+    let rows = (0..100_000_u32).map(|number| {
+        let word = number.wrapping_mul(7_919) % 50_000;
+        json!({ "word": format!("{word:05}"), "number": number })
+    });
+    let rows = rows_from_json(table.schema(), &rows.collect::<Vec<_>>()).unwrap();
+    let written = store.files.write_rows(&definition, "words", vec![rows]);
+    let written = written.await.unwrap().remove(0);
+    let file = store.files.look_at(&definition, &written).await.unwrap();
+
+    let bytes_read = Arc::new(AtomicU64::new(0));
+    let blobs = WatchedBlobs {
+        inner: store.files.blobs.clone(),
+        read: Arc::default(),
+        bytes_read: bytes_read.clone(),
+    };
+    let files = TableFiles {
+        blobs: Arc::new(blobs),
+        root: store.files.root.clone(),
+    };
+    let texts = BTreeSet::from(["12345", "nothing", "49999"]);
+    let wanted = WantedRows {
+        column: "word",
+        texts: &texts,
+    };
+    let found = files.rows_with(&file, &["number"], wanted).await.unwrap();
+    let words = found.iter().flat_map(|rows| {
+        let words = rows["word"].as_string::<i32>().iter().flatten();
+        words.map(str::to_owned)
+    });
+    assert_eq!(
+        words.collect::<Vec<_>>(),
+        ["12345", "12345", "49999", "49999"]
+    );
+    let read = bytes_read.load(Relaxed);
+    assert!(read < written.bytes / 2, "{read} of {}", written.bytes);
 }

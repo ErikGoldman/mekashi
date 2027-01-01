@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use futures::future::try_join_all;
 use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message, Queue};
+use siem_contracts::table_parts::{PartNumber, TablePart};
 use siem_contracts::{BatchCommitted, ParsedBatch, Result, SnapshotId, TableName};
 
 use crate::commit_log::{Changes, CommitLog, NewestState};
@@ -11,7 +12,7 @@ use crate::committer::{Committer, handle};
 use crate::parser_output::{ActiveVersion, replace_older};
 use crate::{CommittedFiles, Stores, version_1};
 
-/// Commits the events of each parsed raw object. They replace those of an older parser, and never those
+/// Commits the events of each parsed raw object to one part of the table. They replace those of an older parser, and never those
 /// of a newer one.
 pub struct EventCommitter {
     log: CommitLog<ActiveVersion>,
@@ -28,13 +29,20 @@ pub struct EventCommitter {
 impl EventCommitter {
     pub fn new(
         stores: Stores,
+        part: PartNumber,
         program: Arc<dyn StageProgram<Committing>>,
         committed: Arc<dyn Queue>,
         stored: Arc<dyn Queue>,
         failures: Arc<dyn Queue>,
     ) -> Self {
         Self {
-            log: CommitLog::new(stores, TableName::Events),
+            log: CommitLog::new(
+                stores,
+                TablePart {
+                    table: TableName::Events,
+                    part,
+                },
+            ),
             program,
             committed,
             stored,
@@ -53,7 +61,7 @@ impl Committer for EventCommitter {
     }
 
     fn item(batch: &ParsedBatch) -> ActiveVersion {
-        batch.into()
+        ActiveVersion::new(batch, &batch.event_files)
     }
 
     fn changes(
@@ -64,7 +72,7 @@ impl Committer for EventCommitter {
             files: batch.event_files.clone(),
             row_count: batch.event_count,
         });
-        let items = batches.iter().map(|batch| ActiveVersion::from(*batch));
+        let items = batches.iter().map(|batch| Self::item(batch));
         replace_older(files.collect(), items.collect(), table)
     }
 
@@ -74,6 +82,7 @@ impl Committer for EventCommitter {
                 schema_version: version_1(),
                 trace_id: batch.trace_id.clone(),
                 table: TableName::Events,
+                table_part: batch.table_part,
                 raw_object_id: batch.raw_object_id.clone(),
                 snapshot_id: (*snapshot_id).clone(),
                 event_files: batch.event_files.clone(),

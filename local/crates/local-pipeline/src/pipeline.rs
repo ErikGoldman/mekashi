@@ -9,7 +9,7 @@ use std::time::Duration;
 use budget::{CostRecorder, SpendingLimit};
 use console::{AlertSender, ChannelError};
 use decision_programs::ProgramClient;
-use detect::{CheckReport, QueriedEvents, RuleBook, RuleTrials, starter_rules};
+use detect::{CheckReport, NotedGaps, QueriedEvents, RuleBook, RuleTrials, starter_rules};
 use ingest::{Endpoint, SweepPreview, SweepReport};
 use local_adapters::{
     LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, LocalSecrets, QueueSettings, tables_in,
@@ -28,8 +28,8 @@ use siem_contracts::{
 };
 use sign_in::{AccountName, PageAddress, Person, SignIn, SignInError, SignInServices};
 use storage::{
-    DuckDbEngine, IcebergTables, RowWriter, StoragePlace, TableSize, TableTurns, TidyPlan,
-    WorkerSettings,
+    DuckDbEngine, IcebergTables, LARGE_SEARCH_BYTES, RowWriter, SEARCH_TASK_BYTES, SharedSearches,
+    StoragePlace, TableSize, TableTurns, TidyPlan, WorkerSettings,
 };
 use uuid::Uuid;
 use webhooks::HttpWebhooks;
@@ -93,7 +93,7 @@ pub struct LocalPipeline {
 }
 
 /// Changes when a new version cannot read older data. There is no migration for local data.
-const DATA_FORMAT: &str = "9";
+const DATA_FORMAT: &str = "12";
 
 /// Without this, a stage would fail on an old message or table and drop what it cannot read.
 fn check_data_format(data: &Path) -> Result<()> {
@@ -144,6 +144,7 @@ impl LocalPipeline {
         let place = tables_in(&settings.data.join("iceberg"))?;
         let rows = RowWriter {
             files: place.files.clone(),
+            clock: clock.clone(),
         };
         let tables = Arc::new(iceberg_tables(place, &settings.programs));
         let worker = WorkerSettings {
@@ -158,6 +159,12 @@ impl LocalPipeline {
                 &settings.programs,
                 PROGRAM_TIME_LIMIT,
             )),
+            SharedSearches {
+                tasks: queues.search_tasks.clone(),
+                clock: clock.clone(),
+                least_bytes: LARGE_SEARCH_BYTES,
+                task_bytes: SEARCH_TASK_BYTES,
+            },
         ));
         let stored = Arc::new(QueriedEvents {
             engine: query_engine.clone(),
@@ -168,15 +175,14 @@ impl LocalPipeline {
             counts: kv.clone(),
             group_notes: kv.clone(),
             blobs: blobs.clone(),
-            clock,
+            clock: clock.clone(),
             tables: tables.clone(),
             rows: rows.clone(),
             table_turns: TableTurns::default(),
             events: stored.clone(),
-            arrivals: stored.clone(),
             weak_signals: stored.clone(),
-            volumes: stored.clone(),
-            gaps: stored,
+            volumes: stored,
+            gaps: Arc::new(NotedGaps::new(kv.clone(), clock)),
             queries: query_engine.clone(),
             queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
             secrets: secrets.clone(),
@@ -210,7 +216,10 @@ impl LocalPipeline {
             alert_sender: seams.alert_sender(),
             parser_promoter: seams.parser_promoter(),
             models: seams.models(),
-            stages: Stage::ALL.map(|stage| (stage, stage.start(&seams))).into(),
+            stages: Stage::all()
+                .into_iter()
+                .map(|stage| (stage, stage.start(&seams)))
+                .collect(),
             jobs: Jobs::new(&seams, tables.clone(), query_engine.clone()),
             tables,
             query_engine,
@@ -287,7 +296,7 @@ impl LocalPipeline {
     pub async fn step(&self) -> Result<usize> {
         self.check_the_limit().await;
         let mut delivered = 0;
-        for stage in Stage::ALL.into_iter().rev() {
+        for stage in Stage::all().into_iter().rev() {
             if self.is_within_the_limit(stage.goes_on_at_the_limit()) {
                 delivered += self.run_once(stage).await?;
             }
@@ -302,9 +311,18 @@ impl LocalPipeline {
         Ok(delivered)
     }
 
+    /// Returns how many of this system itself went on their way to the tables. A new one waits a few seconds first.
+    pub async fn send_own_logs(&self) -> Result<u64> {
+        self.jobs.own_log_sender.send_waiting().await
+    }
+
     /// Also when a person does not want to wait for the next look at the tables. The stages do what it finds.
     pub async fn plan_tidying(&self) -> Result<TidyPlan> {
-        self.jobs.tidy_planner.plan().await
+        let mut plan = TidyPlan::default();
+        for (_, planner) in self.jobs.tidy_planners.iter() {
+            plan += planner.plan().await?;
+        }
+        Ok(plan)
     }
 
     pub async fn table_sizes(&self) -> Result<Vec<TableSize>> {

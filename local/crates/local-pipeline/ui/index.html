@@ -20,6 +20,8 @@
     --series-1: light-dark(#257de0, #338ced);
     --series-2: light-dark(#f47230, #e76624);
     --series-3: light-dark(#00b894, #00a888);
+    --series-4: light-dark(#8a4fd0, #a678e6);
+    --series-5: light-dark(#c98a00, #b98a1c);
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -502,6 +504,9 @@ const byId = (id) => document.getElementById(id);
 const LARGE_BODY_BYTES = 300_000;
 const REFRESH_MS = 1000;
 let samples = {};
+// What this system writes about itself. Nobody can send to these.
+const OWN_SOURCES = ["mekashi_audit", "mekashi_system"];
+const allSources = () => [...Object.keys(samples), ...OWN_SOURCES];
 let selected = null;
 let lastNumbers = {};
 
@@ -532,7 +537,10 @@ const stateName = (state) => state.replace("_", " ");
 
 function showStages({ queues, is_paused, totals, event_count, signal_count, alert_count, case_count, unreviewed_count, uninvestigated_count }) {
   const sum = (field) => totals.reduce((total, source) => total + source[field], 0);
-  const unfinished = (...names) => names.reduce((total, name) => total + queues[name].waiting + queues[name].in_progress, 0);
+  // A table with many rows has parts, and the queues of the later ones are called `parsed_1` and so on.
+  const unfinished = (...names) => Object.entries(queues)
+    .filter(([queue]) => names.includes(queue.replace(/_\d+$/, "")))
+    .reduce((total, [, { waiting, in_progress }]) => total + waiting + in_progress, 0);
   const stuck = Object.values(queues).reduce((total, queue) => total + queue.dead_letter, 0);
   const unparsed = sum("parse_failures");
   const paused = is_paused ? ", paused" : "";
@@ -543,6 +551,7 @@ function showStages({ queues, is_paused, totals, event_count, signal_count, aler
     { name: "Events", number: event_count, note: `${plural(unparsed, "request")} could not be parsed` },
     { name: "To store", number: unfinished("parsed", "stored", "failures", "stats", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows"), note: `files, signals, cases and counts${paused}` },
     { name: "To tidy", number: unfinished("tidy_tasks", "tidied"), note: `merges and index entries${paused}` },
+    { name: "To search", number: unfinished("search_tasks"), note: `parts of large searches${paused}` },
     { name: "To check", number: unfinished("committed"), note: `stored batches, by the rules${paused}` },
     { name: "Signals", number: signal_count, note: "something looks wrong" },
     { name: "Alerts", number: alert_count, note: `${unfinished("alerts")} still to send${paused}` },
@@ -967,6 +976,7 @@ function requestDetails(request) {
 
 function recordResult({ events, event_count, failure }) {
   if (failure) return [element("p", { className: "dead_letter" }, "Could not be parsed"), element("pre", { tabIndex: 0 }, failure)];
+  if (event_count === null) return [element("p", {}, "The events are in the table. Their own file was merged into a larger one and deleted, so they are not shown here.")];
   if (event_count === 0) return [element("p", { className: "waiting" }, "Not parsed yet")];
   const hidden = event_count > events.length ? `, the first ${events.length} are shown` : "";
   return [
@@ -1346,7 +1356,7 @@ function drawTrends() {
   }
   const measure = trends.columns.indexOf(byId("measure").value);
   // A source keeps its color whatever is shown.
-  const sources = Object.keys(samples);
+  const sources = allSources();
   const color = (source) => `var(--series-${sources.indexOf(source) + 1})`;
   const counts = new Map(trends.rows.map((row) => [`${row[0]} ${row[1]}`, row[measure]]));
   const periods = periodsUpTo(trends.rows.at(-1)[0]).map((time) => {
@@ -2076,23 +2086,23 @@ await guarded(async () => {
   }
   samples = await api("/api/samples");
   byId("source").replaceChildren(...Object.keys(samples).map((source) => element("option", {}, source)));
-  byId("parser-source").append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  byId("parser-source").append(...allSources().map((source) => element("option", {}, source)));
   await showParsers();
   await showRules();
   for (const form of ["watch", "import-machines"]) {
-    byId(form).source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+    byId(form).source_id.append(...allSources().map((source) => element("option", {}, source)));
   }
-  byId("cost").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)), element("option", { value: "" }, "no source"));
-  byId("usual-volume").source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  byId("cost").source_id.append(...allSources().map((source) => element("option", {}, source)), element("option", { value: "" }, "no source"));
+  byId("usual-volume").source_id.append(...allSources().map((source) => element("option", {}, source)));
   byId("cost").stage.append(...PAYING_STAGES.map((stage) => element("option", {}, stage)));
   const scopes = [
     { kind: "total" },
     ...PAYING_STAGES.map((stage) => ({ kind: "stage", stage })),
-    ...Object.keys(samples).map((source_id) => ({ kind: "source", source_id })),
+    ...allSources().map((source_id) => ({ kind: "source", source_id })),
   ];
   byId("budget").scope.append(...scopes.map((scope) => element("option", { value: JSON.stringify(scope) }, budgetName(scope))));
-  for (const form of ["raw-ttl", "group-field", "parser-acceptance", "event-time", "pick-fields"]) byId(form).source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
-  searchForm.source_id.append(...Object.keys(samples).map((source) => element("option", {}, source)));
+  for (const form of ["raw-ttl", "group-field", "parser-acceptance", "event-time", "pick-fields"]) byId(form).source_id.append(...allSources().map((source) => element("option", {}, source)));
+  searchForm.source_id.append(...allSources().map((source) => element("option", {}, source)));
 });
 async function keepRefreshing() {
   await refresh();

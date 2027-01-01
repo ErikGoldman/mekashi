@@ -7,7 +7,7 @@ use siem_contracts::decisions::{MergeCandidate, MergeDecision, MergeFacts};
 use siem_contracts::{ErrorKind, Result};
 
 use crate::commit::{Edit, Leaving};
-use crate::day::Days;
+use crate::day::Day;
 use crate::errors::{permanent, retryable};
 use crate::finished_files::DescribedFile;
 use crate::store::{PlannedFile, Table, TableStore, no_answer, to_u32};
@@ -31,9 +31,15 @@ pub struct MergeLimits {
 pub struct FileSwap {
     /// The new ones must have as many rows as the old ones.
     pub keeps_rows: bool,
-    /// Their addresses.
-    pub replaced: Vec<String>,
+    pub replaced: Vec<OldFile>,
     pub added: Vec<DescribedFile>,
+}
+
+/// A file that leaves the table. It is found only if the day is right.
+#[derive(Clone, Debug)]
+pub struct OldFile {
+    pub address: String,
+    pub day: Option<Day>,
 }
 
 /// What became of a [`FileSwap`].
@@ -47,16 +53,13 @@ pub enum Swapped {
 }
 
 impl TableStore {
-    /// Groups of small files of one partition, each of which should become one file. No file is in two of them. Leaves out
-    /// those that are not `free`.
+    /// Groups of small files of one partition, each of which should become one file. No file is in two of them.
     pub async fn choose_merges(
         &self,
-        table: &Table,
+        mut files: Vec<PlannedFile>,
         limits: MergeLimits,
-        is_free: impl Fn(&PlannedFile) -> bool,
     ) -> Result<Vec<Vec<PlannedFile>>> {
-        let mut files = self.files(table, &Days::All).await?;
-        files.retain(|file| file.bytes < limits.small_bytes && is_free(file));
+        files.retain(|file| file.bytes < limits.small_bytes);
         files.sort_by_key(|file| (file.day, file.bytes));
         let mut merges = Vec::new();
         let mut rest = &files[..];
@@ -145,7 +148,8 @@ impl TableStore {
         table: &Table,
         swaps: &[FileSwap],
     ) -> Result<(Vec<Swapped>, Leaving)> {
-        let manifests = self.open_manifests(table, &Days::All).await?;
+        let days = swaps.iter().flat_map(FileSwap::days).collect();
+        let manifests = self.open_manifests_of(table, &days).await?;
         let mut present = HashMap::new();
         for manifest in &manifests {
             for (position, entry) in manifest.entries.iter().enumerate() {
@@ -164,7 +168,9 @@ impl TableStore {
             let result = swap.check(&present, &added);
             if result == Swapped::Done {
                 for old in &swap.replaced {
-                    let old = present.remove(old.as_str()).expect("it was just checked");
+                    let old = present
+                        .remove(old.address.as_str())
+                        .expect("it was just checked");
                     leaving.insert(old.manifest, old.position);
                 }
                 added.extend(swap.added_addresses());
@@ -182,6 +188,11 @@ struct PresentFile {
 }
 
 impl FileSwap {
+    fn days(&self) -> impl Iterator<Item = Option<Day>> {
+        let old = self.replaced.iter().map(|file| file.day);
+        old.chain(self.added.iter().map(|file| file.0.day()))
+    }
+
     fn added_addresses(&self) -> impl Iterator<Item = &str> {
         self.added.iter().map(|file| file.0.file_path.as_str())
     }
@@ -192,7 +203,10 @@ impl FileSwap {
         if self.added_addresses().any(is_there) {
             return Swapped::TooLate;
         }
-        let old = self.replaced.iter().map(|it| present.get(it.as_str()));
+        let old = self
+            .replaced
+            .iter()
+            .map(|it| present.get(it.address.as_str()));
         let Some(old) = old.collect::<Option<Vec<_>>>() else {
             return Swapped::TooLate;
         };

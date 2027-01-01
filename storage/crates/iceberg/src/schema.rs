@@ -13,10 +13,45 @@ const FIRST_PARTITION_FIELD: i32 = 1000;
 /// What a program says about a table that it wants to have.
 #[derive(Clone, Debug)]
 pub struct TableDefinition {
-    pub name: &'static str,
+    pub name: String,
     pub columns: Vec<Column>,
     /// A column with times. Each file then has rows of one UTC day. `None` does not partition.
     pub day_of: Option<&'static str>,
+    /// The rows of each file are in the order of these columns. Empty if their order does not matter.
+    pub sorted_by: &'static [&'static str],
+}
+
+/// In which order the rows of a file are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct SortOrder {
+    pub order_id: i32,
+    pub fields: Vec<SortField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct SortField {
+    pub source_id: i32,
+    pub transform: String,
+    pub direction: String,
+    pub null_order: String,
+}
+
+impl SortOrder {
+    /// The format wants the number 0 for no order, and only for that.
+    pub fn by(columns: &[&SchemaField]) -> Self {
+        let fields = columns.iter().map(|column| SortField {
+            source_id: column.id,
+            transform: "identity".to_owned(),
+            direction: "asc".to_owned(),
+            null_order: "nulls-first".to_owned(),
+        });
+        Self {
+            order_id: i32::from(!columns.is_empty()),
+            fields: fields.collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

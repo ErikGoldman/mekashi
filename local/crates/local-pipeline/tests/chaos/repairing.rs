@@ -7,10 +7,10 @@ use parsers::{STARTER_PARSERS, UnreadLogs, parser_tests, unread_logs_of};
 use serde_json::{Value, json};
 use siem_contracts::decisions::{RecordState, SourceCondition};
 use siem_contracts::identity::sha256;
-use siem_contracts::settings::find_record;
-use siem_contracts::{AlertKind, RawObjectRef, RawObjectStatus, SourceId, kv_keys};
+use siem_contracts::{AlertKind, RawObjectRef, SourceId};
 
 use crate::promotion::{USELESS, versions_of};
+use crate::retention::status_of;
 use crate::{MINUTE_MS, SOURCES, World, source};
 
 /// To the author. The reviewer gets at most as many.
@@ -125,8 +125,9 @@ async fn check_unread_files(world: &World, source_id: &SourceId) -> bool {
         if of != source_id || file.is_deleted || !file.is_announced {
             continue;
         }
-        let key = kv_keys::raw_object_status(source_id, path);
-        let status: RawObjectStatus = find_record(&*world.kv, &key).await.unwrap().unwrap();
+        let Some(status) = status_of(world, &file).await else {
+            continue;
+        };
         if status
             .record_states
             .states()

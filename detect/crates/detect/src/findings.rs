@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use siem_contracts::decisions::ProgramFailure;
-use siem_contracts::interfaces::{Kv, KvKey, Queue};
-use siem_contracts::settings::find_with_version;
+use siem_contracts::interfaces::{Kv, KvKey, KvRecord, Queue};
+use siem_contracts::settings::{find_with_version, read_record};
 use siem_contracts::{ErrorKind, InterfaceError, Signal, Timestamp, TraceId};
 use uuid::Uuid;
 
@@ -74,12 +74,27 @@ pub(crate) struct Note<T> {
 
 impl<T: Serialize + DeserializeOwned> Note<T> {
     pub async fn read(kv: &dyn Kv, key: &KvKey) -> Result<Self, InterfaceError> {
-        let found = find_with_version(kv, key).await?;
+        Ok(Self::of(find_with_version(kv, key).await?))
+    }
+
+    /// In the order of the keys. Only the sender of a damaged note has an error.
+    pub async fn read_all(
+        kv: &dyn Kv,
+        keys: &[KvKey],
+    ) -> Result<Vec<Result<Self, InterfaceError>>, InterfaceError> {
+        let records = kv.batch_get(keys).await?.into_iter();
+        let with_version = |record: KvRecord| Ok((read_record(&record)?, record.version));
+        Ok(records
+            .map(|record| Ok(Self::of(record.map(with_version).transpose()?)))
+            .collect())
+    }
+
+    fn of(found: Option<(Option<T>, String)>) -> Self {
         let (finding, version) = found.unzip();
-        Ok(Self {
+        Self {
             finding: finding.flatten(),
             version,
-        })
+        }
     }
 
     /// Fails with a conflict if another check changed the note.

@@ -1,14 +1,17 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use siem_contracts::BlobPath;
 use siem_contracts::batch::run_stage;
 use siem_contracts::decisions::{DecisionProgram, Detecting, LookCheck, StageProgram};
+use siem_contracts::detected_files::DetectedFiles;
 use siem_contracts::interfaces::{
     BlobStore, Clock, Disposition, Handler, Kv, Message, Queue, RunningCounts,
 };
 
-use crate::RuleBook;
 use crate::detect_services::DetectServices;
+use crate::look::read_committed;
+use crate::{KnownGroups, NotedGaps, RuleBook, WatchedArrivals};
 
 /// Applies the rules to each raw object whose events are in the table.
 ///
@@ -22,9 +25,12 @@ use crate::detect_services::DetectServices;
 pub struct Detector {
     /// Where the files of the tables are.
     pub table_files: Arc<dyn BlobStore>,
+    /// Says that nobody needs a file of these for detection any more.
+    pub detected: DetectedFiles,
     pub rules: RuleBook,
     /// How many events each group has.
     pub counts: Arc<dyn RunningCounts>,
+    pub known_groups: KnownGroups,
     /// The events themselves, by group.
     pub notes: Arc<dyn Kv>,
     /// Receives an [`Alert`](siem_contracts::Alert) for each mandatory alert. Read by the Console.
@@ -37,6 +43,10 @@ pub struct Detector {
     pub entity_rows: Arc<dyn Queue>,
     /// Receives a [`StageStat`](siem_contracts::StageStat) for every raw object. Read by Storage.
     pub stats: Arc<dyn Queue>,
+    /// Read by the [`SilenceChecker`](crate::SilenceChecker).
+    pub arrivals: WatchedArrivals,
+    /// Read by the [`LatenessChecker`](crate::LatenessChecker).
+    pub gaps: NotedGaps,
     pub clock: Arc<dyn Clock>,
     pub program: Arc<dyn StageProgram<Detecting>>,
     pub look_check: Arc<dyn DecisionProgram<LookCheck>>,
@@ -46,6 +56,21 @@ pub struct Detector {
 impl Handler for Detector {
     async fn handle(&self, messages: &[Message]) -> Disposition {
         let mut services = DetectServices::new(self, messages);
-        run_stage(&*self.program, &mut services, messages).await
+        let disposition = run_stage(&*self.program, &mut services, messages).await;
+        self.release_files(messages, &disposition).await;
+        disposition
+    }
+}
+
+impl Detector {
+    /// If this fails or never happens, the files only stay for some weeks longer.
+    async fn release_files(&self, messages: &[Message], disposition: &Disposition) {
+        let is_done = |message: &&Message| disposition.succeeded.contains(&message.message_id);
+        let done = messages.iter().filter(is_done).flat_map(read_committed);
+        let files = done.flat_map(|it| it.event_files);
+        let files: Vec<BlobPath> = files.map(|file| file.path).collect();
+        if let Err(error) = self.detected.note(&files).await {
+            tracing::warn!(%error, "nobody noted that some files are not needed any more");
+        }
     }
 }

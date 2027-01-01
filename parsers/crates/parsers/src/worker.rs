@@ -7,6 +7,7 @@ use siem_contracts::decisions::{Parsing, StageProgram};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::settings::find_record;
+use siem_contracts::table_parts::PerPart;
 use siem_contracts::{ActiveParser, EventSettings, Id, InterfaceError, SourceId, kv_keys};
 use storage::RowWriter;
 
@@ -26,8 +27,8 @@ pub struct ParseWorker {
     pub kv: Arc<dyn Kv>,
     pub blobs: Arc<dyn BlobStore>,
     pub rows: RowWriter,
-    /// Receives a [`ParsedBatch`](siem_contracts::ParsedBatch) for every raw object. Read by Storage.
-    pub parsed: Arc<dyn Queue>,
+    /// Receives a [`ParsedBatch`](siem_contracts::ParsedBatch) for every raw object of this part. Read by Storage.
+    pub parsed: PerPart<Arc<dyn Queue>>,
     /// Receives a [`StageStat`](siem_contracts::StageStat) for every raw object. Read by Storage.
     pub stats: Arc<dyn Queue>,
     pub marker: RecordMarker,

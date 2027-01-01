@@ -5,5 +5,6 @@
   "schema_version": 1,
   "sha256": "8c2aea79fa10604e6846b73c0d3cd21ddb261725380420be176c674e918a2168",
   "source_id": "google_workspace",
+  "table_part": 0,
   "trace_id": "c06c56c2a7792ec72cf680c066b4de93"
 }

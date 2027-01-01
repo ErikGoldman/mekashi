@@ -7,6 +7,7 @@ use parsers::{UnreadableRecord, give_up};
 use siem_contracts::decisions::RecordState;
 use siem_contracts::interfaces::{BlobStore, Clock, Kv};
 use siem_contracts::settings::find_record;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::test_editor;
 use siem_contracts::{Event, Id, RawObjectRef, RawObjectStatus, TableName, kv_keys};
 
@@ -29,19 +30,19 @@ pub async fn check_retention(world: &World, events: &[Event]) {
             record_ids.is_some_and(|it| it.contains(record_id.as_str()))
         };
         let may_be_given_up = |index| world.journal.raw_files.may_be_given_up(path, index);
+        let was_deleted = world.journal.raw_files.was_ever_deleted(path);
+        // A late message brought it back, and Ingest then stopped before it told anybody. Its events are from before the deletion.
+        let is_forgotten = was_deleted && !file.is_deleted && !file.is_announced;
         let is_there = world.blobs.get(path).await.is_ok();
         assert_eq!(is_there, !file.is_deleted, "{path:?}");
-        let noted = if file.is_deleted {
-            Vec::new()
-        } else {
-            noted(world, &file).await
-        };
+        let status = status_of(world, &file).await;
+        let noted = status.map_or_else(Vec::new, |status| status.record_states.states());
         for (index, record_id) in file.record_ids.iter().enumerate() {
             let is_right = match noted.get(index) {
-                None => file.is_deleted && (has_events(record_id) || may_be_given_up(index)),
+                None => was_deleted && (has_events(record_id) || may_be_given_up(index)),
                 Some(RecordState::Discarded) => may_be_given_up(index),
                 Some(RecordState::Parsed) => has_events(record_id),
-                Some(RecordState::Pending) => !has_events(record_id),
+                Some(RecordState::Pending) => !has_events(record_id) || is_forgotten,
             };
             assert!(is_right, "{path:?} {index}: {noted:?}");
         }
@@ -87,7 +88,8 @@ pub async fn give_up_a_log(kv: &dyn Kv, world: &World) {
 
 /// Which parser the failures of each raw object are from.
 fn stored_failures(world: &World) -> HashMap<String, u64> {
-    let commits = world.tables.history(TableName::ParseFailures).into_iter();
+    let parts = TablePart::all_of(TableName::ParseFailures).into_iter();
+    let commits = parts.flat_map(|part| world.tables.history(part));
     let newest = commits.flat_map(|commit| commit.items).map(|item| {
         let raw_object_id = item["raw_object_id"].as_str().unwrap().to_owned();
         (raw_object_id, item["promotion_seq"].as_u64().unwrap())
@@ -95,27 +97,23 @@ fn stored_failures(world: &World) -> HashMap<String, u64> {
     newest.collect()
 }
 
-async fn noted(world: &World, file: &RawFile) -> Vec<RecordState> {
+/// None if the file is deleted, and also if a late message brought it back while its status was not. `check_retention` makes
+/// sure that the table has its logs then.
+pub async fn status_of(world: &World, file: &RawFile) -> Option<RawObjectStatus> {
     let key = kv_keys::raw_object_status(&file.reference.source_id, &file.reference.path);
-    let status: Option<RawObjectStatus> = find_record(&*world.kv, &key).await.unwrap();
-    status.unwrap().record_states.states()
+    find_record(&*world.kv, &key).await.unwrap()
 }
 
-/// A repeated message can come after the file is deleted. Then a person gets it.
+/// A repeated message can come after the file is deleted. Then a person gets it, even if another message brings the file back
+/// later.
 pub fn check_unreadable_files(world: &World) -> HashSet<Id> {
-    let files = world.journal.raw_files.all();
-    let deleted: HashSet<Id> = files
-        .into_iter()
-        .filter(|file| file.is_deleted)
-        .map(|file| file.reference.raw_object_id)
-        .collect();
     let given_up = world.queues.announced.dead_letters().into_iter();
     given_up
         .map(|message| {
             let reference: RawObjectRef = serde_json::from_str(&message.body).unwrap();
-            let raw_object_id = reference.raw_object_id;
-            assert!(deleted.contains(&raw_object_id), "a message was given up");
-            raw_object_id
+            let was_deleted = world.journal.raw_files.was_ever_deleted(&reference.path);
+            assert!(was_deleted, "given up although it was there: {message:#?}");
+            reference.raw_object_id
         })
         .collect()
 }

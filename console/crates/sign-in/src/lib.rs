@@ -6,6 +6,7 @@
 
 mod access;
 mod accounts;
+mod audit;
 mod browsers;
 mod directory;
 mod error;

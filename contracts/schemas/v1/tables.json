@@ -4,6 +4,12 @@
       "type": "string",
       "enum": ["events", "parse_failures", "signals", "stage_stats", "cost_log", "value_index", "outdated_copies", "signal_entities", "group_reviews", "case_history"]
     },
+    "PartNumber": {
+      "description": "A table with very many rows is stored as several tables, because one table can have only one commit at a time. Readers put them together. Every table has part 0. The maximum can grow at any time, and nothing else says it.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 7
+    },
     "SignalEntity": {
       "description": "Row of signal_entities. Unique by signal_id, entity_type and entity_value.",
       "type": "object",

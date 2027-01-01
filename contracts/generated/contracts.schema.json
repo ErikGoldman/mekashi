@@ -173,6 +173,7 @@
         "schema_version",
         "trace_id",
         "table",
+        "table_part",
         "raw_object_id",
         "snapshot_id",
         "event_files",
@@ -188,10 +189,14 @@
         "table": {
           "$ref": "#/$defs/TableName"
         },
+        "table_part": {
+          "$ref": "#/$defs/PartNumber"
+        },
         "raw_object_id": {
           "$ref": "#/$defs/Id"
         },
         "snapshot_id": {
+          "description": "Of this part of the table.",
           "$ref": "#/$defs/SnapshotId"
         },
         "event_files": {
@@ -906,6 +911,10 @@
         "bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "day": {
+          "description": "The beginning of the day that all of its rows are about. Missing if the table is not split by day.",
+          "$ref": "#/$defs/Timestamp"
         }
       }
     },
@@ -1393,6 +1402,26 @@
         "description": "Any other OCSF attribute."
       }
     },
+    "OpenParts": {
+      "description": "Where the rows of raw objects go. An object belongs to the parts that were open when its newest log was received, so whoever stores it again, however late, chooses the same part. The scaler opens more parts when those that are open are not fast enough, and closes some when there is little to do. Readers look at all parts. Read by Ingest. Without it, only part 0 is open.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "changes"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "changes": {
+          "description": "The oldest first. Each was written some time before it counts, so that everybody knows of it by then. Those that no message can be about any more are left out.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PartsChange"
+          }
+        }
+      }
+    },
     "ParseFailure": {
       "description": "One record the parser could not turn into events. Written by Parsers.",
       "type": "object",
@@ -1468,6 +1497,7 @@
         "source_id",
         "raw_object_id",
         "raw_object_path",
+        "table_part",
         "parser_id",
         "promotion_seq",
         "event_files",
@@ -1491,6 +1521,10 @@
         },
         "raw_object_path": {
           "$ref": "#/$defs/BlobPath"
+        },
+        "table_part": {
+          "description": "That of the raw object.",
+          "$ref": "#/$defs/PartNumber"
         },
         "parser_id": {
           "$ref": "#/$defs/Id"
@@ -1658,6 +1692,28 @@
           "items": {
             "$ref": "#/$defs/ExpectedEvent"
           }
+        }
+      }
+    },
+    "PartNumber": {
+      "description": "A table with very many rows is stored as several tables, because one table can have only one commit at a time. Readers put them together. Every table has part 0. The maximum can grow at any time, and nothing else says it.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 7
+    },
+    "PartsChange": {
+      "type": "object",
+      "required": [
+        "since",
+        "last"
+      ],
+      "properties": {
+        "since": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "last": {
+          "description": "The parts from 0 to this one are open.",
+          "$ref": "#/$defs/PartNumber"
         }
       }
     },
@@ -1846,7 +1902,8 @@
         "path",
         "source_id",
         "record_count",
-        "sha256"
+        "sha256",
+        "table_part"
       ],
       "properties": {
         "schema_version": {
@@ -1871,6 +1928,10 @@
         "sha256": {
           "description": "Digest of the stored object's bytes, after framing and compression.",
           "$ref": "#/$defs/Sha256"
+        },
+        "table_part": {
+          "description": "Where the rows of this object go. It is the same each time that somebody stores the object, so that the rows of a newer parser find those that they replace.",
+          "$ref": "#/$defs/PartNumber"
         },
         "is_replay": {
           "description": "True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.",
@@ -2103,6 +2164,49 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 100
+    },
+    "SearchTask": {
+      "description": "A part of a search for a value in many files. Whoever does it copies the events that have one of the values into files that only this search reads. Written and read by Storage.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "search",
+        "number",
+        "until",
+        "having",
+        "files"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "search": {
+          "$ref": "#/$defs/Id"
+        },
+        "number": {
+          "description": "Each part of a search has another one.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "until": {
+          "description": "Afterwards nobody waits for it.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "having": {
+          "description": "An event is wanted if it has at least one of them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entity"
+          }
+        },
+        "files": {
+          "description": "Data files of the events.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
+          }
+        }
+      }
     },
     "SettingChange": {
       "description": "History of one change to a setting. Values are the whole setting record before and after.",
@@ -2587,6 +2691,7 @@
       "required": [
         "schema_version",
         "table",
+        "table_part",
         "replaced",
         "added"
       ],
@@ -2596,6 +2701,9 @@
         },
         "table": {
           "$ref": "#/$defs/TableName"
+        },
+        "table_part": {
+          "$ref": "#/$defs/PartNumber"
         },
         "replaced": {
           "type": "array",
@@ -2626,6 +2734,7 @@
         "schema_version",
         "kind",
         "table",
+        "table_part",
         "files"
       ],
       "properties": {
@@ -2638,6 +2747,10 @@
         "table": {
           "description": "The one that the files are in.",
           "$ref": "#/$defs/TableName"
+        },
+        "table_part": {
+          "description": "The part of the table that the files are in.",
+          "$ref": "#/$defs/PartNumber"
         },
         "files": {
           "type": "array",

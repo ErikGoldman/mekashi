@@ -5,6 +5,7 @@ use siem_contracts::decisions::{
     DecisionProgram, ProgramFailure, RawRetention, RetentionDecision, RetentionFacts,
 };
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, KvRecord};
+use siem_contracts::own_logs::OwnSource;
 use siem_contracts::settings::{all_records, find_record, setting_for_source};
 use siem_contracts::{
     ErrorKind, InterfaceError, RawObjectStatus, RawTtl, RawTtlSetting, Source, SourceId,
@@ -40,33 +41,29 @@ impl RawSweeper {
     /// Fails only if the list of sources cannot be read. Other failures are in the report.
     pub async fn sweep(&self) -> Result<SweepReport, InterfaceError> {
         let mut report = SweepReport::default();
-        let mut page = None;
-        loop {
-            let found = self
-                .kv
-                .query(kv_keys::SOURCES, "", page.as_deref(), PAGE_SIZE)
-                .await?;
-            for record in &found.records {
-                if let Err(error) = self.sweep_source(record, &mut report).await {
-                    tracing::warn!(%error, source_id = record.key.sort, "a source was not swept");
-                    report.failed += 1;
-                }
-            }
-            page = found.next_page;
-            if page.is_none() {
-                return Ok(report);
+        for source_id in self.source_ids().await? {
+            if let Err(error) = self.sweep_source(&source_id, &mut report).await {
+                tracing::warn!(%error, source_id = source_id.as_str(), "a source was not swept");
+                report.failed += 1;
             }
         }
+        Ok(report)
+    }
+
+    /// Those of this system itself have no record, because nobody outside may send to them.
+    async fn source_ids(&self) -> Result<Vec<SourceId>, InterfaceError> {
+        let sources: Vec<Source> = all_records(&*self.kv, kv_keys::SOURCES).await?;
+        let outside = sources.into_iter().map(|source| source.source_id);
+        Ok(outside.chain(OwnSource::ALL.map(OwnSource::id)).collect())
     }
 
     async fn sweep_source(
         &self,
-        source: &KvRecord,
+        source_id: &SourceId,
         report: &mut SweepReport,
     ) -> Result<(), SweepError> {
-        let source_id = parse::<Source>(source)?.source_id;
-        let ttl_days = self.ttl_days(&source_id).await?;
-        let partition = kv_keys::raw_object_statuses(&source_id);
+        let ttl_days = self.ttl_days(source_id).await?;
+        let partition = kv_keys::raw_object_statuses(source_id);
         let mut page = None;
         loop {
             let found = self
@@ -99,9 +96,8 @@ impl RawSweeper {
 
     /// What the next sweep would delete if this were the setting. It changes nothing.
     pub async fn preview(&self, setting: &RawTtlSetting) -> Result<SweepPreview, InterfaceError> {
-        let sources: Vec<Source> = all_records(&*self.kv, kv_keys::SOURCES).await?;
         let mut preview = SweepPreview::default();
-        for Source { source_id, .. } in sources {
+        for source_id in self.source_ids().await? {
             if !self.applies_to(setting, &source_id).await? {
                 continue;
             }

@@ -9,7 +9,7 @@ use aws_adapters::{DynamoKv, QueueSettings, S3BlobStore, SecretsManager, SqsQueu
 use aws_config::SdkConfig;
 use budget::CostRecorder;
 use decision_programs::ProgramClient;
-use detect::{QueriedEvents, starter_rules};
+use detect::{NotedGaps, QueriedEvents, starter_rules};
 use ingest::{Endpoint, UploadMemory};
 use pipeline::{
     Job, Jobs, PROGRAM_TIME_LIMIT, PaidChanges, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
@@ -17,7 +17,10 @@ use pipeline::{
 };
 use siem_contracts::interfaces::Queue;
 use siem_contracts::{Microusd, Result, SystemClock};
-use storage::{DuckDbEngine, RowWriter, StoragePlace, TableTurns, WorkerSettings};
+use storage::{
+    DuckDbEngine, LARGE_SEARCH_BYTES, RowWriter, SEARCH_TASK_BYTES, SharedSearches, StoragePlace,
+    TableTurns, WorkerSettings,
+};
 use webhooks::HttpWebhooks;
 
 mod new_source;
@@ -88,8 +91,10 @@ impl AwsPipeline {
         let queues = find_queues(places, config).await?;
         let blobs = Arc::new(places.blobs(config));
         let place = tables_in(config, &places.bucket);
+        let clock = Arc::new(SystemClock);
         let rows = RowWriter {
             files: place.files.clone(),
+            clock: clock.clone(),
         };
         let tables = Arc::new(iceberg_tables(place, &settings.programs));
         let worker = WorkerSettings {
@@ -98,12 +103,21 @@ impl AwsPipeline {
             time_limit: STORAGE_TIME_LIMIT,
         };
         let route = ProgramClient::of_decision(&settings.programs, PROGRAM_TIME_LIMIT);
-        let query_engine = Arc::new(DuckDbEngine::new(worker, tables.clone(), Arc::new(route)));
+        let query_engine = Arc::new(DuckDbEngine::new(
+            worker,
+            tables.clone(),
+            Arc::new(route),
+            SharedSearches {
+                tasks: queues.search_tasks.clone(),
+                clock: clock.clone(),
+                least_bytes: LARGE_SEARCH_BYTES,
+                task_bytes: SEARCH_TASK_BYTES,
+            },
+        ));
         let stored = Arc::new(QueriedEvents {
             engine: query_engine.clone(),
             max_cost: Microusd::from(0),
         });
-        let clock = Arc::new(SystemClock);
         let counts = Arc::new(PaidChanges::new(
             Arc::new(DynamoKv {
                 client: aws_sdk_dynamodb::Client::new(config),
@@ -116,20 +130,20 @@ impl AwsPipeline {
             }),
             settings.microusd_per_million_counts,
         ));
+        let kv = Arc::new(places.kv(config));
         let seams = Seams {
-            kv: Arc::new(places.kv(config)),
+            kv: kv.clone(),
             counts: counts.clone(),
             group_notes: counts,
             blobs,
-            clock,
+            clock: clock.clone(),
             tables: tables.clone(),
             rows,
             table_turns: TableTurns::default(),
             events: stored.clone(),
-            arrivals: stored.clone(),
             weak_signals: stored.clone(),
-            volumes: stored.clone(),
-            gaps: stored,
+            volumes: stored,
+            gaps: Arc::new(NotedGaps::new(kv.clone(), clock)),
             queries: query_engine.clone(),
             queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
             secrets: Arc::new(SecretsManager {

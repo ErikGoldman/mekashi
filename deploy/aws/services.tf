@@ -5,7 +5,7 @@ locals {
   many = 5000
 
   # Where those who have rows put the files of the tables. Only whoever changes the tables can make them visible.
-  finished_files = ["tables/siem/events/data", "tables/siem/parse_failures/data"]
+  finished_files = ["tables/siem/events*/data", "tables/siem/parse_failures*/data"]
 
   # Each service has an identity of its own. Stages and jobs share a service if they need nearly the same rights.
   # `takes` and `sends` are queues, `reads`, `writes` and `deletes` are folders in the bucket, and `secrets` are the
@@ -14,7 +14,7 @@ locals {
   # its own with the rights of the service, by how often that happens. So they need no service that is always there.
   # `most` is how many copies a service can have if there is much work. Without work it has none. A service without `most` always has
   # `count` copies. What the others cost while they run counts for the `budget`.
-  services = {
+  services = merge(local.services_of_parts, {
     # Faces the internet.
     receive = {
       stages = [], jobs = [], checks = {}, count = 2, most = null, cpu = 256, memory = 1024
@@ -24,19 +24,22 @@ locals {
     collect = {
       budget = "ingest"
       stages = ["batcher", "record-marker"], jobs = []
-      checks = { "1 hour" = ["sweep-raw-files", "sweep-inbox"] }
-      most   = local.many, cpu = 1024, memory = 2048
-      takes  = ["accepted", "stored"], sends = ["parse", "stats"]
-      reads  = ["inbox", "raw"], writes = ["raw"], deletes = ["inbox", "raw"], tables = "none", secrets = []
+      checks = {
+        "10 minutes" = ["send-own-logs"]
+        "1 hour"     = ["sweep-raw-files", "sweep-inbox"]
+      }
+      most  = local.many, cpu = 1024, memory = 2048
+      takes = ["accepted", "stored"], sends = ["accepted", "parse", "stats"]
+      reads = ["inbox", "raw"], writes = ["inbox", "raw"], deletes = ["inbox", "raw"], tables = "none", secrets = []
     }
     # Runs parsers that an AI wrote.
     parse = {
       budget = "parse"
       stages = ["parse-worker"], jobs = [], checks = {}, most = local.many, cpu = 1024, memory = 4096
-      takes  = ["parse"], sends = ["parsed", "stats"]
+      takes  = ["parse"], sends = concat(["parsed", "stats"], local.queues_of_parts["parsed"])
       reads  = ["raw"], writes = local.finished_files, deletes = [], tables = "none", secrets = []
     }
-    # The only one that changes the tables.
+    # The only one that changes the first part of the tables, and those without parts.
     store = {
       budget = "store"
       stages = [
@@ -44,7 +47,7 @@ locals {
         "case-committer", "cost-committer", "stat-committer", "tidy-committer",
       ]
       jobs   = ["tidy-tables"]
-      checks = { "1 hour" = ["list-outdated-copies"] }
+      checks = { "1 hour" = ["list-outdated-copies"], "1 day" = ["sweep-replaced-files", "sweep-tables"] }
       # A table can have only one commit at a time.
       most  = 1, cpu = 2048, memory = 4096
       takes = ["parsed", "failures", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows", "stats", "tidied"]
@@ -55,7 +58,7 @@ locals {
     tidy = {
       budget = "store"
       stages = ["tidy-worker"], jobs = [], checks = {}, most = local.many, cpu = 1024, memory = 4096
-      takes  = ["tidy_tasks"], sends = ["tidied"]
+      takes  = ["tidy_tasks"], sends = concat(["tidied"], local.queues_of_parts["tidied"])
       reads  = ["tables"], writes = ["tables/siem/*/data"], deletes = [], tables = "none", secrets = []
     }
     detect = {
@@ -83,8 +86,15 @@ locals {
       budget = "investigate"
       stages = [], jobs = ["review-groups", "investigate", "repair-parsers"], checks = {}
       most   = 1, cpu = 1024, memory = 4096
-      takes  = [], sends = ["group_reviews", "escalations", "case_history", "alerts", "costs", "parse"]
-      reads  = ["raw", "reports"], writes = ["reports"], deletes = [], tables = "read", secrets = ["model-"]
+      takes  = [], sends = ["group_reviews", "escalations", "case_history", "alerts", "costs", "parse", "search_tasks"]
+      reads  = ["raw", "reports", "tmp/searches"], writes = ["reports"], deletes = [], tables = "read", secrets = ["model-"]
+    }
+    # Each copy does a part of a search that is too large for one process.
+    search = {
+      budget = "investigate"
+      stages = ["searcher"], jobs = [], checks = {}, most = local.many, cpu = 1024, memory = 4096
+      takes  = ["search_tasks"], sends = []
+      reads  = ["tables"], writes = ["tmp/searches"], deletes = [], tables = "none", secrets = []
     }
     # Posts to addresses that people chose.
     alert = {
@@ -98,6 +108,20 @@ locals {
       stages = [], jobs = [], checks = {}, count = 1, most = null, cpu = 256, memory = 512
       takes  = [], sends = ["costs"]
       reads  = [], writes = [], deletes = [], tables = "none", secrets = []
+    }
+  })
+
+  # Each does for a later part of the tables what `store` does for the first one. They only run while there is so much work
+  # that `scale` opened their parts.
+  services_of_parts = {
+    for part in local.later_parts : "store-${part}" => {
+      budget = "store"
+      stages = ["event-committer-${part}", "failure-committer-${part}", "tidy-committer-${part}"]
+      jobs   = ["tidy-tables-${part}"], checks = {}
+      most   = 1, cpu = 2048, memory = 4096
+      takes  = ["parsed_${part}", "failures_${part}", "tidied_${part}"]
+      sends  = ["committed", "stored", "failures_${part}", "tidy_tasks", "tidied_${part}"]
+      reads  = [], writes = [], deletes = [], tables = "write", secrets = []
     }
   }
 

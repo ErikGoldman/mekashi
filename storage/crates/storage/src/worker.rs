@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use siem_contracts::{Entity, ErrorKind, InterfaceError, QueryPage, Result};
+use siem_contracts::{ErrorKind, InterfaceError, QueryPage, Result, TableName};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
@@ -43,7 +43,7 @@ impl StoragePlace {
 /// What a query can read of one table.
 #[derive(Debug, Serialize)]
 pub(crate) struct QueriedTable {
-    pub name: &'static str,
+    pub name: TableName,
     /// The names and the SQL types.
     pub columns: Vec<(String, String)>,
     /// The paths of the files.
@@ -96,17 +96,6 @@ impl Worker {
             "tables": tables,
         }))
         .await
-    }
-
-    /// For each file that the value index has, whether an event in it has one of the values. `index` has the paths of
-    /// the index itself.
-    pub async fn look_up(
-        &mut self,
-        values: &[Entity],
-        index: &[&str],
-    ) -> Result<Vec<(String, bool)>> {
-        self.ask(&json!({ "operation": "look_up", "values": values, "index": index }))
-            .await
     }
 
     /// All outdated copies of some events. Only events are there for which the table of these copies says something

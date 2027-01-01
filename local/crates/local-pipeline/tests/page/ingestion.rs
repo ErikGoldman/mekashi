@@ -1,10 +1,12 @@
 //! What people set about the events of a source, and what they see when its times are wrong.
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
-use detect::{ArrivalGaps, QueriedEvents, SenderGaps};
+use detect::{ArrivalGaps, NotedGaps, SenderGaps};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::Clock;
-use siem_contracts::{Event, Microusd, SourceScope, SystemClock, Timestamp, kv_keys};
+use siem_contracts::{Event, SourceScope, SystemClock, Timestamp, kv_keys};
 
 use crate::Page;
 
@@ -129,6 +131,13 @@ async fn store(page: &Page, arrivals: &[Arrival]) {
     page.store_events("arrivals", &events).await;
 }
 
+async fn gaps_since(page: &Page, hours_ago: i64) -> Vec<SenderGaps> {
+    let kv = page.pipeline.kv.clone();
+    let noted = NotedGaps::new(kv, Arc::new(SystemClock));
+    let since = time(now_ms() - hours_ago * HOUR_MS);
+    noted.gaps(&since).await.unwrap()
+}
+
 fn arrivals_of(machine: &'static str, gaps: [i64; 3]) -> [Arrival; 3] {
     let mut hours_ago = 3;
     gaps.map(|gap_minutes| {
@@ -155,16 +164,7 @@ async fn the_gap_of_the_newest_log_of_each_hour_is_found() {
         gap_minutes: 0,
     });
     store(&page, &arrivals).await;
-    let stored = QueriedEvents {
-        engine: page.pipeline.query_engine.clone(),
-        max_cost: Microusd::from(0),
-    };
-    let trace_id = "0".repeat(32).parse().unwrap();
-    let days_ago = |days: i64| time(now_ms() - days * 24 * HOUR_MS);
-    let found = stored
-        .gaps(&days_ago(3), &days_ago(10), &trace_id)
-        .await
-        .unwrap();
+    let found = gaps_since(&page, 3 * 24).await;
     let minutes = |sender: &SenderGaps| -> Vec<i64> {
         let gaps = sender.hours.iter();
         gaps.map(|hour| hour.gap_ms as i64 / MINUTE_MS).collect()
@@ -221,13 +221,7 @@ async fn the_time_in_the_log_counts_even_if_people_use_the_time_of_arrival() {
     let log = format!("<13>1 {} slow app - - - x", written.as_str());
     page.send(log.into()).await;
     page.finish().await;
-    let stored = QueriedEvents {
-        engine: page.pipeline.query_engine.clone(),
-        max_cost: Microusd::from(0),
-    };
-    let since = time(now_ms() - 24 * HOUR_MS);
-    let trace_id = "0".repeat(32).parse().unwrap();
-    let found = stored.gaps(&since, &since, &trace_id).await.unwrap();
+    let found = gaps_since(&page, 24).await;
     assert_eq!(found[1].machine.as_ref().unwrap().as_str(), "slow");
     assert!(found[1].hours[0].gap_ms as i64 >= 5 * HOUR_MS);
 }

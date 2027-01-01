@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use budget::{CostRecorder, budgets, save_budget};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::Budget;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{AlertKind, BudgetScope, Microusd, TableName};
 
 use crate::World;
@@ -46,7 +47,7 @@ pub async fn pay(recorder: &CostRecorder, journal: &PaymentJournal) {
 
 /// A cost can count twice if a counter was stopped, which only makes an alert early.
 pub async fn check_spending(world: &World) {
-    let rows = world.tables.rows(TableName::CostLog);
+    let rows = world.tables.rows(TablePart::first_of(TableName::CostLog));
     let ids: BTreeSet<&str> = rows
         .iter()
         .map(|row| row["cost_id"].as_str().unwrap())

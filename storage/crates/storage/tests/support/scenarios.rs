@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use futures::future::join_all;
 use serde_json::{Value, json};
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{ErrorKind, SnapshotId, TableName};
 use storage::{Commit, IcebergTables, ListedCommits, Tables, TidyPlan};
 
 use super::{Place, TestTables, empty_commit, event, events_commit, field, replacing, sorted};
 
-pub const EVENTS: TableName = TableName::Events;
+pub const EVENTS: TablePart = TablePart::first_of(TableName::Events);
 
 /// Makes a test of each. `$place` makes a new place.
 #[macro_export]
@@ -111,24 +112,28 @@ pub async fn fill(here: &TestTables, count: usize) {
     }
 }
 
-/// The addresses in each row of the value index. All of them are of January 15.
+/// The addresses that the value index has for each file. All of them are of January 15.
 pub async fn indexed(place: &dyn Place) -> Vec<Vec<String>> {
     let seen = place.read_with_others("value_index").await;
-    let rows = seen["rows"].as_array().unwrap().iter().map(|row| {
-        let path = row["data_file"].as_str().unwrap();
-        assert!(!path.starts_with("file://") && path.contains("/tables/siem/events/data/"));
+    let mut by_file = BTreeMap::<i64, Vec<String>>::new();
+    for row in seen["rows"].as_array().unwrap() {
         assert!(
             row["day"].as_str().unwrap().starts_with("2026-01-15"),
             "{row}"
         );
-        let values = row["indexed_values"].as_array().unwrap().iter();
-        values
-            .map(|value| value["value"].as_str().unwrap().to_owned())
-            .collect()
-    });
-    let mut rows: Vec<_> = rows.collect();
-    rows.sort();
-    rows
+        let values = by_file.entry(row["file_number"].as_i64().unwrap());
+        let values = values.or_default();
+        match row["data_file"].as_str() {
+            Some(path) => {
+                assert!(!path.starts_with("file://") && path.contains("/tables/siem/events/data/"));
+            }
+            None => values.push(row["value"].as_str().unwrap().to_owned()),
+        }
+    }
+    let mut files: Vec<_> = by_file.into_values().collect();
+    files.iter_mut().for_each(|values| values.sort());
+    files.sort();
+    files
 }
 
 pub async fn a_commit_is_visible_and_records_its_items(place: &dyn Place) {
@@ -284,7 +289,7 @@ pub async fn both_libraries_can_continue_a_table_of_the_other(place: &dyn Place)
     for unchanged in ["schema", "partition", "properties"] {
         assert_eq!(seen[unchanged], earlier[unchanged]);
     }
-    assert_eq!(here.file_count(EVENTS).await, 3);
+    assert_eq!(here.file_count(TableName::Events).await, 3);
 }
 
 pub async fn racing_workers_add_each_version_once_and_never_an_older_one(place: &dyn Place) {
@@ -371,10 +376,10 @@ pub async fn a_merge_keeps_every_row_and_the_days_apart(place: &dyn Place) {
     fill(&here, 1).await;
     let before = place.read_with_others("events").await;
     let commits = listed(&here.tables).await.commits;
-    assert_eq!(here.file_count(EVENTS).await, 20);
+    assert_eq!(here.file_count(TableName::Events).await, 20);
     assert_eq!(here.tidying.tidy().await.merged, 20);
     assert_eq!(here.tidying.tidy().await.merged, 0);
-    assert_eq!(here.file_count(EVENTS).await, 2);
+    assert_eq!(here.file_count(TableName::Events).await, 2);
     let after = place.read_with_others("events").await;
     assert_eq!(sorted(&after["rows"]), sorted(&before["rows"]));
     assert_eq!(listed(&here.tables).await.commits, commits);

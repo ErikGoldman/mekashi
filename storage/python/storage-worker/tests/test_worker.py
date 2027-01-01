@@ -61,15 +61,6 @@ class Events:
         ]
         self.files.append(self._write(pa.Table.from_pylist(rows, _SCHEMA)))
 
-    def add_index(self, ips: dict[str, list[str]]) -> str:
-        """`ips` has the addresses in each file. Returns the path of the new file."""
-        rows = [
-            {"data_file": file, "indexed_values": [{"type": "ip", "value": ip} for ip in found]}
-            for file, found in ips.items()
-        ]
-        schema = pa.schema([("data_file", pa.string()), ("indexed_values", pa.list_(_VALUE))])
-        return self._write(pa.Table.from_pylist(rows, schema))
-
     def _write(self, rows: pa.Table) -> str:
         self._written += 1
         path = f"{self._root}/{self._written}.parquet"
@@ -205,18 +196,6 @@ def test_a_window_has_its_start_and_not_its_end(events: Events) -> None:
     for sql in (COUNT, "SELECT count(*) FROM stored_events", listed):
         assert events.query(sql, window={"start": time, "end": later}) == [[1]]
         assert events.query(sql, window={"start": earlier, "end": time}) == [[0]]
-
-
-def test_the_index_knows_which_files_have_a_value(events: Events) -> None:
-    index = [events.add_index({"a": ["b", "it's"], "c": []}), events.add_index({"d": ["b"]})]
-    for ip, known in {
-        "it's": [("a", True), ("c", False), ("d", False)],
-        "it": [("a", False), ("c", False), ("d", False)],
-        "b": [("a", True), ("c", False), ("d", True)],
-    }.items():
-        values = [{"type": "ip", "value": ip}, {"type": "ip", "value": "nobody"}]
-        answer = events.ask("look_up", values=values, index=index)["answer"]
-        assert sorted(answer) == known
 
 
 def test_an_unknown_request_is_an_error() -> None:

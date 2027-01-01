@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It says when a replaced file of events may be deleted.
+rattle_library(
+    name = "replaced_files",
+    deps = ["@rattle//library/std"],
+)

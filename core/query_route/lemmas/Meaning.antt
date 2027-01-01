@@ -56,3 +56,39 @@ nothing_is_missed is_about (suc (suc _) ∷ states) (rows ∷ rest) (_, others) 
 
 pub a_file_outside_the_index_is_read : is_read 0 ≡ true
 a_file_outside_the_index_is_read = refl
+
+-- ---- A large search, which reads copies of the rows that it is about
+
+both_or_neither : {Row : Type 0} (keeps : Bool) (row : Row) (left right both : List Row)
+    → left ++ right ≡ both
+    → cond keeps (row ∷ left) left ++ right ≡ cond keeps (row ∷ both) both
+both_or_neither true row left right both same = grind (same)
+both_or_neither false row left right both same = same
+
+rows_about_both : {Row : Type 0} (is_about : Row → Bool) (left right : List Row)
+    → rows_about is_about (left ++ right) ≡ rows_about is_about left ++ rows_about is_about right
+rows_about_both _ [] _ = refl
+rows_about_both is_about (row ∷ left) right =
+    sym (both_or_neither (is_about row) row (rows_about is_about left) (rows_about is_about right)
+        (rows_about is_about (left ++ right)) (sym (rows_about_both is_about left right)))
+
+kept_again : {Row : Type 0} (is_about : Row → Bool) (row : Row) (rest : List Row) (keeps : Bool)
+    → is_about row ≡ keeps
+    → rows_about is_about rest ≡ rest
+    → rows_about is_about (cond keeps (row ∷ rest) rest) ≡ cond keeps (row ∷ rest) rest
+kept_again is_about row rest true is_kept same = grind (is_kept, same)
+kept_again is_about row rest false _ same = same
+
+copied_rows_stay : {Row : Type 0} (is_about : Row → Bool) (rows : List Row)
+    → rows_about is_about (rows_about is_about rows) ≡ rows_about is_about rows
+copied_rows_stay _ [] = refl
+copied_rows_stay is_about (row ∷ rest) =
+    kept_again is_about row (rows_about is_about rest) (is_about row) refl (copied_rows_stay is_about rest)
+
+-- V48. The searchers copy what `find_in_all` finds, and the query then looks for the same in the copies.
+pub the_copies_are_enough : {Row : Type 0} (is_about : Row → Bool) (files : List (List Row))
+    → rows_about is_about (find_in_all is_about files) ≡ find_in_all is_about files
+the_copies_are_enough _ [] = refl
+the_copies_are_enough is_about (rows ∷ rest) =
+    grind (rows_about_both is_about (rows_about is_about rows) (find_in_all is_about rest),
+        copied_rows_stay is_about rows, the_copies_are_enough is_about rest)

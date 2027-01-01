@@ -299,6 +299,8 @@ impl OidcProvider {
         let scim = self.setting.scim.as_ref()?;
         Some(Directory {
             kv: self.kv.clone(),
+            clock: self.clock.clone(),
+            provider_id: self.setting.provider_id.to_string(),
             id: scim.directory_id.clone(),
         })
     }

@@ -167,18 +167,6 @@ Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starti
 """
 
 
-class FinishedFile(ContractModel):
-    """
-    A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
-    """
-
-    path: BlobPath
-    """
-    Below the root of the storage of the tables.
-    """
-    bytes: Annotated[int, Field(ge=0)]
-
-
 class GroupField(ContractModel):
     field: FieldPath
     entity_type: EntityType
@@ -323,6 +311,12 @@ class ParserReview(ContractModel):
     """
     It can repeat parts of a log.
     """
+
+
+type PartNumber = Annotated[int, Field(ge=0, le=7)]
+"""
+A table with very many rows is stored as several tables, because one table can have only one commit at a time. Readers put them together. Every table has part 0. The maximum can grow at any time, and nothing else says it.
+"""
 
 
 class Priority(StrEnum):
@@ -571,17 +565,6 @@ class TaskAssignment(ContractModel):
     """
 
 
-class TidiedFiles(ContractModel):
-    """
-    Files that are ready to take the place of others. Written and read by Storage.
-    """
-
-    schema_version: SchemaVersion
-    table: TableName
-    replaced: list[FinishedFile]
-    added: list[FinishedFile]
-
-
 class TidyKind(StrEnum):
     """
     merge: one file with the same rows takes the place of these. index_values: the value index learns what is in these files of events.
@@ -589,20 +572,6 @@ class TidyKind(StrEnum):
 
     merge = 'merge'
     index_values = 'index_values'
-
-
-class TidyTask(ContractModel):
-    """
-    Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.
-    """
-
-    schema_version: SchemaVersion
-    kind: TidyKind
-    table: TableName
-    """
-    The one that the files are in.
-    """
-    files: list[FinishedFile]
 
 
 type Timestamp = Annotated[
@@ -690,23 +659,6 @@ class AlertChannel(ContractModel):
     Name of the secret sent as the Authorization header. Absent when the URL is enough.
     """
     payload: AlertPayload
-
-
-class BatchCommitted(ContractModel):
-    """
-    One raw object's rows are visible in a table. Written by Storage.
-    """
-
-    schema_version: SchemaVersion
-    trace_id: TraceId
-    table: TableName
-    raw_object_id: Id
-    snapshot_id: SnapshotId
-    event_files: list[FinishedFile]
-    """
-    The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
-    """
-    is_replay: bool
 
 
 class StageBudget(ContractModel):
@@ -895,6 +847,22 @@ class ExpectedSender(ContractModel):
     """
 
 
+class FinishedFile(ContractModel):
+    """
+    A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
+    """
+
+    path: BlobPath
+    """
+    Below the root of the storage of the tables.
+    """
+    bytes: Annotated[int, Field(ge=0)]
+    day: Timestamp | None = None
+    """
+    The beginning of the day that all of its rows are about. Missing if the table is not split by day.
+    """
+
+
 class GroupFieldsSetting(ContractModel):
     """
     Fields copied into entities. A source's list replaces the global list.
@@ -1069,6 +1037,10 @@ class ParsedBatch(ContractModel):
     source_id: SourceId
     raw_object_id: Id
     raw_object_path: BlobPath
+    table_part: PartNumber
+    """
+    That of the raw object.
+    """
     parser_id: Id
     promotion_seq: Annotated[int, Field(ge=0)]
     """
@@ -1101,6 +1073,14 @@ class ParserAcceptanceSetting(ContractModel):
     automatic_from: AutomaticFrom
 
 
+class PartsChange(ContractModel):
+    since: Timestamp
+    last: PartNumber
+    """
+    The parts from 0 to this one are open.
+    """
+
+
 class RawObjectRef(ContractModel):
     """
     Points to one immutable batch of envelopes under raw/. Written by Ingest.
@@ -1115,6 +1095,10 @@ class RawObjectRef(ContractModel):
     sha256: Sha256
     """
     Digest of the stored object's bytes, after framing and compression.
+    """
+    table_part: PartNumber
+    """
+    Where the rows of this object go. It is the same each time that somebody stores the object, so that the rows of a newer parser find those that they replace.
     """
     is_replay: bool | None = None
     """
@@ -1175,6 +1159,31 @@ class RegisteredModel(ContractModel):
     may_receive_log_content: bool
     """
     New models start with false.
+    """
+
+
+class SearchTask(ContractModel):
+    """
+    A part of a search for a value in many files. Whoever does it copies the events that have one of the values into files that only this search reads. Written and read by Storage.
+    """
+
+    schema_version: SchemaVersion
+    search: Id
+    number: Annotated[int, Field(ge=0)]
+    """
+    Each part of a search has another one.
+    """
+    until: Timestamp
+    """
+    Afterwards nobody waits for it.
+    """
+    having: list[Entity]
+    """
+    An event is wanted if it has at least one of them.
+    """
+    files: list[FinishedFile]
+    """
+    Data files of the events.
     """
 
 
@@ -1246,6 +1255,36 @@ class SpendContext(ContractModel):
     """
 
 
+class TidiedFiles(ContractModel):
+    """
+    Files that are ready to take the place of others. Written and read by Storage.
+    """
+
+    schema_version: SchemaVersion
+    table: TableName
+    table_part: PartNumber
+    replaced: list[FinishedFile]
+    added: list[FinishedFile]
+
+
+class TidyTask(ContractModel):
+    """
+    Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.
+    """
+
+    schema_version: SchemaVersion
+    kind: TidyKind
+    table: TableName
+    """
+    The one that the files are in.
+    """
+    table_part: PartNumber
+    """
+    The part of the table that the files are in.
+    """
+    files: list[FinishedFile]
+
+
 class TimeWindow(ContractModel):
     """
     Includes start, excludes end.
@@ -1310,6 +1349,27 @@ class ActiveParser(ContractModel):
     """
     True if a model wrote the program to repair the one before it.
     """
+
+
+class BatchCommitted(ContractModel):
+    """
+    One raw object's rows are visible in a table. Written by Storage.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    table: TableName
+    table_part: PartNumber
+    raw_object_id: Id
+    snapshot_id: SnapshotId
+    """
+    Of this part of the table.
+    """
+    event_files: list[FinishedFile]
+    """
+    The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
+    """
+    is_replay: bool
 
 
 class CaseRequest(ContractModel):
@@ -1398,6 +1458,18 @@ class ModelRequest(ContractModel):
     not_by: NonEmptyText | None = None
     """
     The model_id of a model that may not answer, because it wrote what this call reviews.
+    """
+
+
+class OpenParts(ContractModel):
+    """
+    Where the rows of raw objects go. An object belongs to the parts that were open when its newest log was received, so whoever stores it again, however late, chooses the same part. The scaler opens more parts when those that are open are not fast enough, and closes some when there is little to do. Readers look at all parts. Read by Ingest. Without it, only part 0 is open.
+    """
+
+    schema_version: SchemaVersion
+    changes: list[PartsChange]
+    """
+    The oldest first. Each was written some time before it counts, so that everybody knows of it by then. Those that no message can be about any more are left out.
     """
 
 

@@ -43,6 +43,11 @@ impl TableFiles {
         format!("{}tables/siem/{table}", self.root)
     }
 
+    /// The beginning of the paths of all files of a table, and of no others.
+    pub fn folder(&self, table: &str) -> String {
+        format!("tables/siem/{table}/")
+    }
+
     pub fn address(&self, path: &BlobPath) -> String {
         format!("{}{}", self.root, path.as_str())
     }

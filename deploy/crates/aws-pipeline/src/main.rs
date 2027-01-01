@@ -1,15 +1,17 @@
 use std::error::Error;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use aws_pipeline::{
     AwsPipeline, AwsSettings, Places, ScaleSettings, Stopping, new_source, receive, scale,
 };
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use decision_programs::check_host;
 use parsers::run_in_sandbox;
-use pipeline::{Job, PROGRAM_TIME_LIMIT, Stage};
+use pipeline::{Job, PROGRAM_TIME_LIMIT, Stage, log_to_stderr_and_hear_alarms};
 use siem_contracts::{NonEmptyText, SourceId};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -27,10 +29,10 @@ enum Part {
         #[command(flatten)]
         settings: Box<AwsSettings>,
         /// Takes its work from a queue. Can be repeated.
-        #[arg(long = "stage")]
+        #[arg(long = "stage", value_parser = one_of(Stage::all(), Stage::name))]
         stages: Vec<Stage>,
         /// Runs by the clock. Can be repeated.
-        #[arg(long = "job")]
+        #[arg(long = "job", value_parser = one_of(Job::all(), Job::name))]
         jobs: Vec<Job>,
     },
     /// Does jobs once and ends, for a schedule. It fails if one of them does.
@@ -38,7 +40,7 @@ enum Part {
         #[command(flatten)]
         settings: Box<AwsSettings>,
         /// Can be repeated.
-        #[arg(long = "job", required = true)]
+        #[arg(long = "job", required = true, value_parser = one_of(Job::all(), Job::name))]
         jobs: Vec<Job>,
     },
     /// Takes logs over HTTP until the process is asked to stop. Needs a load balancer before it that speaks HTTPS.
@@ -67,6 +69,18 @@ enum Part {
     ParserSandbox,
 }
 
+/// So that the help lists them.
+fn one_of<T: Copy + FromStr + Send + Sync + 'static>(
+    all: Vec<T>,
+    name: fn(T) -> String,
+) -> impl TypedValueParser<Value = T>
+where
+    T::Err: Into<Box<dyn Error + Send + Sync>>,
+{
+    let names = PossibleValuesParser::new(all.into_iter().map(name));
+    names.try_map(|name| name.parse())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     match Arguments::parse().part {
         // Before there is a second thread, because only the calling one gives up its rights.
@@ -81,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             settings,
             stages,
             jobs,
-        } if stages.is_empty() && jobs.is_empty() => run(&settings, &Stage::ALL, &Job::ALL),
+        } if stages.is_empty() && jobs.is_empty() => run(&settings, &Stage::all(), &Job::all()),
         Part::Run {
             settings,
             stages,
@@ -121,9 +135,10 @@ async fn receive_at(places: &Places, address: SocketAddr) -> Result<(), Box<dyn 
 
 #[tokio::main]
 async fn run(settings: &AwsSettings, stages: &[Stage], jobs: &[Job]) -> Result<(), Box<dyn Error>> {
-    log_to_stderr();
+    let recorder = log_to_stderr_and_hear_alarms();
     let stopping = Stopping::when_asked()?;
     let pipeline = open(settings).await?;
+    tokio::spawn(recorder.keep_recording(pipeline.seams.kv.clone()));
     let mut running = JoinSet::new();
     for stage in stages {
         running.spawn(pipeline.clone().keep_running(*stage, stopping.clone()));
@@ -140,7 +155,7 @@ async fn run(settings: &AwsSettings, stages: &[Stage], jobs: &[Job]) -> Result<(
 
 #[tokio::main]
 async fn do_once(settings: &AwsSettings, jobs: Vec<Job>) -> Result<(), Box<dyn Error>> {
-    log_to_stderr();
+    let recorder = log_to_stderr_and_hear_alarms();
     let stopping = Stopping::when_asked()?;
     let pipeline = open(settings).await?;
     let mut failed = Vec::new();
@@ -149,6 +164,9 @@ async fn do_once(settings: &AwsSettings, jobs: Vec<Job>) -> Result<(), Box<dyn E
             failed.push(job);
         }
     }
+    recorder
+        .record_what_was_heard(pipeline.seams.kv.clone())
+        .await;
     match failed.is_empty() {
         true => Ok(()),
         false => Err(format!("these jobs failed: {failed:?}").into()),

@@ -7,6 +7,7 @@ use console::{Judgment, give_verdict};
 use fastrand::Rng;
 use score::{ScoreReader, case_status};
 use siem_contracts::interfaces::{Clock, Kv, Queue};
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::ManualClock;
 use siem_contracts::{Id, Sha256, TableName, VerdictLabel};
 
@@ -49,7 +50,9 @@ impl Judge {
 
 /// A case is closed only if somebody saw every signal that Scoring ever named for it.
 pub async fn check_verdicts(world: &World) {
-    let history = world.tables.rows(TableName::CaseHistory);
+    let history = world
+        .tables
+        .rows(TablePart::first_of(TableName::CaseHistory));
     let seen = world.journal.seen_cases.all();
     for case_id in world.journal.investigations.requested_cases() {
         let id: Id = case_id.parse().unwrap();

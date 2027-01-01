@@ -4,6 +4,7 @@
       "schema_version": 1,
       "kind": "merge",
       "table": "events",
+      "table_part": 0,
       "files": [
         {
           "path": "tables/siem/events/data/a.parquet",
@@ -19,6 +20,7 @@
       "schema_version": 1,
       "kind": "index_values",
       "table": "events",
+      "table_part": 0,
       "files": [
         {
           "path": "tables/siem/events/data/a.parquet",
@@ -38,6 +40,7 @@
         "schema_version": 1,
         "kind": "delete",
         "table": "events",
+        "table_part": 0,
         "files": [
           {
             "path": "tables/siem/events/data/a.parquet",

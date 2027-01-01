@@ -10,7 +10,7 @@ use siem_contracts::Result;
 use uuid::Uuid;
 
 use crate::errors::permanent;
-use crate::schema::{PartitionSpec, Schema, TableDefinition};
+use crate::schema::{PartitionSpec, Schema, SortOrder, TableDefinition};
 
 /// The branch that every reader reads.
 const MAIN: &str = "main";
@@ -37,6 +37,8 @@ pub struct Metadata {
     pub last_updated_ms: i64,
     schemas: Vec<Schema>,
     partition_specs: Vec<PartitionSpec>,
+    sort_orders: Vec<SortOrder>,
+    default_sort_order_id: i32,
     current_snapshot_id: Option<i64>,
     #[serde(default)]
     pub snapshots: Vec<Arc<Snapshot>>,
@@ -98,14 +100,18 @@ impl Metadata {
             PartitionSpec::by_day(schema.field(column).expect("the table has its own column"))
         });
         let spec = spec.unwrap_or_else(PartitionSpec::unpartitioned);
+        let sorted_by = definition.sorted_by.iter();
+        let sorted_by = sorted_by.map(|column| {
+            let column = schema.field(column);
+            column.expect("the table has its own column")
+        });
+        let sort_order = SortOrder::by(&sorted_by.collect::<Vec<_>>());
         let properties: BTreeMap<_, _> = PROPERTIES.into();
         let others = serde_json::json!({
             "last-column-id": schema.last_column_id(),
             "current-schema-id": schema.schema_id,
             "default-spec-id": spec.spec_id,
             "last-partition-id": spec.last_field_id(),
-            "sort-orders": [{ "order-id": 0, "fields": [] }],
-            "default-sort-order-id": 0,
             "properties": properties,
         });
         let Value::Object(others) = others else {
@@ -119,6 +125,8 @@ impl Metadata {
             last_updated_ms: now,
             schemas: vec![schema],
             partition_specs: vec![spec],
+            default_sort_order_id: sort_order.order_id,
+            sort_orders: vec![sort_order],
             current_snapshot_id: None,
             snapshots: Vec::new(),
             snapshot_log: Vec::new(),
@@ -136,10 +144,11 @@ impl Metadata {
         let is_known = read.format_version == 2
             && read.schemas.len() == 1
             && read.partition_specs.len() == 1
+            && read.sort_orders.len() == 1
             && days.clone().count() <= 1
             && days.clone().all(|field| field.transform == "day");
         if !is_known {
-            let message = "only tables of version 2 with one schema and at most a partition by day are supported";
+            let message = "only tables of version 2 with one schema, one order and at most a partition by day are supported";
             return Err(permanent(format!("{name}: {message}")));
         }
         Ok(read)
@@ -155,6 +164,10 @@ impl Metadata {
 
     pub fn partition_spec(&self) -> &PartitionSpec {
         &self.partition_specs[0]
+    }
+
+    pub fn sort_order(&self) -> &SortOrder {
+        &self.sort_orders[0]
     }
 
     pub fn head(&self) -> Option<i64> {

@@ -7,6 +7,7 @@ use siem_contracts::{Id, SettingEditor};
 
 use crate::access::Role;
 use crate::accounts::{Account, AccountName, Accounts, Proves};
+use crate::audit::{Visit, note_visit};
 use crate::browsers::{Browser, Browsers};
 use crate::directory::new_id;
 use crate::error::{Refusal, SignInError};
@@ -259,8 +260,13 @@ impl SignIn {
     ) -> Result<String, SignInError> {
         match self.provider(provider_id).await? {
             Provider::Form(provider) => {
-                let account = provider.check(fields, browser).await?;
-                self.let_in(&account, None, browser).await
+                let checked = provider.check(fields, browser).await;
+                if let Err(SignInError::WrongPassword) = &checked {
+                    let name = self.known_name(fields).await?;
+                    let name = name.as_ref().map(|name| name.text().as_str());
+                    self.note(Visit::IsRefused, name, Some(provider_id)).await?;
+                }
+                self.let_in(&checked?, None, browser).await
             }
             Provider::Elsewhere(_) => Err(not_possible("This provider has no form")),
         }
@@ -364,8 +370,32 @@ impl SignIn {
         origin: Option<Origin>,
         browser: &Browser,
     ) -> Result<String, SignInError> {
-        self.browsers.remember(account.name.text(), browser).await?;
+        let provider_id = origin.as_ref().map(|origin| origin.provider_id.as_str());
+        let name = account.name.text();
+        self.note(Visit::SignsIn, Some(name), provider_id).await?;
+        self.browsers.remember(name, browser).await?;
         self.sessions.start(account, origin).await
+    }
+
+    /// None if there is no such account. Somebody can have entered the password in the wrong place, and nobody may find it in
+    /// the logs.
+    async fn known_name(&self, fields: &Fields) -> Result<Option<AccountName>, SignInError> {
+        let entered = fields.get("name").map(|name| name.to_ascii_lowercase());
+        let Some(Ok(name)) = entered.map(AccountName::try_from) else {
+            return Ok(None);
+        };
+        let account = self.accounts.find(&name).await?;
+        Ok(account.map(|account| account.name))
+    }
+
+    async fn note(
+        &self,
+        visit: Visit,
+        name: Option<&str>,
+        provider_id: Option<&str>,
+    ) -> Result<(), SignInError> {
+        let SignInServices { kv, clock, .. } = &self.services;
+        Ok(note_visit(&**kv, &**clock, visit, name, provider_id).await?)
     }
 
     pub(crate) async fn check(
@@ -385,6 +415,9 @@ impl SignIn {
     }
 
     pub(crate) async fn sign_out(&self, secret: &str) -> Result<(), SignInError> {
+        if let Some(name) = self.sessions.owner(secret).await? {
+            self.note(Visit::SignsOut, Some(name.text()), None).await?;
+        }
         self.sessions.end(secret).await
     }
 }

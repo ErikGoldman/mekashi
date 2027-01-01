@@ -5,16 +5,17 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use serde_json::Value;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::Faulty;
 use siem_contracts::{
-    ErrorKind, FinishedFile, InterfaceError, Result, SnapshotId, TableName, TidiedFiles,
+    BlobPath, ErrorKind, FinishedFile, InterfaceError, Result, SnapshotId, TableName, TidiedFiles,
 };
 
 use crate::{Commit, ListedCommits, PastCommit, Tables};
 
 #[derive(Default)]
 pub struct MemoryTables {
-    tables: Mutex<HashMap<TableName, MemoryTable>>,
+    tables: Mutex<HashMap<TablePart, MemoryTable>>,
 }
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ struct MemoryTable {
     rows: Vec<Value>,
 }
 
+#[derive(Debug)]
 struct OwnedFile {
     file: FinishedFile,
     /// None if nobody can replace it.
@@ -33,24 +35,30 @@ struct OwnedFile {
 }
 
 impl MemoryTables {
-    /// The finished files whose rows are visible.
+    /// The finished files whose rows are visible, from all parts.
     pub fn files(&self, table: TableName) -> Vec<FinishedFile> {
+        let parts = TablePart::all_of(table);
+        let files = parts.iter().flat_map(|part| self.files_of_part(*part));
+        files.collect()
+    }
+
+    pub fn files_of_part(&self, table: TablePart) -> Vec<FinishedFile> {
         self.read(table, |table| {
             table.files.iter().map(|it| it.file.clone()).collect()
         })
     }
 
     /// The visible rows that came without a file.
-    pub fn rows(&self, table: TableName) -> Vec<Value> {
+    pub fn rows(&self, table: TablePart) -> Vec<Value> {
         self.read(table, |table| table.rows.clone())
     }
 
     /// Every commit, also those that the table does not list any more. The oldest first.
-    pub fn history(&self, table: TableName) -> Vec<PastCommit> {
+    pub fn history(&self, table: TablePart) -> Vec<PastCommit> {
         self.read(table, |table| table.history.clone())
     }
 
-    fn read<T>(&self, table: TableName, read: impl FnOnce(&MemoryTable) -> T) -> T {
+    fn read<T>(&self, table: TablePart, read: impl FnOnce(&MemoryTable) -> T) -> T {
         read(self.tables.lock().unwrap().entry(table).or_default())
     }
 }
@@ -77,16 +85,15 @@ impl MemoryTable {
     }
 }
 
-/// A finished file is called after its raw object, and then has something that makes it unique.
+/// A finished file is called after its raw object, whose ID has no such line, and then has a day and a digest.
 fn raw_object_of(file: &FinishedFile) -> Option<&str> {
     let name = file.path.rsplit('/').next()?;
-    name.rsplit_once('-')
-        .map(|(raw_object_id, _)| raw_object_id)
+    name.split_once('-').map(|(raw_object_id, _)| raw_object_id)
 }
 
 #[async_trait]
 impl Tables for MemoryTables {
-    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
+    async fn listed_commits(&self, table: TablePart) -> Result<ListedCommits> {
         self.read(table, |table| {
             Ok(ListedCommits {
                 head: table.head(),
@@ -105,9 +112,15 @@ impl Tables for MemoryTables {
             ));
         }
         table.files.retain(|file| {
-            let raw_object_id = file.raw_object_id.as_deref();
-            let mut replaced = commit.replaced_raw_objects.iter();
-            !replaced.any(|replaced| Some(replaced.as_str()) == raw_object_id)
+            let owner = file.raw_object_id.as_deref();
+            let mut replaced = commit.replaced.iter();
+            let Some(replaced) = replaced.find(|it| Some(it.raw_object_id.as_str()) == owner)
+            else {
+                return true;
+            };
+            let day = &file.file.day;
+            assert!(replaced.days.contains(day), "nobody would find {file:?}");
+            false
         });
         let added = commit.files.iter().flat_map(|files| &files.files);
         table.files.extend(added.map(|file| OwnedFile {
@@ -122,7 +135,7 @@ impl Tables for MemoryTables {
     }
 
     /// Only files of one raw object can become one file here.
-    async fn swap_files(&self, table: TableName, files: &[TidiedFiles]) -> Result<()> {
+    async fn swap_files(&self, table: TablePart, files: &[TidiedFiles]) -> Result<()> {
         let mut tables = self.tables.lock().unwrap();
         let table = tables.entry(table).or_default();
         let mut is_changed = false;
@@ -150,11 +163,21 @@ impl Tables for MemoryTables {
         }
         Ok(())
     }
+
+    async fn files_outside(
+        &self,
+        table: TablePart,
+        mut files: Vec<BlobPath>,
+    ) -> Result<Vec<BlobPath>> {
+        let inside = self.files_of_part(table);
+        files.retain(|path| inside.iter().all(|it| it.path != *path));
+        Ok(files)
+    }
 }
 
 #[async_trait]
 impl<T: Tables> Tables for Faulty<T> {
-    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
+    async fn listed_commits(&self, table: TablePart) -> Result<ListedCommits> {
         let work = self.inner().listed_commits(table);
         self.faults.around("tables.listed_commits", work).await
     }
@@ -164,8 +187,13 @@ impl<T: Tables> Tables for Faulty<T> {
         self.faults.around("tables.commit", work).await
     }
 
-    async fn swap_files(&self, table: TableName, files: &[TidiedFiles]) -> Result<()> {
+    async fn swap_files(&self, table: TablePart, files: &[TidiedFiles]) -> Result<()> {
         let work = self.inner().swap_files(table, files);
         self.faults.around("tables.swap_files", work).await
+    }
+
+    async fn files_outside(&self, table: TablePart, files: Vec<BlobPath>) -> Result<Vec<BlobPath>> {
+        let work = self.inner().files_outside(table, files);
+        self.faults.around("tables.files_outside", work).await
     }
 }

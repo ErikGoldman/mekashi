@@ -40,6 +40,7 @@ fn reference(source: &str, stored: &StoredObject) -> RawObjectRef {
         "source_id": source_id,
         "record_count": envelopes.len(),
         "sha256": stored.sha256,
+        "table_part": 0,
     }))
     .unwrap()
 }

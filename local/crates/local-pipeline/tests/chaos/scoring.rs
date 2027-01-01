@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use score::{INVESTIGATE_AT, ScoreReader};
 use serde_json::Value;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{Id, Severity, Signal, TableName};
 
 use crate::World;
@@ -14,11 +15,13 @@ pub async fn check_scoring(world: &World) {
     let reader = ScoreReader(&*world.kv);
     let (history, repeatable): (Vec<Value>, Vec<Value>) = world
         .tables
-        .rows(TableName::CaseHistory)
+        .rows(TablePart::first_of(TableName::CaseHistory))
         .into_iter()
         .partition(is_made_by_scorer);
     assert_no_copies(&repeatable, &["case_id", "change", "changed_at"]);
-    let reviews = world.tables.rows(TableName::GroupReviews);
+    let reviews = world
+        .tables
+        .rows(TablePart::first_of(TableName::GroupReviews));
     assert_no_copies(
         &history,
         &["case_id", "change", "signal_ids", "merged_into_case_id"],

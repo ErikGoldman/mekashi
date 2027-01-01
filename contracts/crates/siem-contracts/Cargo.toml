@@ -21,6 +21,7 @@ base64 = "0.23.1"
 borsh = { version = "1.9.0", features = ["derive"] }
 chrono = "0.4.46"
 fastrand = { version = "2.3.0", optional = true }
+futures = "0.3.33"
 http = "1.6.0"
 json-serde = "1.1.1"
 regress = "0.12.0"

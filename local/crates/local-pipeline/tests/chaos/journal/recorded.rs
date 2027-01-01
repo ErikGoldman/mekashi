@@ -6,6 +6,7 @@ use siem_contracts::interfaces::{
     BlobPage, BlobStore, Disposition, Handler, Kv, KvKey, KvPage, KvRecord, Message, Queue,
     SendFailure,
 };
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{
     BlobPath, RawObjectStatus, Result, SnapshotId, TableName, TidiedFiles, Timestamp,
 };
@@ -22,28 +23,38 @@ pub struct Recorded<T> {
 
 #[async_trait]
 impl<T: Tables> Tables for Recorded<T> {
-    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
+    async fn listed_commits(&self, table: TablePart) -> Result<ListedCommits> {
         self.inner.listed_commits(table).await
     }
 
     async fn commit(&self, commit: &Commit) -> Result<SnapshotId> {
         let result = self.inner.commit(commit).await;
-        if commit.table == TableName::Events {
+        if commit.table.table == TableName::Events {
             let landed = result.as_ref().ok().cloned();
-            self.journal.commits.tried(commit, landed);
+            self.journal
+                .commits
+                .of(commit.table.part)
+                .tried(commit, landed);
         }
         result
     }
 
-    async fn swap_files(&self, table: TableName, files: &[TidiedFiles]) -> Result<()> {
+    async fn swap_files(&self, table: TablePart, files: &[TidiedFiles]) -> Result<()> {
         // The table is in memory, so nobody else comes in between.
         let base = self.inner.listed_commits(table).await?.head;
         self.inner.swap_files(table, files).await?;
         let head = self.inner.listed_commits(table).await?.head;
-        if table == TableName::Events && head != base {
-            self.journal.commits.swapped_files(base, head);
+        if table.table == TableName::Events && head != base {
+            self.journal
+                .commits
+                .of(table.part)
+                .swapped_files(base, head);
         }
         Ok(())
+    }
+
+    async fn files_outside(&self, table: TablePart, files: Vec<BlobPath>) -> Result<Vec<BlobPath>> {
+        self.inner.files_outside(table, files).await
     }
 }
 
@@ -79,7 +90,9 @@ impl<T: BlobStore> BlobStore for Recorded<T> {
             self.journal.logs.body(BodyDeleted, path);
         } else if path.starts_with("raw/") {
             self.journal.raw_files.deleted(path);
-        } else {
+        } else if path.starts_with("tables/siem/events") {
+            self.journal.event_files.deleted(path);
+        } else if !path.starts_with("tables/replaced/") {
             panic!("no protocol says anything about deleting {path:?}");
         }
         Ok(())

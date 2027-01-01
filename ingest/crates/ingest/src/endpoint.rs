@@ -6,8 +6,8 @@ use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, MAX_MESSAGE_BYTES, Queue};
 use siem_contracts::settings::find_record;
 use siem_contracts::{
-    Envelope, EnvelopeBody, Id, InterfaceError, NonEmptyText, SchemaVersion, Source, SourceId,
-    TraceId, kv_keys,
+    Envelope, EnvelopeBody, EnvelopeHeader, Id, InterfaceError, NonEmptyText, SchemaVersion,
+    Source, SourceId, TraceId, kv_keys,
 };
 use uuid::Uuid;
 
@@ -93,28 +93,15 @@ impl Endpoint {
             return Err(Rejection::BodyTooLarge);
         }
         let record_id = record_id(&source_id, &submission);
-        let mut envelope = Envelope {
+        let envelope = EnvelopeHeader {
             schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
             trace_id: new_trace_id(),
             record_id: record_id.clone(),
             source_id,
             received_at: self.clock.now(),
             content_type: submission.content_type,
-            body: EnvelopeBody::Inline {
-                base64: STANDARD.encode(&submission.body),
-            },
         };
-        let mut message = to_json(&envelope);
-        if message.len() >= MAX_MESSAGE_BYTES {
-            let path = inbox::path(&envelope.received_at, &envelope.record_id);
-            inbox::store(&*self.blobs, &path, &submission.body).await?;
-            envelope.body = EnvelopeBody::Stored {
-                path,
-                bytes: submission.body.len() as u64,
-            };
-            message = to_json(&envelope);
-        }
-        self.queue.send(&message).await?;
+        hand_over(&*self.queue, &*self.blobs, envelope, &submission.body).await?;
         Ok(record_id)
     }
 
@@ -123,6 +110,37 @@ impl Endpoint {
             .await?
             .ok_or(Rejection::Unauthorized)
     }
+}
+
+/// Gives a log to the [`Batcher`](crate::Batcher). Returns only after a durable write.
+pub(crate) async fn hand_over(
+    queue: &dyn Queue,
+    blobs: &dyn BlobStore,
+    header: EnvelopeHeader,
+    body: &[u8],
+) -> Result<(), InterfaceError> {
+    let mut envelope = Envelope {
+        schema_version: header.schema_version,
+        trace_id: header.trace_id,
+        record_id: header.record_id,
+        source_id: header.source_id,
+        received_at: header.received_at,
+        content_type: header.content_type,
+        body: EnvelopeBody::Inline {
+            base64: STANDARD.encode(body),
+        },
+    };
+    let mut message = to_json(&envelope);
+    if message.len() >= MAX_MESSAGE_BYTES {
+        let path = inbox::path(&envelope.received_at, &envelope.record_id);
+        inbox::store(blobs, &path, body).await?;
+        envelope.body = EnvelopeBody::Stored {
+            path,
+            bytes: body.len() as u64,
+        };
+        message = to_json(&envelope);
+    }
+    queue.send(&message).await
 }
 
 /// The ID covers the body too. A sender that reuses a key for other data would otherwise get two
@@ -140,7 +158,7 @@ fn record_id(source_id: &SourceId, submission: &Submission) -> Id {
     Id::try_from(id).expect("hex digits and hyphens")
 }
 
-fn new_trace_id() -> TraceId {
+pub(crate) fn new_trace_id() -> TraceId {
     TraceId::try_from(Uuid::new_v4().simple().to_string()).expect("32 hex digits")
 }
 

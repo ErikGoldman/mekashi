@@ -28,6 +28,8 @@ from pyiceberg.exceptions import NoSuchTableError
 
 REPOSITORY = Path(__file__).parents[3]
 MODULE = REPOSITORY / "deploy/aws"
+# It says how many parts the tables can have.
+TABLES_SCHEMA = REPOSITORY / "contracts/schemas/v1/tables.json"
 PROGRAM = REPOSITORY / "target/debug/aws-pipeline"
 REGION = "us-east-1"
 TIME_LIMIT_SECONDS = 120
@@ -158,10 +160,14 @@ def _allow(action: str) -> dict[str, str]:
 
 
 class Deployment:
-    def __init__(self, folder: Path, aws: Aws) -> None:
+    def __init__(self, copy_of_repository: Path, aws: Aws) -> None:
+        folder = copy_of_repository / MODULE.relative_to(REPOSITORY)
         self.folder = folder
         self.environment = {**os.environ, **aws.environment}
-        folder.mkdir()
+        folder.mkdir(parents=True)
+        schema = copy_of_repository / TABLES_SCHEMA.relative_to(REPOSITORY)
+        schema.parent.mkdir(parents=True)
+        shutil.copy(TABLES_SCHEMA, schema)
         for file in (*MODULE.glob("*.tf"), MODULE / ".terraform.lock.hcl"):
             shutil.copy(file, folder)
         (folder / "stand_in_override.tf").write_text(OVERRIDE)
@@ -250,7 +256,7 @@ def _checks(deployment: Deployment, services: list[Service]) -> list[Service]:
 
 def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) -> None:
     before = _everything_in(aws)
-    deployment = Deployment(tmp_path / "module", aws)
+    deployment = Deployment(tmp_path / "repository", aws)
     deployment.tofu("apply", "-auto-approve", "-input=false", "-parallelism=60")
     deployment.tofu("plan", "-detailed-exitcode", "-input=false")
 
@@ -263,9 +269,11 @@ def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) 
     credentials = {source: _add_source(source, settings, aws) for source in sources}
     # It refuses connections without encryption, and the stand-in has no others.
     aws.client("s3").delete_bucket_policy(Bucket=settings["SIEM_BUCKET"])
+    _open_all_parts(aws, settings["SIEM_TABLE"])
     aws.check_permissions_from_now_on()
     _assert_logs_become_signals(services, credentials, aws, settings, tmp_path)
     _assert_checks_work(checks, tmp_path)
+    _assert_operators_hear_of_late_detection(aws)
 
     deployment.tofu("destroy", "-auto-approve", "-input=false", "-parallelism=60")
     assert _everything_in(aws) == before
@@ -324,6 +332,15 @@ def _assert_checks_work(checks: list[Service], folder: Path) -> None:
     assert _troubles_in({log.stem: log for log in logs}) == []
 
 
+def _assert_operators_hear_of_late_detection(aws: Aws) -> None:
+    name = f"{VARIABLES['name']}/late_detection/committed"
+    [alarm] = aws.client("cloudwatch").describe_alarms(AlarmNames=[name])["MetricAlarms"]
+    [queue] = [it["Value"] for it in alarm["Dimensions"] if it["Name"] == "QueueName"]
+    assert queue.endswith("committed")
+    [topic] = alarm["AlarmActions"]
+    assert topic.endswith("-operators")
+
+
 def _add_source(source: str, settings: dict[str, str], aws: Aws) -> str:
     added = subprocess.run(
         [PROGRAM, "add-source", source, "Test"],
@@ -333,6 +350,22 @@ def _add_source(source: str, settings: dict[str, str], aws: Aws) -> str:
         text=True,
     )
     return added.stdout.strip()
+
+
+def _open_all_parts(aws: Aws, table: str) -> None:
+    """As if there were very much work, so that the services of later parts get some too."""
+    last = json.loads(TABLES_SCHEMA.read_text())["$defs"]["PartNumber"]["maximum"]
+    changes = [{"since": "2026-01-01T00:00:00.000Z", "last": last}]
+    record = json.dumps({"schema_version": 1, "changes": changes})
+    aws.client("dynamodb").put_item(
+        TableName=table,
+        Item={
+            "partition": {"S": "open_parts"},
+            "sort": {"S": "all"},
+            "value": {"S": record},
+            "version": {"S": "1"},
+        },
+    )
 
 
 def _logs_of_today() -> list[tuple[str, bytes]]:

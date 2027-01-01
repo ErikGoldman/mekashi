@@ -12,6 +12,8 @@ struct State {
     /// A record can be in a file twice.
     record_ids: BTreeMap<BlobPath, Vec<String>>,
     files: BTreeMap<BlobPath, RawFile>,
+    /// Also those that came back.
+    ever_deleted: BTreeSet<BlobPath>,
     given_up: BTreeSet<(BlobPath, usize)>,
 }
 
@@ -25,8 +27,12 @@ pub struct RawFile {
 }
 
 impl RawFileJournal {
+    /// A message that comes back after the deletion brings the file back, until the next sweep.
     pub fn saved(&self, path: &BlobPath, record_ids: Vec<String>) {
         let mut state = self.0.lock().unwrap();
+        if let Some(file) = state.files.get_mut(path) {
+            file.is_deleted = false;
+        }
         state.record_ids.insert(path.clone(), record_ids);
     }
 
@@ -51,9 +57,14 @@ impl RawFileJournal {
 
     pub fn deleted(&self, path: &BlobPath) {
         let mut state = self.0.lock().unwrap();
+        state.ever_deleted.insert(path.clone());
         let file = state.files.get_mut(path);
         file.expect("only files with a status are deleted")
             .is_deleted = true;
+    }
+
+    pub fn was_ever_deleted(&self, path: &BlobPath) -> bool {
+        self.0.lock().unwrap().ever_deleted.contains(path)
     }
 
     /// A person asked for it, and it may have failed.

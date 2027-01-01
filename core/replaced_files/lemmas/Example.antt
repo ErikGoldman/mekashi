@@ -1,0 +1,23 @@
+-- The rules can be met: a file is replaced, read and deleted.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.replaced_files.specs use
+    Added, Deleted, Detected, Follows, Left, Listed, Step, next, start, was_deleted
+
+abbrev read_and_replaced : List Step
+read_and_replaced = [ Detected, Listed, Left, Added ]
+
+pub it_can_go : Follows true (Deleted ∷ read_and_replaced)
+it_can_go =
+    next read_and_replaced Deleted
+      (next [ Listed, Left, Added ] Detected
+        (next [ Left, Added ] Listed (next [ Added ] Left (next [] Added start refl) tt) refl)
+        tt)
+      (([ Detected ], [ Listed, Left, Added ], refl, refl, refl), inr refl)
+
+pub and_then_it_is_gone : was_deleted (Deleted ∷ read_and_replaced) ≡ true
+and_then_it_is_gone = refl

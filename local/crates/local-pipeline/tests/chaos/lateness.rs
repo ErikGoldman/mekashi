@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use detect::{ArrivalGaps, HourGap, LateSenders, SenderGaps, late_senders};
 use siem_contracts::interfaces::Clock;
 use siem_contracts::testing::ManualClock;
-use siem_contracts::{AlertKind, Result, Timestamp, TraceId};
+use siem_contracts::{AlertKind, Result, Timestamp};
 
 use crate::World;
 
@@ -19,7 +19,7 @@ const LATE: [&str; 2] = ["wrong-time-zone", "sends-at-night"];
 
 #[async_trait]
 impl ArrivalGaps for GapsInMemory {
-    async fn gaps(&self, _: &Timestamp, _: &Timestamp, _: &TraceId) -> Result<Vec<SenderGaps>> {
+    async fn gaps(&self, _: &Timestamp) -> Result<Vec<SenderGaps>> {
         let now = self.0.now().unix_ms().unwrap() as u64;
         let sender = |source_id: &str, machine: &str, hours: [u64; 3]| SenderGaps {
             source_id: source_id.parse().unwrap(),

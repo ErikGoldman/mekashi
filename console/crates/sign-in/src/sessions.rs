@@ -6,7 +6,7 @@ use siem_contracts::decisions::{
     SessionFacts,
 };
 use siem_contracts::interfaces::{Clock, Kv, KvKey};
-use siem_contracts::settings::{expire_record, find_with_version};
+use siem_contracts::settings::{expire_record, find_record, find_with_version};
 use siem_contracts::{ErrorKind, Timestamp};
 
 use crate::access::Role;
@@ -305,6 +305,12 @@ impl Sessions {
             Err(error) if error.kind == ErrorKind::Conflict => Ok(false),
             replaced => Ok(replaced.map(|_| true)?),
         }
+    }
+
+    /// None if nobody is signed in with this secret.
+    pub async fn owner(&self, secret: &str) -> Result<Option<AccountName>, SignInError> {
+        let session: Option<Session> = find_record(&*self.kv, &key(secret)).await?;
+        Ok(session.map(|session| session.account))
     }
 
     pub async fn end(&self, secret: &str) -> Result<(), SignInError> {

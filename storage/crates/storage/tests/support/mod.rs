@@ -10,13 +10,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use iceberg_tables::{Days, TableFiles, TablePlace, TablePrograms, TableStore, rows_from_json};
+use iceberg_tables::{Days, TablePlace, TablePrograms, TableStore, rows_from_json};
 use serde_json::{Value, json};
+use siem_contracts::interfaces::Queue;
+use siem_contracts::table_parts::{FIRST_PART, PartNumber, PerPart, TablePart};
 use siem_contracts::testing::{MemoryKv, MemoryQueue};
-use siem_contracts::{SnapshotId, SystemClock, TableName};
+use siem_contracts::{SnapshotId, SystemClock, TableName, Timestamp};
 use storage::{
-    Commit, CommittedFiles, IcebergTables, RowWriter, Stores, TableTurns, Tables, TidyCommitter,
-    TidyPlan, TidyPlanner, TidyWorker, definition,
+    Commit, CommittedFiles, IcebergTables, ReplacedFiles, RowWriter, StoredRows, Stores,
+    TableTurns, Tables, TidyCommitter, TidyPlan, TidyPlanner, TidyWorker, definition,
 };
 use tokio::process::Command;
 
@@ -33,13 +35,16 @@ pub trait Place: Sync {
     /// Knows nothing of what others did here before.
     async fn open(&self) -> TestTables {
         let place = self.tables().await;
-        let files = place.files.clone();
+        let rows = RowWriter {
+            files: place.files.clone(),
+            clock: Arc::new(SystemClock),
+        };
         let store = TableStore::new(place, programs(), Arc::new(SystemClock));
         let tables = Arc::new(IcebergTables::new(store));
         TestTables {
-            tidying: Tidying::new(&tables, files.clone()),
+            tidying: Tidying::of_part(FIRST_PART, &tables, rows.clone()),
             tables,
-            rows: RowWriter { files },
+            rows,
         }
     }
 
@@ -92,7 +97,7 @@ pub fn programs() -> TablePrograms {
 
 pub struct TestTables {
     pub tables: Arc<IcebergTables>,
-    rows: RowWriter,
+    pub rows: RowWriter,
     pub tidying: Tidying,
 }
 
@@ -106,23 +111,34 @@ pub struct Tidying {
 }
 
 impl Tidying {
-    fn new(tables: &Arc<IcebergTables>, files: TableFiles) -> Self {
+    fn of_part(part: PartNumber, tables: &Arc<IcebergTables>, rows: RowWriter) -> Self {
+        let blobs = rows.files.blobs.clone();
         let (tasks, tidied) = (
             Arc::new(MemoryQueue::default()),
             Arc::new(MemoryQueue::default()),
         );
         let clock = Arc::new(SystemClock);
         Self {
-            planner: TidyPlanner::new(tables.clone(), tasks.clone(), tidied.clone(), clock),
+            planner: TidyPlanner::new(
+                tables.clone(),
+                part,
+                tasks.clone(),
+                tidied.clone(),
+                clock.clone(),
+            ),
             worker: TidyWorker {
-                files,
-                tidied: tidied.clone(),
+                rows,
+                tidied: PerPart::new(|_| -> Arc<dyn Queue> { tidied.clone() }),
             },
             committer: TidyCommitter {
                 stores: Stores {
                     tables: tables.clone(),
                     kv: Arc::new(MemoryKv::new(Arc::new(SystemClock))),
                     turns: TableTurns::default(),
+                },
+                replaced: ReplacedFiles {
+                    blobs,
+                    clock: clock.clone(),
                 },
             },
             tasks,
@@ -148,8 +164,13 @@ impl Tidying {
 }
 
 impl TestTables {
-    pub async fn head(&self, table: TableName) -> Option<SnapshotId> {
+    pub async fn head(&self, table: TablePart) -> Option<SnapshotId> {
         self.tables.listed_commits(table).await.unwrap().head
+    }
+
+    /// For the other parts. `tidying` is for the first.
+    pub fn tidying_of(&self, part: PartNumber) -> Tidying {
+        Tidying::of_part(part, &self.tables, self.rows.clone())
     }
 
     /// On top of what is there.
@@ -162,12 +183,12 @@ impl TestTables {
     }
 
     /// Writes files as a stage does.
-    pub async fn write(&self, name: &str, table: TableName, rows: &[Value]) -> CommittedFiles {
+    pub async fn write(&self, name: &str, table: TablePart, rows: &[Value]) -> CommittedFiles {
         let schema = iceberg_tables::Schema::new(&definition(table).columns);
         let rows = rows_from_json(&schema, rows).unwrap();
         let row_count = rows.num_rows() as u64;
         CommittedFiles {
-            files: self.rows.write(table, name, rows).await.unwrap(),
+            files: self.rows.write(table, name, vec![rows]).await.unwrap(),
             row_count,
         }
     }
@@ -178,13 +199,13 @@ impl TestTables {
 }
 
 /// Without a file and without items.
-pub fn empty_commit(table: TableName) -> Commit {
+pub fn empty_commit(table: TablePart) -> Commit {
     Commit {
         table,
         base: None,
         files: Vec::new(),
         rows: Vec::new(),
-        replaced_raw_objects: Vec::new(),
+        replaced: Vec::new(),
         items: Vec::new(),
         forgotten: None,
     }
@@ -193,13 +214,22 @@ pub fn empty_commit(table: TableName) -> Commit {
 pub fn events_commit(rows: Vec<Value>) -> Commit {
     Commit {
         rows,
-        ..empty_commit(TableName::Events)
+        ..empty_commit(TablePart::first_of(TableName::Events))
     }
 }
 
+fn january(day: u32) -> Timestamp {
+    let day = format!("2026-01-{day:02}T00:00:00.000Z");
+    day.try_into().unwrap()
+}
+
+/// All events of these tests are in January.
 pub fn replacing(raw_object_id: &str, commit: Commit) -> Commit {
     Commit {
-        replaced_raw_objects: vec![raw_object_id.try_into().unwrap()],
+        replaced: vec![StoredRows {
+            raw_object_id: raw_object_id.try_into().unwrap(),
+            days: (1..=31).map(|day| Some(january(day))).collect(),
+        }],
         ..commit
     }
 }

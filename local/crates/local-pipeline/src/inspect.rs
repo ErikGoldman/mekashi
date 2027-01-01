@@ -293,6 +293,7 @@ impl Inspector {
         let file = self.read(&status.raw_object).await?;
         let ParseResults {
             events,
+            are_only_in_the_table,
             failures,
             made_by,
         } = self.parse_results(&status.raw_object).await?;
@@ -313,7 +314,7 @@ impl Inspector {
                     .iter()
                     .find(|failure| failure.record_index == index as u64);
                 json!({
-                    "event_count": events.len(),
+                    "event_count": (!are_only_in_the_table).then_some(events.len()),
                     "events": events.iter().take(EVENTS_SHOWN).collect::<Vec<_>>(),
                     "failure": failure.map(|failure| &failure.error),
                     "can_be_given_up": is_last_word
@@ -357,8 +358,13 @@ impl Inspector {
         let batch = batches.get(&reference.raw_object_id);
         let events = batch.map_or(&[][..], |it| &it.event_files);
         let failures = batch.map_or(&[][..], |it| &it.failure_files);
+        let (events, are_only_in_the_table) = match self.finished(events, read_events).await {
+            Err(error) if error.kind == ErrorKind::NotFound => (Vec::new(), true),
+            events => (events?, false),
+        };
         Ok(ParseResults {
-            events: self.finished(events, read_events).await?,
+            events,
+            are_only_in_the_table,
             failures: self.finished(failures, read_failures).await?,
             made_by: batch.map(|it| it.promotion_seq),
         })
@@ -380,7 +386,10 @@ impl Inspector {
     }
 
     async fn parsed_batches(&self) -> Result<HashMap<Id, ParsedBatch>> {
-        let batches = all_in(&self.pipeline.queues.parsed).await?;
+        let mut batches = Vec::new();
+        for (_, queue) in self.pipeline.queues.parsed.iter() {
+            batches.extend(all_in(queue).await?);
+        }
         Ok(newest_by_raw_object(batches))
     }
 
@@ -508,6 +517,8 @@ async fn all_in<T: DeserializeOwned>(queue: &LocalQueue) -> Result<Vec<T>> {
 /// What the newest parser made of one raw file. Everything is empty until it has done so.
 struct ParseResults {
     events: Vec<Event>,
+    /// A merge replaced the file with the events some days ago, so they are not here.
+    are_only_in_the_table: bool,
     failures: Vec<ParseFailure>,
     /// The promotion of that parser.
     made_by: Option<u64>,

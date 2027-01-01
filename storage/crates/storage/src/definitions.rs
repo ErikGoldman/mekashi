@@ -4,6 +4,7 @@ use iceberg_tables::ColumnKind::{ListOf, ListOfRecords, Single};
 use iceberg_tables::Primitive::{Boolean, Long, String, Timestamptz};
 use iceberg_tables::{Column, ColumnKind, Primitive, TableDefinition};
 use siem_contracts::TableName;
+use siem_contracts::table_parts::{PartNumber, TablePart};
 
 pub const ALL: [TableName; 10] = [
     TableName::Events,
@@ -18,10 +19,35 @@ pub const ALL: [TableName; 10] = [
     TableName::OutdatedCopies,
 ];
 
-pub fn definition(table: TableName) -> TableDefinition {
+/// Those that have this part.
+pub fn tables_in(part: PartNumber) -> impl Iterator<Item = TablePart> {
+    let parts = ALL.into_iter().flat_map(TablePart::all_of);
+    parts.filter(move |table| table.part == part)
+}
+
+pub fn definition(table: TablePart) -> TableDefinition {
+    let Layout { columns, day_of } = layout(table.table);
+    TableDefinition {
+        name: table.to_string(),
+        columns,
+        day_of,
+        sorted_by: match table.table {
+            TableName::ValueIndex => &["value", "type", "file_number"],
+            _ => &[],
+        },
+    }
+}
+
+/// What all parts of a table have in common.
+struct Layout {
+    columns: Vec<Column>,
+    /// As in [`TableDefinition`].
+    day_of: Option<&'static str>,
+}
+
+fn layout(table: TableName) -> Layout {
     match table {
-        TableName::Events => TableDefinition {
-            name: "events",
+        TableName::Events => Layout {
             columns: with(
                 required(&[
                     ("schema_version", Long),
@@ -45,8 +71,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             ),
             day_of: Some("event_time"),
         },
-        TableName::ParseFailures => TableDefinition {
-            name: "parse_failures",
+        TableName::ParseFailures => Layout {
             columns: required(&[
                 ("schema_version", Long),
                 ("trace_id", String),
@@ -63,8 +88,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             // Its rows have no time of their own.
             day_of: None,
         },
-        TableName::StageStats => TableDefinition {
-            name: "stage_stats",
+        TableName::StageStats => Layout {
             columns: required(&[
                 ("schema_version", Long),
                 ("trace_id", String),
@@ -81,8 +105,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             ]),
             day_of: Some("window_start"),
         },
-        TableName::Signals => TableDefinition {
-            name: "signals",
+        TableName::Signals => Layout {
             columns: with(
                 required(&[
                     ("schema_version", Long),
@@ -105,8 +128,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             ),
             day_of: Some("event_time"),
         },
-        TableName::SignalEntities => TableDefinition {
-            name: "signal_entities",
+        TableName::SignalEntities => Layout {
             columns: required(&[
                 ("schema_version", Long),
                 ("trace_id", String),
@@ -120,8 +142,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             ]),
             day_of: Some("event_time"),
         },
-        TableName::GroupReviews => TableDefinition {
-            name: "group_reviews",
+        TableName::GroupReviews => Layout {
             columns: required(&[
                 ("schema_version", Long),
                 ("trace_id", String),
@@ -135,8 +156,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             ]),
             day_of: Some("reviewed_at"),
         },
-        TableName::CaseHistory => TableDefinition {
-            name: "case_history",
+        TableName::CaseHistory => Layout {
             columns: with(
                 required(&[
                     ("schema_version", Long),
@@ -155,8 +175,7 @@ pub fn definition(table: TableName) -> TableDefinition {
             ),
             day_of: Some("changed_at"),
         },
-        TableName::CostLog => TableDefinition {
-            name: "cost_log",
+        TableName::CostLog => Layout {
             columns: with(
                 required(&[
                     ("schema_version", Long),
@@ -174,18 +193,21 @@ pub fn definition(table: TableName) -> TableDefinition {
             ),
             day_of: Some("spent_at"),
         },
-        // One row for each file of events, so an index that lists a file has all of its values.
-        TableName::ValueIndex => TableDefinition {
-            name: "value_index",
+        // `value_index.rs` says what its rows mean.
+        TableName::ValueIndex => Layout {
             columns: with(
-                required(&[("data_file", String), ("day", Timestamptz)]),
-                [Column::required("indexed_values", entities())],
+                required(&[
+                    ("day", Timestamptz),
+                    ("value", String),
+                    ("type", String),
+                    ("file_number", Long),
+                ]),
+                [Column::optional("data_file", Single(String))],
             ),
             day_of: Some("day"),
         },
         // Copies of events that a query about some days leaves out. `core/search_by_day` says which.
-        TableName::OutdatedCopies => TableDefinition {
-            name: "outdated_copies",
+        TableName::OutdatedCopies => Layout {
             columns: required(&[
                 ("event_id", String),
                 ("raw_object_id", String),

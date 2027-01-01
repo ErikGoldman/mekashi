@@ -6,6 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use detect::{EnoughSignals, Suspect, WeakSignals, slow_attacks};
 use siem_contracts::interfaces::Clock;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{
     Entity, Result, Severity, Signal, SignalEntity, TableName, TimeWindow, Timestamp, TraceId,
 };
@@ -23,7 +24,7 @@ pub struct WeakSignalsInMemory(pub Arc<MemoryTables>);
 impl WeakSignalsInMemory {
     fn all_in(&self, window: &TimeWindow, enough: EnoughSignals) -> Vec<Suspect> {
         let mut about: BTreeMap<(String, String), Vec<SignalEntity>> = BTreeMap::new();
-        for row in self.0.rows(TableName::SignalEntities) {
+        for row in self.0.rows(TablePart::first_of(TableName::SignalEntities)) {
             let row: SignalEntity = serde_json::from_value(row).unwrap();
             let is_inside = row.event_time >= window.start && row.event_time < window.end;
             if row.severity == Severity::Low && *row.rule_id != *"slow_attack" && is_inside {

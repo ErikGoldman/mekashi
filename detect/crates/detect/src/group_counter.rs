@@ -91,11 +91,15 @@ impl GroupCounter<'_> {
         for (key, window) in groups {
             let keep_until = self.keep_until(window)?;
             self.0.counts.add(key, one_report, &keep_until).await?;
+            self.0.known_groups.add(key);
         }
         Ok(())
     }
 
     async fn read_if_needed(&self, group: &NewEvents) -> Result<Option<ReadGroup>, InterfaceError> {
+        if self.0.known_groups.has(&group.key) {
+            return Ok(None);
+        }
         let notes = GroupNotes(&*self.0.notes);
         let (_, window, _) = &group.place;
         let keep_until = self.keep_until(window)?;
@@ -104,7 +108,11 @@ impl GroupCounter<'_> {
             .write(partition, &group.new.events, &keep_until)
             .await?;
         let counts = self.0.counts.add(&group.key, group.new.counts, &keep_until);
-        if !self.must_look(group.at_least, counts.await?).await {
+        let counts = counts.await?;
+        if counts.reports > 0 {
+            self.0.known_groups.add(&group.key);
+        }
+        if !self.must_look(group.at_least, counts).await {
             return Ok(None);
         }
         Ok(Some(ReadGroup {

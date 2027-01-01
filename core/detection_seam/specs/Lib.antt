@@ -190,11 +190,12 @@ CountsAndLooks rules_read last holder group candidates =
         ⊎ HasGroup (Counted is_counted ∷ past) last group candidates))
 
 -- The service reads the rules at one moment of its look. If the rule is on then, it must count, and bring the whole
--- group if the file is in it. This is assumed of the Rust code, and tested.
+-- group if the file is in it. It need not even count if it remembers that the group is closed. This is assumed of the Rust
+-- code, and tested.
 abbrev pub Brings : (first last : List Step) → Holder → Group → List Candidate → Type 0
 Brings first last holder group candidates =
     (rules_read : List Step) × Earlier first rules_read × Earlier rules_read last
-    × (is_on rules_read ≡ true → CountsAndLooks rules_read last holder group candidates)
+    × (is_on rules_read ≡ true → IsClosed last ⊎ CountsAndLooks rules_read last holder group candidates)
 
 abbrev pub IsAllowed : Group → (past : List Step) → Step → Type 0
 IsAllowed _ _ (Switched _) = ⊤

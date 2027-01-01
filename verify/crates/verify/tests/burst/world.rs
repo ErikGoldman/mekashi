@@ -6,6 +6,7 @@ use local_pipeline::{model_providers, router};
 use pipeline::{Job, Stage};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use siem_contracts::table_parts::FIRST_PART;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use verify::world::WorldSettings;
@@ -42,10 +43,10 @@ impl World {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         pipeline.show_alerts_at(address).await.unwrap();
-        for stage in Stage::ALL {
+        for stage in Stage::all() {
             tokio::spawn(pipeline.clone().keep_running(stage));
         }
-        tokio::spawn(pipeline.clone().keep_doing(Job::TidyTables));
+        tokio::spawn(pipeline.clone().keep_doing(Job::TidyTables(FIRST_PART)));
         let router = router(pipeline.clone());
         tokio::spawn(async move { axum::serve(listener, router).await });
         Self { world, address }
@@ -98,7 +99,7 @@ impl World {
     /// The messages that each stage still has to finish. It shows which stage cannot keep up.
     async fn backlog(&self) -> Vec<(Stage, u32)> {
         let mut backlog = Vec::new();
-        for stage in Stage::ALL {
+        for stage in Stage::all() {
             let counts = stage
                 .input(&self.world.pipeline.queues)
                 .counts()

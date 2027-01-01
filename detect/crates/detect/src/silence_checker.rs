@@ -5,14 +5,14 @@ use siem_contracts::decisions::{
     DecisionProgram, NotedSilence, SilenceCheck, SilenceDecision, SilenceFacts,
 };
 use siem_contracts::interfaces::{Clock, Kv, KvKey};
+use siem_contracts::last_arrivals::last_arrivals;
 use siem_contracts::settings::all_records;
 use siem_contracts::{ExpectedSender, InterfaceError, TimeWindow, Timestamp, kv_keys};
 
-use crate::Arrivals;
-use crate::findings::{CheckError, CheckReport, Note, SignalOutlet, new_trace_id, unix_ms};
+use crate::findings::{CheckError, CheckReport, Note, SignalOutlet, unix_ms};
 use crate::signals::silence_signal;
 
-const SENDERS_PER_QUERY: usize = 1_000;
+const SENDERS_AT_ONCE: usize = 1_000;
 const MINUTE_MS: u64 = 60 * 1000;
 
 /// Raises a signal when somebody who should send logs has gone silent. Missing logs trigger nothing by
@@ -21,13 +21,12 @@ const MINUTE_MS: u64 = 60 * 1000;
 /// The proved program V13 decides.
 pub struct SilenceChecker {
     pub kv: Arc<dyn Kv>,
-    pub arrivals: Arc<dyn Arrivals>,
     pub outlet: SignalOutlet,
     pub clock: Arc<dyn Clock>,
     pub program: Arc<dyn DecisionProgram<SilenceCheck>>,
 }
 
-/// From the last arrival to the check that noticed it.
+/// From the end of the minute of the last arrival to the check that noticed it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Silence {
     pub window: TimeWindow,
@@ -46,15 +45,18 @@ impl SilenceChecker {
     pub async fn check(&self) -> Result<CheckReport, InterfaceError> {
         let mut report = CheckReport::default();
         let senders = expected_senders(&*self.kv).await?;
-        for senders in senders.chunks(SENDERS_PER_QUERY) {
+        for senders in senders.chunks(SENDERS_AT_ONCE) {
             // Before the arrivals are read, so that a slow answer makes nobody silent.
             let now = self.clock.now();
-            let trace_id = new_trace_id();
-            let arrivals = self.arrivals.last_arrivals(senders, &trace_id).await?;
-            for (sender, arrival) in senders.iter().zip(arrivals) {
+            // Also before the arrivals. Otherwise another check could note the end of a silence in between, and this one would
+            // find nothing noted and tell of the same silence again.
+            let keys: Vec<KvKey> = senders.iter().map(note_key).collect();
+            let notes = Note::<Silence>::read_all(&*self.kv, &keys).await?;
+            let arrivals = last_arrivals(&*self.kv, senders).await?;
+            for ((sender, note), arrival) in senders.iter().zip(notes).zip(arrivals) {
                 let expected_since = sender.expected_since.clone();
                 let last_seen = arrival.map_or(expected_since.clone(), |it| it.max(expected_since));
-                report.count(self.check_sender(sender, last_seen, &now).await);
+                report.count(self.check_sender(sender, note, last_seen, &now).await);
             }
         }
         Ok(report)
@@ -64,12 +66,13 @@ impl SilenceChecker {
     async fn check_sender(
         &self,
         sender: &ExpectedSender,
+        note: Result<Note<Silence>, InterfaceError>,
         last_seen: Timestamp,
         now: &Timestamp,
     ) -> Result<bool, CheckError> {
         let key = note_key(sender);
         let kv = &*self.kv;
-        let mut note = Note::<Silence>::read(kv, &key).await?;
+        let mut note = note?;
         let facts = SilenceFacts {
             now: unix_ms(now),
             last_seen: unix_ms(&last_seen),

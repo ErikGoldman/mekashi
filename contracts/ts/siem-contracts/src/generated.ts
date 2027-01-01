@@ -71,6 +71,10 @@ export type TableName =
   | "group_reviews"
   | "case_history";
 /**
+ * A table with very many rows is stored as several tables, because one table can have only one commit at a time. Readers put them together. Every table has part 0. The maximum can grow at any time, and nothing else says it.
+ */
+export type PartNumber = number;
+/**
  * Iceberg snapshot ID as decimal text. It is a 64-bit integer, which JavaScript numbers cannot hold exactly.
  */
 export type SnapshotId = string;
@@ -329,7 +333,11 @@ export interface BatchCommitted {
   schema_version: SchemaVersion;
   trace_id: TraceId;
   table: TableName;
+  table_part: PartNumber;
   raw_object_id: Id;
+  /**
+   * Of this part of the table.
+   */
   snapshot_id: SnapshotId;
   /**
    * The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
@@ -346,6 +354,10 @@ export interface FinishedFile {
    */
   path: BlobPath;
   bytes: number;
+  /**
+   * The beginning of the day that all of its rows are about. Missing if the table is not split by day.
+   */
+  day?: Timestamp;
 }
 export interface TotalBudget {
   kind: "total";
@@ -762,6 +774,23 @@ export interface SpendContext {
   source_id?: SourceId;
 }
 /**
+ * Where the rows of raw objects go. An object belongs to the parts that were open when its newest log was received, so whoever stores it again, however late, chooses the same part. The scaler opens more parts when those that are open are not fast enough, and closes some when there is little to do. Readers look at all parts. Read by Ingest. Without it, only part 0 is open.
+ */
+export interface OpenParts {
+  schema_version: SchemaVersion;
+  /**
+   * The oldest first. Each was written some time before it counts, so that everybody knows of it by then. Those that no message can be about any more are left out.
+   */
+  changes: PartsChange[];
+}
+export interface PartsChange {
+  since: Timestamp;
+  /**
+   * The parts from 0 to this one are open.
+   */
+  last: PartNumber;
+}
+/**
  * One record the parser could not turn into events. Written by Parsers.
  */
 export interface ParseFailure {
@@ -795,6 +824,10 @@ export interface ParsedBatch {
   source_id: SourceId;
   raw_object_id: Id;
   raw_object_path: BlobPath;
+  /**
+   * That of the raw object.
+   */
+  table_part: PartNumber;
   parser_id: Id;
   /**
    * Increases with every parser promotion or rollback. The highest value wins.
@@ -966,6 +999,10 @@ export interface RawObjectRef {
    */
   sha256: Sha256;
   /**
+   * Where the rows of this object go. It is the same each time that somebody stores the object, so that the rows of a newer parser find those that they replace.
+   */
+  table_part: PartNumber;
+  /**
    * True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.
    */
   is_replay?: boolean;
@@ -1051,6 +1088,29 @@ export interface Report {
 export interface SupportedClaim {
   claim: NonEmptyText;
   queries: SupportingQueries;
+}
+/**
+ * A part of a search for a value in many files. Whoever does it copies the events that have one of the values into files that only this search reads. Written and read by Storage.
+ */
+export interface SearchTask {
+  schema_version: SchemaVersion;
+  search: Id;
+  /**
+   * Each part of a search has another one.
+   */
+  number: number;
+  /**
+   * Afterwards nobody waits for it.
+   */
+  until: Timestamp;
+  /**
+   * An event is wanted if it has at least one of them.
+   */
+  having: Entity[];
+  /**
+   * Data files of the events.
+   */
+  files: FinishedFile[];
 }
 /**
  * History of one change to a setting. Values are the whole setting record before and after.
@@ -1193,6 +1253,7 @@ export interface PreviousAssignment {
 export interface TidiedFiles {
   schema_version: SchemaVersion;
   table: TableName;
+  table_part: PartNumber;
   replaced: FinishedFile[];
   added: FinishedFile[];
 }
@@ -1206,6 +1267,10 @@ export interface TidyTask {
    * The one that the files are in.
    */
   table: TableName;
+  /**
+   * The part of the table that the files are in.
+   */
+  table_part: PartNumber;
   files: FinishedFile[];
 }
 /**

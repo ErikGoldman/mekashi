@@ -3,6 +3,7 @@ use std::sync::Arc;
 use sample_service::RawObjectChecker;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Queue};
+use siem_contracts::table_parts::FIRST_PART;
 use siem_contracts::testing::{FaultTiming, MemoryBlobStore, MemoryQueue};
 use siem_contracts::{ErrorKind, Id, RawObjectRef, SchemaVersion, SourceId, TraceId};
 
@@ -22,6 +23,7 @@ async fn fixture(stored: &[u8], promised: &[u8]) -> Fixture {
         source_id: SourceId::try_from("syslog").unwrap(),
         record_count: 1,
         sha256: sha256(promised),
+        table_part: FIRST_PART,
         is_replay: None,
     };
     let blobs = Arc::new(MemoryBlobStore::default());

@@ -388,7 +388,8 @@ If the detector saw what the table has in the end, the reported match is exactly
 too. It needs this order: the files of the batch, then the rules, then the notes, then the counts, then the notes of everybody.
 
 It assumes four things of the service. It reads the rules after the files and before it counts. If the rule is on
-then, it writes down and counts each event that its file has of the group, before it looks at the sum. It then brings every event that was
+then, it writes down and counts each event that its file has of the group, before it looks at the sum. It can leave this out if it remembers
+that the group was reported. It then brings every event that was
 written down and is still in the table, unless V46
 says otherwise. And it notes that a group is reported only after everybody was told. That a save replaces only the rule that it read, and counts the version up, is Rust code too, and
 tested. The rules are in
@@ -607,6 +608,8 @@ the last arrival with the limit of that sender. It decides exactly this:
 | It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
 
 The first promise is about a sender that is not retired in between, and whose last arrival never moves back.
+Rust therefore reads the note before the last arrival. In the other order, two checks at once could tell of the same silence
+twice.
 The rule is `decide` in `silence_check/specs/Lib.antt`, and what it means is in `silence_check/lemmas/Meaning.antt`.
 
 The proof covers what is decided and noted. The Rust service stores the note before it sends the signal, and
@@ -836,6 +839,31 @@ The rule is `choose` in `query_route/specs/Lib.antt`, and what it means is in `q
 The proof assumes that the index is right. It is filled by Rust, and tests check it. Two facts keep it right: a file of
 events never changes, and one row of the index has everything about its file, so half an entry cannot exist. The query
 learns the files of the table once, before it asks the index, so the answer is about the same files.
+
+## A search that many share (V48): proved
+
+If a search for a value has to read very much, many searchers copy the events with that value into a few files, and the query reads only
+these. V48 is in `query_route/lemmas/Meaning.antt` and has no code.
+
+| Promise | Without it |
+| --- | --- |
+| The query finds the same rows in the copies as in the files themselves | A large search would give another answer than a small one |
+
+It assumes that each file is in one of the tasks, and that the query waits until all of them are done. Tests check both.
+
+## Deleting the files that a merge replaced (V49): proved
+
+A merge makes one file of many, and the old ones only cost money. But the detector reads the very files that its messages name, and it can be
+days behind. `replaced_files` has no code, and covers the steps of all processes in any order.
+
+| Promise | Without it |
+| --- | --- |
+| The table never names a deleted file, whatever happens later | Every search of that day would fail |
+| The detector was finished with each deleted file that a message names | Nobody would hear of an attack in it |
+
+It assumes that each file gets into the table only once, which follows from V25 and V47, and that only files of the table are replaced. The look
+at the table can be old, because a file that left never comes back. That a search is over after two days is not proved, and neither is the
+slower cleanup of what crashes leave behind. That waits for 35 days, which is longer than any message.
 
 ## Searching only some days: proved
 

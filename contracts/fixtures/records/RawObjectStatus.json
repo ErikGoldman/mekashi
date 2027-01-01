@@ -9,7 +9,8 @@
         "path": "raw/syslog/2026-01-15/raw-1",
         "source_id": "syslog",
         "record_count": 3,
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "table_part": 0
       },
       "newest_received_at": "2026-01-15T10:00:00.000Z",
       "record_states": "pwd",
@@ -29,7 +30,8 @@
           "path": "raw/syslog/2026-01-15/raw-1",
           "source_id": "syslog",
           "record_count": 3,
-          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "table_part": 0
         },
         "newest_received_at": "2026-01-15T10:00:00.000Z",
         "record_states": "px",
@@ -48,7 +50,8 @@
           "path": "raw/syslog/2026-01-15/raw-1",
           "source_id": "syslog",
           "record_count": 3,
-          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "table_part": 0
         },
         "newest_received_at": "2026-01-15T10:00:00.000Z",
         "record_states": "pwd",

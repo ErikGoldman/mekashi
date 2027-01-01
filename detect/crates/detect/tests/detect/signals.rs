@@ -5,22 +5,29 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use detect::{Detector, Rule, RuleBook, StoredEvents, starter_rules};
+use detect::{
+    Detector, KnownGroups, NotedGaps, Rule, RuleBook, StoredEvents, WatchedArrivals, starter_rules,
+};
 use iceberg_tables::TableFiles;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use siem_contracts::decisions::{
     DecisionProgram, Detecting, LookCheck, LookDecision, LookFacts, ProgramFailure,
 };
+use siem_contracts::detected_files::DetectedFiles;
 use siem_contracts::interfaces::{
-    Disposition, GroupCounts, Handler, Kv, KvKey, Message, RunningCounts,
+    BlobStore, Disposition, GroupCounts, Handler, Kv, KvKey, Message, RunningCounts,
 };
+use siem_contracts::last_arrivals::last_arrivals;
+use siem_contracts::settings::save_record;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::{
     FaultTiming, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, test_editor,
 };
 use siem_contracts::{
-    Alert, ErrorKind, Event, FinishedFile, Id, InterfaceError, Result, Signal, SignalEntity,
-    SourceId, StageStat, TableName, TimeWindow, Timestamp, TraceId,
+    Alert, BlobPath, Entity, ErrorKind, Event, ExpectedSender, FinishedFile, Id, InterfaceError,
+    Result, Signal, SignalEntity, SourceId, StageStat, SystemClock, TableName, TimeWindow,
+    Timestamp, TraceId, kv_keys,
 };
 use storage::RowWriter;
 use table_rows::event_rows;
@@ -128,16 +135,23 @@ impl Detection {
         let detector = Detector {
             table_files: files.clone(),
             notes: notes.clone(),
+            detected: DetectedFiles {
+                kv: kv.clone(),
+                clock: clock.clone(),
+            },
             rules: RuleBook {
                 kv: kv.clone(),
                 starter,
             },
             alerts: alerts.clone(),
             counts: kv.clone(),
+            known_groups: KnownGroups::default(),
             signals: signals.clone(),
             signal_rows: signal_rows.clone(),
             entity_rows: entity_rows.clone(),
             stats: stats.clone(),
+            arrivals: WatchedArrivals::new(kv.clone(), clock.clone()),
+            gaps: NotedGaps::new(kv.clone(), clock.clone()),
             clock: clock.clone(),
             program: detecting_program(),
             look_check: Arc::new(CountsLooks {
@@ -178,14 +192,29 @@ impl Detection {
                 blobs: self.files.clone(),
                 root: "memory://".to_owned(),
             },
+            clock: Arc::new(SystemClock),
         };
         for (raw_object_id, own) in by_raw_object {
             let rows = event_rows(&own).unwrap();
-            let files = writer.write(TableName::Events, &raw_object_id, rows).await;
+            let files = writer
+                .write(
+                    TablePart::first_of(TableName::Events),
+                    &raw_object_id,
+                    vec![rows],
+                )
+                .await;
             let mut known = self.files_of.lock().unwrap();
             known.insert(raw_object_id, files.unwrap());
         }
         self.events.0.lock().unwrap().extend(events);
+    }
+
+    fn paths_of(&self, raw_object_id: &str) -> Vec<BlobPath> {
+        let files = self.files_of.lock().unwrap();
+        files[raw_object_id]
+            .iter()
+            .map(|it| it.path.clone())
+            .collect()
     }
 
     pub async fn detect(&self, raw_object_id: &str) -> Disposition {
@@ -197,7 +226,7 @@ impl Detection {
         json!({
             "schema_version": 1,
             "trace_id": "0123456789abcdef0123456789abcdef",
-            "table": "events",
+            "table": "events", "table_part": 0,
             "raw_object_id": raw_object_id,
             "snapshot_id": "7",
             "event_files": files.get(raw_object_id).cloned().unwrap_or_default(),
@@ -292,6 +321,42 @@ async fn the_golden_events_give_exactly_the_golden_signals() {
         let mandatory: Vec<&str> = mandatory.map(|signal| signal.signal_id.as_str()).collect();
         assert_eq!(alerted, mandatory);
     }
+}
+
+/// The time in a log can be wrong. The list is short, and the logs can name any number of machines.
+#[tokio::test]
+async fn only_the_machines_on_the_list_are_noted_with_their_arrival() {
+    let detection = Detection::new();
+    let mut event = login(0, "alice", true);
+    let entity = |name: &str| -> Entity {
+        serde_json::from_value(json!({ "type": "hostname", "value": name })).unwrap()
+    };
+    event.entities = ["web-1", "web-2"].map(entity).to_vec();
+    event.received_at = "2026-01-16T08:30:10.000Z".parse().unwrap();
+    let senders = ["web-1", "web-3"].map(|name| ExpectedSender {
+        schema_version: event.schema_version,
+        source_id: event.source_id.clone(),
+        entity: Some(entity(name)),
+        silent_after_minutes: 60.try_into().unwrap(),
+        expected_since: NOW.parse().unwrap(),
+        is_retired: false,
+    });
+    for sender in &senders {
+        let key = kv_keys::expected_sender(&sender.source_id, sender.entity.as_ref());
+        save_record(&*detection.kv, &key, sender).await.unwrap();
+    }
+    let raw_object_id = event.raw_object_id.clone();
+    let not_watched = ExpectedSender {
+        entity: Some(entity("web-2")),
+        ..senders[0].clone()
+    };
+    detection.commit(vec![event]).await;
+    assert_eq!(detection.detect(&raw_object_id).await.succeeded, ["m"]);
+
+    let all = [&senders[..], &[not_watched]].concat();
+    let arrivals = last_arrivals(&*detection.kv, &all).await.unwrap();
+    let expected = "2026-01-16T08:31:00.000Z".parse().unwrap();
+    assert_eq!(arrivals, [Some(expected), None, None]);
 }
 
 #[test]
@@ -597,6 +662,36 @@ async fn a_match_is_told_again_until_that_is_noted() {
     assert_eq!(detection.signals.waiting(), 0);
 }
 
+/// Otherwise an attack that goes on writes to one place of the database with each batch.
+#[tokio::test]
+async fn an_attack_that_goes_on_writes_nothing_more_once_it_is_known() {
+    let mut rules = starter_rules();
+    rules.retain(|rule| rule.rule_id.as_str() == "ssh_many_failed_logins");
+    let mut detection = Detection::with_rules(rules);
+    detect_one_by_one(&detection, &failures(0..10, "alice")).await;
+    assert_eq!(detection.signals.waiting(), 1);
+    let fail_next_note = || {
+        let faults = &detection.notes.faults;
+        faults.fail_next(
+            "kv.put_if_absent",
+            ErrorKind::Retryable,
+            FaultTiming::Before,
+        );
+    };
+    fail_next_note();
+    detect_one_by_one(&detection, &failures(10..15, "alice")).await;
+
+    // A detector that started later tries to write, and then learns it from the counts.
+    detection.detector.known_groups = KnownGroups::default();
+    let later = failures(15..17, "alice");
+    detection.commit(later.clone()).await;
+    assert_eq!(detection.detect(&later[0].raw_object_id).await.retry, ["m"]);
+    detect_one_by_one(&detection, &later[..1]).await;
+    fail_next_note();
+    detect_one_by_one(&detection, &later[1..]).await;
+    assert_eq!(detection.signals.waiting(), 1);
+}
+
 struct Stopped;
 
 #[async_trait]
@@ -829,6 +924,53 @@ async fn a_failed_step_is_repeated_until_everybody_knows() {
 async fn a_message_that_nobody_can_read_goes_to_a_person() {
     let detection = Detection::new();
     assert_eq!(detection.handle(json!({})).await.dead_letter, ["m"]);
+}
+
+/// Somebody deletes a file once the detector is finished with it, and a message can still come again.
+#[tokio::test]
+async fn a_message_that_comes_after_its_file_is_gone_is_done() {
+    let detection = Detection::new();
+    let events = [login(0, "alice", true)];
+    detect_one_by_one(&detection, &events).await;
+    let raw_object_id = &events[0].raw_object_id;
+    for file in detection.paths_of(raw_object_id) {
+        detection.files.delete(&file).await.unwrap();
+    }
+    let _: Vec<Signal> = sent(&detection.signals).await;
+    let disposition = detection.detect(raw_object_id).await;
+    assert_eq!(disposition.succeeded, ["m"]);
+    assert!(sent::<Signal>(&detection.signals).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_is_released_only_when_everybody_knows_what_is_in_it() {
+    let detection = Detection::new();
+    let event = login(0, "alice", true);
+    let raw_object_id = event.raw_object_id.to_string();
+    detection.commit(vec![event]).await;
+    let files = detection.paths_of(&raw_object_id);
+    let are_released = || detection.detector.detected.are_noted(&files);
+
+    let faults = &detection.stats.faults;
+    faults.fail_next("queue.send", ErrorKind::Retryable, FaultTiming::Before);
+    assert_eq!(detection.detect(&raw_object_id).await.retry, ["m"]);
+    assert_eq!(are_released().await.unwrap(), [false]);
+
+    assert_eq!(detection.detect(&raw_object_id).await.succeeded, ["m"]);
+    assert_eq!(are_released().await.unwrap(), [true]);
+}
+
+/// Then something is wrong, and nobody may take it for done.
+#[tokio::test]
+async fn a_message_whose_file_was_never_read_and_is_gone_is_not_done() {
+    let detection = Detection::new();
+    let event = login(0, "alice", true);
+    let raw_object_id = event.raw_object_id.to_string();
+    detection.commit(vec![event]).await;
+    for file in detection.paths_of(&raw_object_id) {
+        detection.files.delete(&file).await.unwrap();
+    }
+    assert_eq!(detection.detect(&raw_object_id).await.retry, ["m"]);
 }
 
 #[tokio::test]

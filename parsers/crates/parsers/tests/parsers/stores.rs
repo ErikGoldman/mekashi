@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
 use siem_contracts::raw_object::{RawRecord, compress};
+use siem_contracts::table_parts::PerPart;
 use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, pack};
 use siem_contracts::{
     ActiveParser, EnvelopeHeader, Event, FinishedFile, IndexTypesSetting, ParseFailure,
@@ -98,7 +99,7 @@ impl Stores {
             Arc::new(MemoryQueue::default()),
         );
         let stores = Self {
-            clock,
+            clock: clock.clone(),
             worker: ParseWorker {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
@@ -107,8 +108,9 @@ impl Stores {
                         blobs: blobs.clone(),
                         root: "memory://".to_owned(),
                     },
+                    clock,
                 },
-                parsed: parsed.clone(),
+                parsed: PerPart::new(|_| -> Arc<dyn Queue> { parsed.clone() }),
                 stats: stats.clone(),
                 marker: RecordMarker {
                     kv: kv.clone(),
@@ -186,6 +188,7 @@ impl Stores {
             "source_id": source_id,
             "record_count": record_count,
             "sha256": stored.sha256,
+            "table_part": 0,
         }))
         .unwrap();
         self.announce_stored(&reference, &stored.bytes).await;

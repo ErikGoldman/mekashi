@@ -20,6 +20,7 @@ mod repairing;
 mod retention;
 mod reviewing;
 mod scoring;
+mod searching;
 mod silence;
 mod slow_attacks;
 mod spending;
@@ -40,11 +41,12 @@ use decision_programs::built_programs;
 use detect::{LatenessChecker, SilenceChecker, SlowAttackFinder, VolumeChecker};
 use futures::future::join_all;
 use iceberg_tables::TableFiles;
-use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
+use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, OwnLogSender, RawSweeper, Submission};
 use local_pipeline::install_local_settings;
 use parsers::{ParserPromoter, ParserRepairer};
 use pipeline::{Programs, Queues, Seams, Stage, parser_sandbox};
 use score::GroupReviewer;
+use serde_json::json;
 use siem_contracts::decisions::{
     Alerting, Batching, CaseStatusRule, Committing, Decision, DecisionProgram, Detecting,
     InboxCleanup, Investigating, LatenessCheck, ModelSelection, ParserPromotion, Parsing,
@@ -52,25 +54,28 @@ use siem_contracts::decisions::{
     SpendCounter, StageLogic, StageProgram, VolumeCheck,
 };
 use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
+use siem_contracts::interfaces::{BlobStore, Clock, Disposition, Handler, Kv, Message, Queue};
+use siem_contracts::own_logs::{OwnLog, OwnSource, UNSENT_LOGS};
 use siem_contracts::raw_object::decompress;
+use siem_contracts::settings::{all_records, save_record};
+use siem_contracts::table_parts::{TELL_BEFORE_MS, TablePart, open_parts};
 use siem_contracts::testing::{
     Aim, Chaos, Coverage, Faults, Faulty, ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue,
     MemorySecrets, MemoryWebhooks, Trouble, test_editor, unpack,
 };
 use siem_contracts::{
-    Event, Id, ParseFailure, SettingEditor, SnapshotId, SourceId, SourceScope, TableName, TidyKind,
-    TidyTask, Timestamp, kv_keys,
+    Event, Id, ParseFailure, PartsChange, SettingEditor, SnapshotId, SourceId, SourceScope,
+    TableName, TidyKind, TidyTask, Timestamp, kv_keys,
 };
 use storage::testing::MemoryTables;
-use storage::{RowWriter, TableTurns};
+use storage::{ReplacedFileSweeper, RowWriter, SharedSearches, TableTurns};
 use table_rows::{read_events, read_failures};
 
 use alerting::{check_alerting, enable_channels};
 use detection::{EventsInMemory, chaos_rules, check_detection, login_line};
 use investigate::Investigator;
 use investigating::{QueriesInTheLab, check_investigations, waiting_investigations};
-use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue};
+use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue, part_of};
 use judging::{Judge, check_verdicts};
 use lateness::{GapsInMemory, check_late_senders, untold_late_senders};
 use promotion::{change_a_parser, check_parsers};
@@ -78,25 +83,31 @@ use repairing::{check_repairs, waiting_repairs};
 use retention::{check_retention, check_unreadable_files, give_up_a_log};
 use reviewing::{assign_models, check_reviews, models_in_the_lab, waiting_reviews};
 use scoring::check_scoring;
+use searching::{check_searches, search_for_something};
 use silence::{check_silences, expect_senders};
 use slow_attacks::{WeakSignalsInMemory, check_slow_attacks, untold_slow_attacks};
 use spending::{check_spending, pay, set_budgets};
 use volumes::{VolumesInMemory, check_volumes, untold_volume_changes};
 
 const RUNS: u64 = 200;
-/// Some calls, such as an escalation, do not happen in every run.
-const TRIES_TO_HIT: u64 = 50;
+/// Some calls, such as the look at the costs of a source that suddenly sends more, happen in few runs. The first hit ends the search.
+const TRIES_TO_HIT: u64 = 300;
 const STEPS: u32 = 120;
+/// A whole day passes at once.
+const STEPS_PER_JUMP: u32 = 40;
 const FILES_PER_PLAN: usize = 5;
 const TRIES_OF_A_MESSAGE: u32 = 20;
 /// More would leave less trouble for each of them, and fewer would leave some stages without work.
-const WORKING_AT_ONCE: usize = 16;
+const WORKING_AT_ONCE: usize = 20;
 const TROUBLE_IN: u32 = 20;
 const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const WAIT_FOR_MORE: Duration = Duration::from_secs(10);
-const EVENT_FILES: &str = "tables/siem/events/data/";
+/// Also those of the later parts.
+const EVENT_FILES: &str = "tables/siem/events";
+/// More would only make it less likely that two of them meet.
+const PARTS: u64 = 2;
 const LARGE_BODY_BYTES: usize = 200_000;
 /// Those that count logs.
 const STAGES: [&str; 3] = ["ingest", "parse", "detect"];
@@ -117,6 +128,7 @@ struct World {
 #[derive(Clone, Copy, Debug)]
 enum Role {
     Endpoint,
+    OwnLogSender,
     Stage(Stage),
     Sweepers,
     SilenceChecker,
@@ -128,6 +140,8 @@ enum Role {
     ParserRepairer,
     /// Makes one file of many small ones.
     TidyPlanner,
+    /// A person who looks for something in very many logs.
+    Searching,
     /// Anybody who pays for something, such as a model.
     Payer,
     /// A person who changes parsers.
@@ -140,8 +154,9 @@ enum Role {
 
 enum Program {
     Endpoint(Endpoint),
+    OwnLogSender(OwnLogSender),
     Stage(Stage, Box<dyn Handler>),
-    Sweepers(RawSweeper, InboxSweeper),
+    Sweepers(RawSweeper, InboxSweeper, Box<ReplacedFileSweeper>),
     SilenceChecker(SilenceChecker),
     SlowAttackFinder(SlowAttackFinder),
     VolumeChecker(VolumeChecker),
@@ -150,6 +165,7 @@ enum Program {
     Investigator(Investigator),
     ParserRepairer(ParserRepairer),
     TidyPlanner(Arc<dyn Queue>),
+    Searching(SharedSearches),
     Payer(CostRecorder),
     Promoter(ParserPromoter),
     Judge(Judge),
@@ -211,7 +227,6 @@ impl World {
             blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "blobs"),
             clock: self.clock.clone(),
             events: disturbed(&self.stored_events(), &chaos, role, "events"),
-            arrivals: disturbed(&self.stored_events(), &chaos, role, "arrivals"),
             weak_signals: disturbed(
                 &Arc::new(WeakSignalsInMemory(self.tables.clone())),
                 &chaos,
@@ -240,9 +255,10 @@ impl World {
             table_turns: TableTurns::default(),
             rows: RowWriter {
                 files: TableFiles {
-                    blobs: disturbed(&self.blobs, &chaos, role, "table files"),
+                    blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "table files"),
                     root: "memory://".to_owned(),
                 },
+                clock: self.clock.clone(),
             },
             queues: self
                 .recorded_queues()
@@ -257,6 +273,7 @@ impl World {
         };
         let program = match role {
             Role::Endpoint => Program::Endpoint(seams.endpoint()),
+            Role::OwnLogSender => Program::OwnLogSender(seams.own_log_sender()),
             Role::Stage(stage) => Program::Stage(stage, stage.start(&seams)),
             Role::SilenceChecker => Program::SilenceChecker(seams.silence_checker()),
             Role::SlowAttackFinder => Program::SlowAttackFinder(seams.slow_attack_finder()),
@@ -266,6 +283,13 @@ impl World {
             Role::Investigator => Program::Investigator(seams.investigator()),
             Role::ParserRepairer => Program::ParserRepairer(seams.parser_repairer()),
             Role::TidyPlanner => Program::TidyPlanner(seams.queues.tidy_tasks.clone()),
+            Role::Searching => Program::Searching(SharedSearches {
+                tasks: seams.queues.search_tasks.clone(),
+                clock: self.clock.clone(),
+                least_bytes: 0,
+                // Each file gets a task of its own.
+                task_bytes: 1,
+            }),
             Role::Payer => Program::Payer(seams.cost_recorder()),
             Role::Promoter => Program::Promoter(seams.parser_promoter()),
             Role::Judge => Program::Judge(Judge {
@@ -274,7 +298,11 @@ impl World {
                 clock: self.clock.clone(),
             }),
             Role::Cleaner => Program::Cleaner(seams.kv.clone()),
-            Role::Sweepers => Program::Sweepers(seams.raw_sweeper(), seams.inbox_sweeper()),
+            Role::Sweepers => Program::Sweepers(
+                seams.raw_sweeper(),
+                seams.inbox_sweeper(),
+                Box::new(seams.replaced_file_sweeper()),
+            ),
         };
         Process {
             role,
@@ -311,8 +339,12 @@ impl World {
                 j.logs.file_announced(body);
                 j.raw_files.announced(body);
             }),
-            parsed: recorded(&self.queues.parsed, |j, body| j.commits.asked_for(body)),
-            committed: recorded(&self.queues.committed, |j, body| j.commits.announced(body)),
+            parsed: self.queues.parsed.map(|_, queue| {
+                recorded(queue, |j, body| j.commits.of(part_of(body)).asked_for(body))
+            }),
+            committed: recorded(&self.queues.committed, |j, body| {
+                j.commits.of(part_of(body)).announced(body)
+            }),
             signals: recorded(&self.queues.signals, |j, body| j.signals.sent(body)),
             alerts: recorded(&self.queues.alerts, |j, body| j.alerts.sent(body)),
             case_requests: recorded(&self.queues.case_requests, |j, body| {
@@ -446,7 +478,9 @@ impl Process {
                 };
                 let finished: Note = match stage {
                     Stage::Batcher => |j, body| j.logs.finished(body),
-                    Stage::EventCommitter => |j, body| j.commits.finished(body),
+                    Stage::EventCommitter(_) => {
+                        |j, body| j.commits.of(part_of(body)).finished(body)
+                    }
                     _ => |_, _| {},
                 };
                 let recorded = RecordedHandler {
@@ -459,6 +493,9 @@ impl Process {
                     .input(&world.queues)
                     .deliver(&recorded, max_batch)
                     .await;
+            }
+            Program::OwnLogSender(sender) => {
+                let _ = sender.send_waiting().await;
             }
             Program::SilenceChecker(checker) => {
                 let _ = checker.check().await;
@@ -473,6 +510,7 @@ impl Process {
                 let _ = checker.check().await;
             }
             Program::TidyPlanner(tasks) => plan_tidying(&**tasks, &world.tables).await,
+            Program::Searching(searches) => search_for_something(searches, world).await,
             Program::GroupReviewer(reviewer) => {
                 let _ = reviewer.review_waiting().await;
             }
@@ -487,9 +525,10 @@ impl Process {
             Program::Promoter(promoter) => change_a_parser(promoter).await,
             Program::Judge(judge) => judge.close_a_case(&world.journal).await,
             Program::Cleaner(kv) => give_up_a_log(&**kv, world).await,
-            Program::Sweepers(raw, inbox) => {
+            Program::Sweepers(raw, inbox, replaced) => {
                 let _ = raw.sweep().await;
                 let _ = inbox.sweep().await;
+                let _ = replaced.sweep().await;
             }
         }
         None
@@ -510,14 +549,18 @@ async fn plan_tidying(tasks: &dyn Queue, tables: &MemoryTables) {
     ];
     for (kind, table) in merge_and_index {
         // Those are the ones that others replace at the same time.
-        for file in tables.files(table).into_iter().rev().take(FILES_PER_PLAN) {
-            let task = TidyTask {
-                schema_version: 1.try_into().unwrap(),
-                kind,
-                table,
-                files: vec![file],
-            };
-            let _ = tasks.send(&serde_json::to_string(&task).unwrap()).await;
+        for part in TablePart::all_of(table) {
+            let files = tables.files_of_part(part).into_iter();
+            for file in files.rev().take(FILES_PER_PLAN) {
+                let task = TidyTask {
+                    schema_version: 1.try_into().unwrap(),
+                    kind,
+                    table,
+                    table_part: part.part,
+                    files: vec![file],
+                };
+                let _ = tasks.send(&serde_json::to_string(&task).unwrap()).await;
+            }
         }
     }
 }
@@ -544,11 +587,34 @@ async fn keep_raw_files_for_a_day(kv: &dyn Kv) {
     kv.put_if_absent(&key, setting, None).await.unwrap();
 }
 
+/// The logs have a fixed time, and the clock goes on for more than a week.
+async fn read_all_of_syslog(kv: &dyn Kv) {
+    let setting = r#"{"schema_version":1,"scope":{"kind":"source","source_id":"syslog"},
+        "max_hours_late":168,"max_minutes_ahead":10,"otherwise":"use_arrival","current_within_minutes":60}"#;
+    let key = kv_keys::event_times(&SourceScope::Source(source("syslog")));
+    kv.put_if_absent(&key, setting, None).await.unwrap();
+}
+
 /// The reviewer is sometimes less sure, so some parsers of AI go live by themselves and others wait for a person.
 async fn let_sure_parsers_go_live(kv: &dyn Kv) {
     let setting = r#"{"schema_version":1,"scope":{"kind":"global"},"automatic_from":"high"}"#;
     let key = kv_keys::parser_acceptance(&SourceScope::Global);
     kv.put_if_absent(&key, setting, None).await.unwrap();
+}
+
+async fn unsent_own_logs(world: &World) -> usize {
+    let unsent: Vec<OwnLog> = all_records(&*world.kv, UNSENT_LOGS).await.unwrap();
+    unsent.len()
+}
+
+fn used_stages() -> Vec<Stage> {
+    let is_used = |stage: &Stage| match stage {
+        Stage::EventCommitter(part)
+        | Stage::FailureCommitter(part)
+        | Stage::TidyCommitter(part) => u64::from(*part) < PARTS,
+        _ => true,
+    };
+    Stage::all().into_iter().filter(is_used).collect()
 }
 
 fn source(name: &str) -> SourceId {
@@ -560,6 +626,7 @@ impl Run {
         let world = World::new();
         install_local_settings(&*world.kv).await.unwrap();
         keep_raw_files_for_a_day(&*world.kv).await;
+        read_all_of_syslog(&*world.kv).await;
         let_sure_parsers_go_live(&*world.kv).await;
         expect_senders(&*world.kv).await;
         set_budgets(&world).await;
@@ -586,9 +653,10 @@ impl Run {
 
     /// Two of each, because a deployment can run more than one.
     fn start_all(&mut self) -> Vec<Process> {
-        let stages = Stage::ALL.map(Role::Stage);
-        let mut roles = [stages, stages].concat();
+        let stages: Vec<Role> = used_stages().into_iter().map(Role::Stage).collect();
+        let mut roles = [stages.clone(), stages].concat();
         roles.extend([Role::Endpoint, Role::Endpoint, Role::Sweepers]);
+        roles.extend([Role::OwnLogSender, Role::OwnLogSender]);
         roles.extend([Role::SilenceChecker, Role::SilenceChecker]);
         roles.extend([Role::SlowAttackFinder, Role::SlowAttackFinder]);
         roles.extend([Role::VolumeChecker, Role::VolumeChecker]);
@@ -603,6 +671,7 @@ impl Run {
         let mut processes = self.start_all();
         for role in [
             Role::TidyPlanner,
+            Role::Searching,
             Role::Payer,
             Role::Promoter,
             Role::Judge,
@@ -610,9 +679,20 @@ impl Run {
         ] {
             processes.extend([self.start(role), self.start(role)]);
         }
-        for _ in 0..STEPS {
+        for step in 0..STEPS {
             self.world.clock.advance_ms(self.random.i64(0..HOUR_MS));
+            // Replaced files are deleted after whole days, while messages about them can still wait.
+            if step % STEPS_PER_JUMP == STEPS_PER_JUMP - 1 {
+                self.world.clock.advance_ms(DAY_MS);
+            }
             self.write_logs();
+            // Each gets a raw file of its own, which all later stages have to work on.
+            if self.random.u32(0..10) == 0 {
+                self.write_own_log().await;
+            }
+            if self.random.u32(0..10) == 0 {
+                self.open_or_close_parts().await;
+            }
             for queue in self.world.queues.all() {
                 queue.shuffle(&mut self.random);
                 if self.random.u32(0..10) == 0 {
@@ -630,9 +710,16 @@ impl Run {
         self.world.clock.advance_ms(DAY_MS);
         self.resend_what_was_given_up();
         let mut processes = self.start_all();
+        let mut is_searched = false;
         for _ in 0..1_000 {
             if self.unsent.is_empty() && self.unfinished().await == 0 {
-                return;
+                if is_searched {
+                    return;
+                }
+                // Now every log is there.
+                let searching = self.start(Role::Searching);
+                self.work_together(&mut [searching]).await;
+                is_searched = true;
             }
             // A group is reviewed again only after a few minutes, and a case is investigated again after an hour.
             self.world.clock.advance_ms(MINUTE_MS);
@@ -671,8 +758,9 @@ impl Run {
     }
 
     async fn unfinished(&self) -> usize {
-        let inputs = Stage::ALL.map(|stage| stage.input(&self.world.queues).waiting());
-        inputs.into_iter().sum::<usize>()
+        let inputs = self.world.queues.all().into_iter();
+        inputs.map(|queue| queue.waiting()).sum::<usize>()
+            + unsent_own_logs(&self.world).await
             + waiting_reviews(&self.world).await
             + waiting_investigations(&self.world).await
             + waiting_repairs(&self.world).await
@@ -724,6 +812,39 @@ impl Run {
         }
     }
 
+    /// As the scaler does. A batcher can have chosen a part for a file before, and try again after it.
+    async fn open_or_close_parts(&mut self) {
+        let kv = &*self.world.kv;
+        let now_ms = self.world.clock.now().unix_ms().unwrap();
+        let mut open = open_parts(kv).await.unwrap();
+        open.changes.push(PartsChange {
+            since: Timestamp::from_unix_ms(now_ms + TELL_BEFORE_MS).unwrap(),
+            last: self.random.u64(0..PARTS).try_into().unwrap(),
+        });
+        let key = kv_keys::open_parts();
+        save_record(kv, &key, &open).await.unwrap();
+    }
+
+    /// Nobody has to acknowledge it. It must arrive from the moment on when it is in the KV store.
+    async fn write_own_log(&mut self) {
+        self.next_number += 1;
+        let number = self.next_number;
+        let fields = json!({
+            "kind": "sign_in", "user": format!("log {number}"), "is_success": true,
+        });
+        let fields = fields.as_object().unwrap().clone();
+        let log = OwnLog::new(OwnSource::Audit, self.world.clock.now(), fields);
+        let id = number.to_string();
+        let left = log.leave(&*self.world.kv, &id).await.unwrap();
+        let record_id = sha256(left.key.sort.as_bytes());
+        let log = Log {
+            source_id: log.source_id.clone(),
+            number,
+            body: log.body(),
+        };
+        self.acknowledged.insert(record_id.to_string(), log);
+    }
+
     async fn check(&self) {
         let not_counted = check_unreadable_files(&self.world);
         for queue in self.world.queues.all() {
@@ -758,6 +879,7 @@ impl Run {
         check_alerting(&self.world);
         check_parsers(&self.world).await;
         check_repairs(&self.world).await;
+        check_searches(&self.world).await;
         self.world.journal.check().await;
     }
 
@@ -781,7 +903,7 @@ impl Run {
                     || text.contains(&format!(" port {number} "));
                 assert!(is_same, "log {number}: {text}");
             } else {
-                assert_ne!(*log.source_id, *"syslog", "log {number} was lost");
+                assert_eq!(*log.source_id, *"cloudtrail", "log {number} was lost");
                 let is_known = failed.contains(record_id.as_str()) || given_up.contains(record_id);
                 assert!(is_known, "log {number} was lost");
             }
@@ -847,7 +969,8 @@ impl Run {
 
     /// What the commits to the events table say about themselves, the oldest first.
     fn committed_items(&self) -> Vec<(SnapshotId, serde_json::Value)> {
-        let commits = self.world.tables.history(TableName::Events).into_iter();
+        let parts = TablePart::all_of(TableName::Events).into_iter();
+        let commits = parts.flat_map(|part| self.world.tables.history(part));
         let items = commits.flat_map(|commit| {
             let snapshot_id = commit.snapshot_id;
             let items = commit.items.into_iter();
@@ -859,7 +982,10 @@ impl Run {
     /// A stage can stop between its result and its count. The retry then counts the log, but maybe in
     /// another raw object or for a newer parser. It cannot count the logs of a file that is deleted by then.
     fn check_stats(&self, not_counted: &HashSet<Id>) {
-        let rows = self.world.tables.rows(TableName::StageStats);
+        let rows = self
+            .world
+            .tables
+            .rows(TablePart::first_of(TableName::StageStats));
         let mut keys = HashSet::new();
         for row in &rows {
             let key = ["stage", "source_id", "stat_id"].map(|field| row[field].as_str().unwrap());
@@ -895,7 +1021,10 @@ impl Run {
 
     /// Detection looked at the snapshot that holds the events of each raw object.
     async fn check_newest_events_were_looked_at(&self, events: &[Event]) {
-        let rows = self.world.tables.rows(TableName::StageStats);
+        let rows = self
+            .world
+            .tables
+            .rows(TablePart::first_of(TableName::StageStats));
         let looked_at = rows.iter().filter(|row| row["stage"] == "detect");
         let looked_at: HashSet<&str> = looked_at
             .map(|row| row["stat_id"].as_str().unwrap())
@@ -933,8 +1062,13 @@ impl fmt::Display for Plan {
     }
 }
 
-/// Returns how many raw files were deleted.
-fn run(plan: &Plan, coverage: &Coverage) -> usize {
+/// What the sweepers of a run deleted.
+struct Deleted {
+    raw_files: usize,
+    event_files: usize,
+}
+
+fn run(plan: &Plan, coverage: &Coverage) -> Deleted {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -945,15 +1079,22 @@ fn run(plan: &Plan, coverage: &Coverage) -> usize {
         run.recover().await;
         run.clean_up().await;
         run.check().await;
-        let files = run.world.journal.raw_files.all();
-        files.iter().filter(|file| file.is_deleted).count()
+        let journal = &run.world.journal;
+        journal.event_files.check(&run.world.tables);
+        let files = journal.raw_files.all();
+        Deleted {
+            raw_files: files.iter().filter(|file| file.is_deleted).count(),
+            event_files: journal.event_files.deleted_count(),
+        }
     })
 }
 
 /// A call that no run makes would otherwise go unnoticed.
 fn assert_each_is_used(seams: &[String]) {
     let queues = Queues::new(|name| format!("to {name}: queue.send"));
-    let queues = queues.all().map(String::clone);
+    let queues = used_stages()
+        .into_iter()
+        .map(|stage| stage.input(&queues).clone());
     let programs = [
         RawRetention::PROGRAM,
         InboxCleanup::PROGRAM,
@@ -978,9 +1119,9 @@ fn assert_each_is_used(seams: &[String]) {
     ];
     let programs = programs.map(|name| format!("to program: {name}"));
     let deletion = ["to blobs: blob.delete".to_owned()];
-    for expected in queues.iter().chain(&programs).chain(&deletion) {
+    for expected in queues.chain(programs).chain(deletion) {
         // A queue can also get many messages in one call.
-        let is_used = seams.iter().any(|seam| seam.contains(expected));
+        let is_used = seams.iter().any(|seam| seam.contains(&expected));
         assert!(is_used, "no run has a call {expected}");
     }
 }
@@ -1005,14 +1146,20 @@ fn aim_from(variable: &str) -> Option<Aim> {
 #[derive(Default)]
 struct Outcome {
     coverage: Coverage,
-    deleted: AtomicUsize,
+    deleted_raw_files: AtomicUsize,
+    deleted_event_files: AtomicUsize,
     failed: Mutex<Vec<String>>,
 }
 
 impl Outcome {
     fn try_plan(&self, plan: &Plan) {
         match catch_unwind(AssertUnwindSafe(|| run(plan, &self.coverage))) {
-            Ok(count) => _ = self.deleted.fetch_add(count, Ordering::Relaxed),
+            Ok(deleted) => {
+                let (raw, events) = (deleted.raw_files, deleted.event_files);
+                self.deleted_raw_files.fetch_add(raw, Ordering::Relaxed);
+                self.deleted_event_files
+                    .fetch_add(events, Ordering::Relaxed);
+            }
             Err(_) => self.failed.lock().unwrap().push(plan.to_string()),
         }
     }
@@ -1050,11 +1197,13 @@ fn nothing_is_lost_or_doubled_whatever_goes_wrong_between_processes() {
     let seeds: Vec<u64> = (first_seed..first_seed + runs).collect();
     for_each_in_parallel(&seeds, |&seed| outcome.try_plan(&Plan { seed, aim: None }));
     outcome.assert_all_passed();
-    assert_ne!(
-        outcome.deleted.load(Ordering::Relaxed),
-        0,
-        "no run deleted a raw file"
-    );
+    for (deleted, kind) in [
+        (&outcome.deleted_raw_files, "raw file"),
+        (&outcome.deleted_event_files, "file of events"),
+    ] {
+        let count = deleted.load(Ordering::Relaxed);
+        assert_ne!(count, 0, "no run deleted a {kind}");
+    }
     assert_each_is_used(&outcome.coverage.seams());
 
     let gaps = outcome.coverage.gaps().into_iter();

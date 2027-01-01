@@ -10,6 +10,8 @@ mod content_encoding;
 mod endpoint;
 mod http;
 mod inbox;
+mod own_log_sender;
+mod part_choice;
 mod raw_sweeper;
 mod upload_memory;
 
@@ -17,6 +19,8 @@ pub use batcher::Batcher;
 pub use endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
 pub use http::router;
 pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS, load as load_inbox_body};
+pub use own_log_sender::OwnLogSender;
+pub use part_choice::PartChoice;
 pub use raw_sweeper::RawSweeper;
 pub use upload_memory::UploadMemory;
 

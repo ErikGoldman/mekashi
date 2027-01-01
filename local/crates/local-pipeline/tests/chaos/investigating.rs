@@ -10,6 +10,7 @@ use score::ScoreReader;
 use serde_json::{Value, json};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, QueryEngine};
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{
     AlertKind, ErrorKind, Id, InterfaceError, Microusd, QueryEstimate, QueryPage, QueryRequest,
     QueryStatus, Report, Result, TableName, UntrustedContent,
@@ -42,7 +43,10 @@ impl QueriesInTheLab {
         if !sql.contains("FROM signals") {
             return vec![vec!["something".into()]];
         }
-        let signals = self.tables.rows(TableName::Signals).into_iter();
+        let signals = self
+            .tables
+            .rows(TablePart::first_of(TableName::Signals))
+            .into_iter();
         let ids = signals.map(|signal| signal["signal_id"].clone());
         ids.filter(|id| sql.contains(id.as_str().unwrap()))
             .map(|id| vec![id])
@@ -137,7 +141,9 @@ pub async fn waiting_investigations(world: &World) -> usize {
 
 pub async fn check_investigations(world: &World) {
     check_steps(&world.journal.investigations.steps());
-    let history = world.tables.rows(TableName::CaseHistory);
+    let history = world
+        .tables
+        .rows(TablePart::first_of(TableName::CaseHistory));
     let of_change =
         |change: &'static str| history.iter().filter(move |row| row["change"] == change);
     let requested = world.journal.investigations.requested_cases();

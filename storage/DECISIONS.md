@@ -33,11 +33,21 @@
 - **DuckDB queries cost nothing extra**, so the engine records no cost.
 - **`parse_failures` has no partition by day**, although the spec asks for one, because its rows have no
   time. That needs a new field in `ParseFailure`.
-- **The value index has one row per file of events, with all its entities.** So a file is in it completely or not at all,
-  and a file without any entity is known too.
+- **The value index has one row for each value of each file of events, sorted by value.** So a search reads a few small blocks of each file of the
+  index. Before, each file of events had one row with all of its values, and every search read the whole index: 2.5 s and 105 MB for 20 million
+  made-up values. Now a search in a file with 4 million values (21 MB) takes 0.01 s, on a developer's machine.
+- **All rows about a file of events are in the same file of the index**, and one of them says that the file is known. So a file is in the index
+  completely or not at all, and a file without any value is known too.
+- **Only that row has the path**, and the others have a number made from it. With the path in each row, a merge would need several times as much
+  memory. If two files had the same number, a search would read both, and miss nothing.
+- **A search for a value that leaves more than 4 GB to read is shared.** Searchers copy the events that have the value into `tmp/searches/`, and
+  the same query then reads only the copies (V48). There is no second query language, and a small search is as fast as before.
+- **A task is done when its mark is there**, and the query looks for the marks twice a second. So nothing else has to remember what is going on.
+  A look that fails is only repeated. A task that comes twice writes the same files. After ten minutes the query fails, and nobody works on its tasks any more.
+- **A question without a value is not shared.** Sharing sums and sorting would need a query engine of its own.
 - **It is split by day, like the events.** Somebody who is in the logs of every day is in every file, so only the days make a
   question about them cheap. With 10 million events in 30 days, the newest logs of such a person took 0.94 s without a range of
-  time and 0.10 s for the last day.
+  time and 0.10 s for the last day, with the index as it was before.
 - **The index is written after the events, by others.** No commit waits for it. A file that is not in it
   yet is read, which the proved program `core/query_route` decides.
 - **Merges and the index are work for any number of workers.** A planner looks at the tables every 10 seconds and only says what
@@ -69,6 +79,31 @@
   their newest 20 snapshots. The data files of a snapshot that is not listed any more stay for now.
 - **A swap tries again if others change the table meanwhile**, as long as the table still has all files that were merged. A file never
   changes, so the merged one is still right. Before, a table that always changes would never have got larger files.
+
+- **A table that gets too many commits has parts, and not more programs for one table.** Iceberg orders all commits to a table, so a second
+  program would only make the first one try again. Parts are tables of their own, and nothing has to agree between them.
+- **All rows of a raw object are in the same part.** So replacing the rows of an older parser stays one commit to one table.
+- **A reader always looks at all parts**, also at those that are closed. An empty part costs one look at the catalog.
+
+- **Work on the files is planned day by day.** A day is looked at again when a new manifest names it, and forgotten when nothing is left to do.
+  So old days cost nothing, however many there are.
+- **Each finished file says of which day it is**, and a table refuses it if that is wrong. So a swap opens only the manifests of that day.
+- **The notes say on which days each raw file has rows**, so replacing them searches only these days, and nothing if there are none.
+- **A file that no table names is deleted 35 days after somebody noticed that.** A crash leaves files, and so does each merge, and nobody can
+  tell them from a file whose message still waits. No message waits that long by itself. If a person sends dead letters again even later, the
+  committer does not find the file and refuses the message, and the raw file is still there.
+- **A replaced file of events is deleted after two days, if the detector is finished with it.** The detector reads the very files that its messages
+  name, and these are the ones that a merge replaces. So it notes each file once everybody knows what is in it. Without a note the file stays, so a
+  note that gets lost costs only space. V49 says why nobody misses such a file.
+- **The notes stay for 60 days**, because a message can come again after its file is gone. Then the detector sees the note and is done.
+- **Merged files need no note**, because no message names them. Their names say what they are.
+- **Work on files that are gone is done.** A task can wait for days, and then somebody else did it long ago.
+- **The name of a data file has the day on which it was written.** The same rows could otherwise get the name of a file that is about to be
+  deleted.
+- **Replaced rows still go away when somebody saves, not when somebody searches.** Hiding them in each query would make a new parser cheap,
+  and every search slower. A new parser is rare, and searches are not.
+- **The manifests of 100,000 files stay in memory**, those that were used last. Before, all of them stayed, which would have filled the
+  memory of `store` within weeks at 1 PB a day.
 
 ## Our own Iceberg library
 

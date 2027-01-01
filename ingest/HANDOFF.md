@@ -17,6 +17,8 @@
   again. If the sweeper removes the status in that moment, no status is left that would lead to it. Nothing is lost,
   but the file is kept longer than it should be. A time to live is at least a day, and the message normally comes back
   after a minute.
+  The same happens if the batcher brings a deleted file back and then stops before it announces it. The status stays, and says that its logs are
+  waiting, although their events are in the table. The chaos test saw this in 1 of 900 runs.
 
 - **The preview counts files and requests, not bytes**, because a status does not hold the size. It reads the status of every raw
   file, and more files can be old enough by the time that a person agrees.

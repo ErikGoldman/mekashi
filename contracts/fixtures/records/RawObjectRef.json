@@ -7,7 +7,8 @@
       "path": "raw/syslog/2026-01-15/raw-1",
       "source_id": "syslog",
       "record_count": 2,
-      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "table_part": 0
     }
   ],
   "invalid": [
@@ -20,7 +21,8 @@
         "path": "raw/syslog/2026-01-15/raw-1",
         "source_id": "syslog",
         "record_count": -1,
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "table_part": 0
       }
     },
     {
@@ -32,7 +34,8 @@
         "path": "raw/syslog/2026-01-15/raw-1",
         "source_id": "syslog",
         "record_count": 1.5,
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "table_part": 0
       }
     },
     {
@@ -44,7 +47,8 @@
         "path": "raw/syslog/2026-01-15/raw-1",
         "source_id": "syslog",
         "record_count": "2",
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "table_part": 0
       }
     },
     {
@@ -56,7 +60,8 @@
         "path": "raw/syslog/2026-01-15/raw-1",
         "source_id": "syslog",
         "record_count": 2,
-        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "table_part": 0
       }
     },
     {
@@ -68,7 +73,8 @@
         "path": "etc/passwd",
         "source_id": "syslog",
         "record_count": 2,
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "table_part": 0
       }
     },
     {
@@ -80,7 +86,8 @@
         "path": "raw//x",
         "source_id": "syslog",
         "record_count": 2,
-        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "table_part": 0
       }
     }
   ]

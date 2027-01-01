@@ -1,0 +1,5 @@
+//! A merge replaces a file of events, and somebody deletes it some days later. `specs/Lib.antt` says what each may do, and
+//! `lemmas/Meaning.antt` proves that nobody misses the file. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

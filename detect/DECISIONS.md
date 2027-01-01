@@ -32,10 +32,12 @@
   another amount. Whoever tries millions of made-up names makes a count for each, and nothing else would show that.
 - **Counts and notes stay for 10 days** after their window, or after they arrived if that is later. So logs of one attack that arrive more
   than 10 days apart are no match. They come at most 7 days late, unless a person allows more.
-- **One group is one partition in the database, and that takes about 1,000 changes a second.** Each batch adds all its events of a group at
-  once, so this is far away.
+- **One group is one partition in the database, and that takes about 1,000 small changes a second.** Each batch adds all its events of a group
+  at once. Once a detector knows that everybody has heard of a match, it writes nothing more about the group. So a rule that only counts is
+  quiet soon after its limit, however long the attack goes on.
 - **A group that has enough events is read whole.** If an address fails a million times and then logs in, the detector loads a
-  million short notes once.
+  million short notes once. Notes about only the first failures would be enough, but then a newer parser that moves one of them to another time
+  could hide the match, and the proof in `core/detection_seam` would not hold.
 - **A changed rule gets the next version, and no rule can be deleted**, only switched off. Otherwise a version could mean two
   things, and the ID of a signal would too.
 - **A trial runs the detector's proved program**, with services that only note what it finds. So a trial cannot differ from
@@ -61,8 +63,12 @@
 - **An import retires nobody.** It says who is watched and not in the list. A list can be incomplete, and an attacker could
   take a machine out of it. It also never resets how long a machine has been silent.
 - **One bad line refuses the whole list**, because a table with other columns would give wrong names.
-- **Silence is measured by arrival**, and not by the time in a log, because the clock of a machine can be wrong. The
-  arrival comes from Ingest's count of the raw file that has the log.
+- **Silence is measured by arrival**, and not by the time in a log, because the clock of a machine can be wrong. It
+  is when the endpoint received the log.
+- **Whoever handles a new log notes the arrival**, so the check reads one small record for each sender, however many events
+  are stored. The batcher does it for a source, because a log that nobody can parse is a log too. The detector does it
+  for the machines on the list. The note has the end of the minute, so that a sender costs one write a minute, and nobody
+  counts as silent too early.
 - **A silence is stored before its signal is sent.** Its two times are part of the signal's ID, so a check that is
   repeated gives the same signal.
 - **A silence is a medium signal of the rule `nothing_arrives`.** Alone it opens no case. With one
@@ -75,6 +81,8 @@
 - **A signal names at most 1,000 events**, the newest ones before the match. It does not say if there were more.
 - **A machine is never up to date if even its newest log is old in every hour** in which it sends something. One current hour
   is enough to leave it alone, so a machine that was offline is not reported once it has caught up. V43 decides.
+- **The detector notes the gaps when logs arrive**, so the check never reads the events. A machine has one record with the
+  smallest gap of each hour of three days, in whole minutes. It costs about one write an hour.
 - **The gaps also say what is likely wrong**: a gap that never changes is a clock or a time zone, one that grows is a machine
   that writes faster than it sends, and one that changes is a machine that collects logs and sends them later.
 - **This is an alert of low severity and no signal.** Nobody attacked. But rules can be blind there, so people must know. One
@@ -86,3 +94,5 @@
 - **A sudden surge of logs is a mandatory alert**, so people hear of it within about 20 minutes: the check runs every 10 minutes, and logs of the
   last 10 are not counted yet. The alert says what a day at that rate costs more, at the average cost of a log in the last 7 days.
 - **A new source raises no such alert**, because nobody knows what is usual for it. Budgets and the spending limit still count what it costs.
+- **A file that names too many machines is an alarm**, because then nobody knows how late some of them are. Whoever can send logs can also
+  invent names.

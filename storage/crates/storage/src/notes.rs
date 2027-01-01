@@ -2,14 +2,15 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use siem_contracts::interfaces::{Kv, KvKey, KvRecord};
-use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName, kv_keys};
+use siem_contracts::table_parts::TablePart;
+use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, kv_keys};
 
 use crate::commit_log::Item;
 
 /// What was in the commits that a table does not list any more. There is one note for each key, about its newest item.
 pub(crate) struct Notes {
     pub kv: Arc<dyn Kv>,
-    pub table: TableName,
+    pub table: TablePart,
 }
 
 /// An item, and the snapshot that brought it into the table.

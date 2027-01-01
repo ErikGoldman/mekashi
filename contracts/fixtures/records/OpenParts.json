@@ -1,0 +1,23 @@
+{
+  "valid": [
+    { "schema_version": 1, "changes": [] },
+    {
+      "schema_version": 1,
+      "changes": [
+        { "since": "2026-01-15T10:00:00.000Z", "last": 1 },
+        { "since": "2026-01-15T12:00:00.000Z", "last": 0 }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a part that does not exist",
+      "value": { "schema_version": 1, "changes": [{ "since": "2026-01-15T10:00:00.000Z", "last": 1000 }] }
+    },
+    {
+      "why": "nobody knows when it counts",
+      "value": { "schema_version": 1, "changes": [{ "last": 1 }] }
+    },
+    { "why": "no changes", "value": { "schema_version": 1 } }
+  ]
+}

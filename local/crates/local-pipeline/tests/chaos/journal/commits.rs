@@ -7,6 +7,7 @@ use serde::Deserialize;
 use siem_contracts::decisions::{
     DecisionProgram, ParserVersion, StepKind, TraceFacts, TraceStep, TraceVerdict,
 };
+use siem_contracts::table_parts::PartNumber;
 use siem_contracts::testing::UnverifiedCommitTrace;
 use siem_contracts::{BatchCommitted, Id, SnapshotId};
 use storage::Commit;
@@ -86,12 +87,11 @@ impl CommitJournal {
         self.entries.lock().unwrap().push(entry);
     }
 
-    /// Panics unless every raw object went through the protocol, and no message was left.
-    pub async fn check(&self) {
+    /// Panics unless every raw object went through the protocol, and no message was left. Returns all of them.
+    pub async fn check(&self) -> BTreeSet<Id> {
         let entries = self.entries.lock().unwrap().clone();
         let raw_object_ids: BTreeSet<&Id> = entries.iter().filter_map(Entry::asks_for).collect();
-        assert!(!raw_object_ids.is_empty());
-        for raw_object_id in raw_object_ids {
+        for raw_object_id in &raw_object_ids {
             let steps = History::new(raw_object_id).steps(&entries);
             let of_kind = |kind| -> BTreeSet<(u64, &str)> {
                 let steps = steps.iter().filter(|step| step.kind == kind);
@@ -107,6 +107,7 @@ impl CommitJournal {
                 "{raw_object_id:?} {trace:#?}"
             );
         }
+        raw_object_ids.into_iter().cloned().collect()
     }
 }
 
@@ -218,6 +219,16 @@ fn step(kind: StepKind, snapshot: u64, version: Option<&ParsedBy>) -> TraceStep 
             promotion_seq: version.map_or(0, |v| v.promotion_seq),
         },
     }
+}
+
+/// Of a [`ParsedBatch`](siem_contracts::ParsedBatch) or a [`BatchCommitted`].
+pub fn part_of(message: &str) -> PartNumber {
+    #[derive(Deserialize)]
+    struct Placed {
+        table_part: PartNumber,
+    }
+    let placed: Placed = serde_json::from_str(message).unwrap();
+    placed.table_part
 }
 
 fn item(parsed_batch: &str) -> Item {

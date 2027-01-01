@@ -9,6 +9,7 @@ BATCH = ParsedBatch(
     raw_object_id="raw-1",
     source_id="syslog",
     raw_object_path="raw/syslog/1",
+    table_part=0,
     record_states="p",
     parser_id="syslog-parser",
     promotion_seq=1,

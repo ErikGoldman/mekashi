@@ -9,6 +9,7 @@ use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{
     Disposition, Handler, Kv, KvKey, KvPage, KvRecord, Message, Queue, SendFailure,
 };
+use siem_contracts::table_parts::{FIRST_PART, TablePart};
 use siem_contracts::testing::{FaultTiming, Faulty, MemoryKv, MemoryQueue};
 use siem_contracts::{
     BatchCommitted, ErrorKind, InterfaceError, StageStat, SystemClock, TableName, Timestamp,
@@ -86,6 +87,8 @@ impl Storage {
     }
 }
 
+const EVENTS: TablePart = TablePart::first_of(TableName::Events);
+
 #[derive(Default)]
 struct Heard(Mutex<Vec<(String, String)>>);
 
@@ -110,6 +113,7 @@ impl Handler for Heard {
 fn event_committer(stores: Stores, queues: &Queues, programs: &Path) -> EventCommitter {
     EventCommitter::new(
         stores,
+        FIRST_PART,
         program_in(programs),
         queues.committed.clone(),
         queues.stored.clone(),
@@ -128,6 +132,7 @@ fn batch(raw_object: &str, parser: &str, promotion_seq: u64) -> Value {
         "source_id": "syslog",
         "raw_object_id": raw_object,
         "raw_object_path": format!("raw/syslog/{raw_object}.zst"),
+        "table_part": 0,
         "parser_id": parser,
         "promotion_seq": promotion_seq,
         "event_files": [{ "path": path(raw_object, promotion_seq), "bytes": 1 }],
@@ -205,6 +210,28 @@ async fn the_newest_parser_wins_in_any_order() {
         }
         assert_eq!(apart.visible(), [path("a", 3)], "{order:?}");
     }
+}
+
+/// Nobody looks for the old rows where they are not, and a parser can find other times than the one before it.
+#[tokio::test]
+async fn a_newer_parser_replaces_what_the_older_one_put_on_other_days() {
+    let storage = Storage::new();
+    let of_day = |promotion_seq, day: &str| {
+        let mut batch = batch("a", "p", promotion_seq);
+        batch["event_files"][0]["day"] = json!(format!("2026-01-{day}T00:00:00.000Z"));
+        batch
+    };
+    storage.commit(&[of_day(1, "14")]).await;
+    // The table in memory refuses to look for them on any other day.
+    storage.commit(&[of_day(2, "15")]).await;
+    assert_eq!(storage.visible(), [path("a", 2)]);
+
+    let mut without_events = of_day(3, "16");
+    without_events["event_files"] = json!([]);
+    storage.commit(&[without_events]).await;
+    assert!(storage.visible().is_empty());
+    storage.commit(&[of_day(4, "17")]).await;
+    assert_eq!(storage.visible(), [path("a", 4)]);
 }
 
 #[tokio::test]
@@ -358,14 +385,18 @@ async fn a_repeated_stat_is_counted_once() {
     assert_eq!(first.succeeded, ["0", "1", "2"]);
     let after_a_restart = committer().handle(&messages(&bodies)).await;
     assert_eq!(after_a_restart.succeeded, ["0", "1", "2"]);
-    let rows = storage.tables.inner().rows(TableName::StageStats);
+    let rows = storage
+        .tables
+        .inner()
+        .rows(TablePart::first_of(TableName::StageStats));
     assert_eq!(rows, [stat("1"), stat("2")]);
 }
 
 #[tokio::test]
 async fn failures_of_an_older_parser_disappear_and_never_come_back() {
     let storage = Storage::new();
-    let committer = || FailureCommitter::new(storage.stores(), program_in(&built_programs()));
+    let committer =
+        || FailureCommitter::new(storage.stores(), FIRST_PART, program_in(&built_programs()));
     let old = messages(&[batch("a", "p", 1), batch("b", "p", 1)]);
     let result = committer().handle(&old).await;
     assert_eq!(result.succeeded, ["0", "1"]);
@@ -387,7 +418,8 @@ async fn failures_of_an_older_parser_disappear_and_never_come_back() {
 #[tokio::test]
 async fn failures_follow_the_events_and_never_without_them() {
     let storage = Storage::new();
-    let committer = FailureCommitter::new(storage.stores(), program_in(&built_programs()));
+    let committer =
+        FailureCommitter::new(storage.stores(), FIRST_PART, program_in(&built_programs()));
     let faults = &storage.tables.faults;
     faults.fail_next("tables.commit", ErrorKind::Retryable, FaultTiming::Before);
     storage.commit(&[batch("a", "p", 1)]).await;
@@ -432,7 +464,7 @@ async fn a_batch_is_known_long_after_the_table_forgot_its_commit() {
             .commit(&[batch(&format!("b{number}"), "p", 1)])
             .await;
     }
-    let listed = storage.tables.listed_commits(TableName::Events).await;
+    let listed = storage.tables.listed_commits(EVENTS).await;
     assert_eq!(listed.unwrap().commits.len(), 5);
     let before = storage.visible();
     storage.announced().await;
@@ -484,7 +516,7 @@ async fn nothing_is_forgotten_without_a_note() {
         FaultTiming::Before,
     );
     assert_eq!(storage.commit(&[batch("b", "p", 1)]).await.retry, ["0"]);
-    let listed = storage.tables.listed_commits(TableName::Events).await;
+    let listed = storage.tables.listed_commits(EVENTS).await;
     assert_eq!(listed.unwrap().commits.len(), 5);
     assert_eq!(storage.commit(&[batch("b", "p", 1)]).await.succeeded, ["0"]);
 }
@@ -514,6 +546,7 @@ async fn one_announcement_that_fails_does_not_hold_back_the_others() {
     let storage = Storage::new();
     let committer = EventCommitter::new(
         storage.stores(),
+        FIRST_PART,
         program_in(&built_programs()),
         storage.queues.committed.clone(),
         Arc::new(Refusing("bad")),
@@ -619,7 +652,7 @@ impl Storage {
     }
 
     fn commits(&self) -> usize {
-        self.tables.inner().history(TableName::Events).len()
+        self.tables.inner().history(EVENTS).len()
     }
 }
 

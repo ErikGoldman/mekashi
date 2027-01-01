@@ -11,15 +11,14 @@ use siem_contracts::{
     SourceScope, Timestamp, TraceId, kv_keys,
 };
 
-use crate::findings::{CheckError, CheckReport, Note, earlier, new_trace_id, unix_ms};
+use crate::arrival_gaps::KEEP_MS;
+use crate::findings::{CheckError, CheckReport, Note, earlier, unix_ms};
 use crate::inventory::version_1;
 use crate::{ArrivalGaps, HourGap, SenderGaps};
 
 const MINUTE_MS: u64 = 60 * 1000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
 const DAY_MS: u64 = 24 * HOUR_MS;
-/// So that a machine that sends only once a day has enough hours.
-const LOOKS_BACK_MS: u64 = 3 * DAY_MS;
 const LEAST_HOURS: usize = 3;
 /// Gaps that differ by less are about the same.
 const STEP_MS: u64 = 10 * MINUTE_MS;
@@ -81,11 +80,8 @@ impl LatenessChecker {
         let kv = &*self.kv;
         let now = self.clock.now();
         let settings: Vec<EventTimesSetting> = all_records(kv, kv_keys::EVENT_TIMES).await?;
-        let since = earlier(&now, LOOKS_BACK_MS)?;
-        // An older event would not have been accepted.
-        let oldest_event = earlier(&since, most_hours_late(&settings) * HOUR_MS)?;
-        let trace_id = new_trace_id();
-        let gaps = self.gaps.gaps(&since, &oldest_event, &trace_id).await?;
+        let since = earlier(&now, KEEP_MS)?;
+        let gaps = self.gaps.gaps(&since).await?;
 
         let mut by_source: BTreeMap<SourceId, Vec<SenderGaps>> = BTreeMap::new();
         // So that nobody stays flagged who sends nothing any more.
@@ -317,13 +313,6 @@ fn newest_gaps(hours: &[HourGap], now: &Timestamp) -> Vec<u64> {
         _ => hours,
     };
     newest.iter().map(|it| it.gap_ms).collect()
-}
-
-fn most_hours_late(settings: &[EventTimesSetting]) -> u64 {
-    let default = default_event_times();
-    let hours = settings.iter().chain([&default]);
-    let hours = hours.map(|setting| u64::from(setting.max_hours_late));
-    hours.max().expect("the default is among them")
 }
 
 fn current_within_ms(settings: &[EventTimesSetting], source_id: &SourceId) -> u64 {

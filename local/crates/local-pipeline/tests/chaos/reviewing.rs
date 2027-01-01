@@ -10,6 +10,7 @@ use score::ScoreReader;
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Clock, Kv};
 use siem_contracts::settings::save_record;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::{Chaos, ManualClock};
 use siem_contracts::{RegisteredModel, TableName, TaskAssignment, UntrustedContent, kv_keys};
 
@@ -171,7 +172,9 @@ pub async fn check_reviews(world: &World) {
             assert!(pause >= 5 * MINUTE_MS, "{group:?} was reviewed too often");
         }
     }
-    let rows = world.tables.rows(TableName::GroupReviews);
+    let rows = world
+        .tables
+        .rows(TablePart::first_of(TableName::GroupReviews));
     let mut weak: BTreeSet<[&str; 3]> = BTreeSet::new();
     for row in &rows {
         let group = ["entity_type", "entity_value", "window_start"];

@@ -58,7 +58,7 @@
     "RawObjectRef": {
       "description": "Points to one immutable batch of envelopes under raw/. Written by Ingest.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "raw_object_id", "path", "source_id", "record_count", "sha256"],
+      "required": ["schema_version", "trace_id", "raw_object_id", "path", "source_id", "record_count", "sha256", "table_part"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
@@ -69,6 +69,10 @@
         "sha256": {
           "description": "Digest of the stored object's bytes, after framing and compression.",
           "$ref": "common.json#/$defs/Sha256"
+        },
+        "table_part": {
+          "description": "Where the rows of this object go. It is the same each time that somebody stores the object, so that the rows of a newer parser find those that they replace.",
+          "$ref": "tables.json#/$defs/PartNumber"
         },
         "is_replay": {
           "description": "True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.",
@@ -226,19 +230,51 @@
           "description": "Below the root of the storage of the tables.",
           "$ref": "common.json#/$defs/BlobPath"
         },
-        "bytes": { "type": "integer", "minimum": 0 }
+        "bytes": { "type": "integer", "minimum": 0 },
+        "day": {
+          "description": "The beginning of the day that all of its rows are about. Missing if the table is not split by day.",
+          "$ref": "common.json#/$defs/Timestamp"
+        }
+      }
+    },
+    "OpenParts": {
+      "description": "Where the rows of raw objects go. An object belongs to the parts that were open when its newest log was received, so whoever stores it again, however late, chooses the same part. The scaler opens more parts when those that are open are not fast enough, and closes some when there is little to do. Readers look at all parts. Read by Ingest. Without it, only part 0 is open.",
+      "type": "object",
+      "required": ["schema_version", "changes"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "changes": {
+          "description": "The oldest first. Each was written some time before it counts, so that everybody knows of it by then. Those that no message can be about any more are left out.",
+          "type": "array",
+          "items": { "$ref": "records.json#/$defs/PartsChange" }
+        }
+      }
+    },
+    "PartsChange": {
+      "type": "object",
+      "required": ["since", "last"],
+      "properties": {
+        "since": { "$ref": "common.json#/$defs/Timestamp" },
+        "last": {
+          "description": "The parts from 0 to this one are open.",
+          "$ref": "tables.json#/$defs/PartNumber"
+        }
       }
     },
     "ParsedBatch": {
       "description": "What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "source_id", "raw_object_id", "raw_object_path", "parser_id", "promotion_seq", "event_files", "failure_files", "event_count", "failure_count", "record_states"],
+      "required": ["schema_version", "trace_id", "source_id", "raw_object_id", "raw_object_path", "table_part", "parser_id", "promotion_seq", "event_files", "failure_files", "event_count", "failure_count", "record_states"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
         "source_id": { "$ref": "common.json#/$defs/SourceId" },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
         "raw_object_path": { "$ref": "common.json#/$defs/BlobPath" },
+        "table_part": {
+          "description": "That of the raw object.",
+          "$ref": "tables.json#/$defs/PartNumber"
+        },
         "parser_id": { "$ref": "common.json#/$defs/Id" },
         "promotion_seq": {
           "description": "Increases with every parser promotion or rollback. The highest value wins.",
@@ -274,7 +310,7 @@
     "TidyTask": {
       "description": "Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.",
       "type": "object",
-      "required": ["schema_version", "kind", "table", "files"],
+      "required": ["schema_version", "kind", "table", "table_part", "files"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "kind": { "$ref": "records.json#/$defs/TidyKind" },
@@ -282,7 +318,39 @@
           "description": "The one that the files are in.",
           "$ref": "tables.json#/$defs/TableName"
         },
+        "table_part": {
+          "description": "The part of the table that the files are in.",
+          "$ref": "tables.json#/$defs/PartNumber"
+        },
         "files": {
+          "type": "array",
+          "items": { "$ref": "records.json#/$defs/FinishedFile" }
+        }
+      }
+    },
+    "SearchTask": {
+      "description": "A part of a search for a value in many files. Whoever does it copies the events that have one of the values into files that only this search reads. Written and read by Storage.",
+      "type": "object",
+      "required": ["schema_version", "search", "number", "until", "having", "files"],
+      "properties": {
+        "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
+        "search": { "$ref": "common.json#/$defs/Id" },
+        "number": {
+          "description": "Each part of a search has another one.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "until": {
+          "description": "Afterwards nobody waits for it.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
+        "having": {
+          "description": "An event is wanted if it has at least one of them.",
+          "type": "array",
+          "items": { "$ref": "common.json#/$defs/Entity" }
+        },
+        "files": {
+          "description": "Data files of the events.",
           "type": "array",
           "items": { "$ref": "records.json#/$defs/FinishedFile" }
         }
@@ -291,10 +359,11 @@
     "TidiedFiles": {
       "description": "Files that are ready to take the place of others. Written and read by Storage.",
       "type": "object",
-      "required": ["schema_version", "table", "replaced", "added"],
+      "required": ["schema_version", "table", "table_part", "replaced", "added"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "table": { "$ref": "tables.json#/$defs/TableName" },
+        "table_part": { "$ref": "tables.json#/$defs/PartNumber" },
         "replaced": {
           "type": "array",
           "items": { "$ref": "records.json#/$defs/FinishedFile" }
@@ -426,13 +495,17 @@
     "BatchCommitted": {
       "description": "One raw object's rows are visible in a table. Written by Storage.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "table", "raw_object_id", "snapshot_id", "event_files", "is_replay"],
+      "required": ["schema_version", "trace_id", "table", "table_part", "raw_object_id", "snapshot_id", "event_files", "is_replay"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
         "table": { "$ref": "tables.json#/$defs/TableName" },
+        "table_part": { "$ref": "tables.json#/$defs/PartNumber" },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
-        "snapshot_id": { "$ref": "records.json#/$defs/SnapshotId" },
+        "snapshot_id": {
+          "description": "Of this part of the table.",
+          "$ref": "records.json#/$defs/SnapshotId"
+        },
         "event_files": {
           "description": "The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.",
           "type": "array",

@@ -7,7 +7,7 @@ It has never run on AWS itself, and nobody has built the container yet, because 
 - `crates/pipeline` connects the stages. The local program and the one for AWS use the same code.
 - `crates/aws-pipeline` is one program with five parts. `run` runs stages and jobs, `do` does jobs once, `receive` takes
   logs over HTTP, `scale` starts and stops copies of the others, and `add-source` lets a sender in and prints its credential once.
-- `aws/` has the OpenTofu files: a bucket, a table, queues, a network, a load balancer and ten services, each with its own role.
+- `aws/` has the OpenTofu files: a bucket, a table, queues, a network, a load balancer and eleven services, each with its own role.
 - **The number of copies follows the work.** Without work only the endpoint and `scale` run.
 - **What the copies cost counts for the budgets and the spending limit.** At the limit `scale` stops everything but `collect` and `alert`.
 - `make check-deployment` deploys all of it to a stand-in for AWS. A second run must change nothing. Then it starts the endpoint and
@@ -39,7 +39,7 @@ It has never run on AWS itself, and nobody has built the container yet, because 
 | --- | --- |
 | The console with a sign-in | Nobody can add an alert channel or a model on AWS, or look at a case. Alerts become dead letters after 20 tries. A person must decide how people sign in |
 | A first run in a test account | See below |
-| More than one copy of `store` | A table takes one commit at a time, so one copy adds what all parse workers and tidy workers wrote. How much it can add on AWS is not measured |
+| A measurement of `store` | A table takes one commit at a time, so there are up to 8 parts, each with a service of its own. How much one can add on AWS is not measured |
 | Google Cloud | Nothing exists |
 
 ## What the stand-in cannot show

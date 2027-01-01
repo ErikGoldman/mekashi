@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow::array::{AsArray, RecordBatch, UInt32Array};
-use arrow::compute::take_record_batch;
+use arrow::compute::{SortColumn, lexsort_to_indices, take_record_batch};
 use arrow::datatypes::TimestampMicrosecondType;
+use arrow::error::ArrowError;
 use parquet::arrow::{ArrowWriter, parquet_to_arrow_schema};
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaData};
@@ -42,11 +43,30 @@ pub async fn write(
     let write = move || {
         let rows = one_batch(table.schema(), rows.into_iter().map(Ok));
         let rows = rows.map_err(|error| permanent(error.to_string()))?;
+        let rows = sorted(&table, rows).map_err(|error| permanent(error.to_string()))?;
         write_days(&table, &rows, name)
     };
     // There can be many rows, and they must not hold up other work on this thread.
     let written = tokio::task::spawn_blocking(write).await;
     written.unwrap_or_else(|error| Err(retryable(format!("the writing stopped: {error}"))))
+}
+
+fn sorted(table: &Metadata, rows: RecordBatch) -> std::result::Result<RecordBatch, ArrowError> {
+    let order = table.sort_order().fields.iter().map(|sorted| {
+        let fields = &table.schema().fields;
+        let column = fields.iter().position(|it| it.id == sorted.source_id);
+        SortColumn {
+            values: rows
+                .column(column.expect("the order is of this table"))
+                .clone(),
+            options: None,
+        }
+    });
+    let order: Vec<SortColumn> = order.collect();
+    if order.is_empty() {
+        return Ok(rows);
+    }
+    take_record_batch(&rows, &lexsort_to_indices(&order, None)?)
 }
 
 fn write_days(
@@ -74,6 +94,18 @@ fn folder_of(table: &Metadata, day: Option<Day>) -> String {
     fields
         .first()
         .map_or_else(String::new, |field| format!("{}={name}/", field.name))
+}
+
+/// The day that the folder of a file stands for. None if it is no folder of data files.
+pub fn day_in_folder(table: &Metadata, address: &str) -> Option<Option<Day>> {
+    let inside = address.strip_prefix(&data_folder(table))?;
+    let (folder, _) = inside.split_at(inside.rfind('/').map_or(0, |end| end + 1));
+    if folder == folder_of(table, None) {
+        return Some(None);
+    }
+    let (_, name) = folder.strip_suffix('/')?.split_once('=')?;
+    let day = Day::named(name)?;
+    (folder == folder_of(table, Some(day))).then_some(Some(day))
 }
 
 /// The same as for a file of [`write`], from what the file says at its end. Refuses a file that the table could not have
@@ -154,7 +186,7 @@ fn split_by_day(table: &Metadata, rows: &RecordBatch) -> Result<Vec<(Option<Day>
     days.collect()
 }
 
-fn to_parquet(rows: &RecordBatch) -> Result<(Vec<u8>, ParquetMetaData)> {
+pub(crate) fn to_parquet(rows: &RecordBatch) -> Result<(Vec<u8>, ParquetMetaData)> {
     let settings = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::default()))
         .set_max_row_group_row_count(Some(ROWS_PER_GROUP))

@@ -117,6 +117,8 @@ impl<'a> DetectServices<'a> {
         let current = self.current()?;
         let counter = GroupCounter(self.detector);
         counter.note_that_all_know(current.known_groups()).await?;
+        self.detector.arrivals.note(&current.named.events).await?;
+        self.detector.gaps.note(&current.named.events).await?;
         match current.stat() {
             Some(stat) => send(&*self.detector.stats, &stat).await,
             None => Ok(()),

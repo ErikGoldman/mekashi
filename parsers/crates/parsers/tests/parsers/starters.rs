@@ -1,12 +1,14 @@
-use parsers::{ParsedEvent, Parser, STARTER_PARSERS, install_starter_parsers};
+use parsers::{ParsedEvent, Parser, STARTER_PARSERS, StarterParser, install_starter_parsers};
 use serde_json::{Value, json};
+use siem_contracts::own_logs::is_own_source;
 use siem_contracts::{Event, RawObjectRef};
 
 use crate::stores::{Stores, golden, golden_json, record};
 
 #[tokio::test]
 async fn starter_parsers_give_exactly_the_golden_events() {
-    for starter in &STARTER_PARSERS {
+    let is_outside = |it: &&StarterParser| !is_own_source(&it.source_id.parse().unwrap());
+    for starter in STARTER_PARSERS.iter().filter(is_outside) {
         let source = starter.source_id;
         let stores = Stores::new().await;
         install_starter_parsers(&*stores.kv).await.unwrap();
@@ -136,4 +138,64 @@ fn many_lines_take_time_in_proportion() {
     let line = "<38>1 2026-01-15T12:00:00Z web sshd 1 - - Accepted password for a from 192.0.2.1 port 1 ssh2\n";
     let events = parse("syslog", &line.repeat(20_000)).unwrap();
     assert_eq!(events.len(), 20_000);
+}
+
+const TIME: &str = "2026-01-15T10:00:00.000Z";
+
+#[test]
+fn an_audit_log_says_who_changed_what() {
+    for (action, activity) in [("create", 1), ("update", 3), ("delete", 4)] {
+        let body = json!({
+            "time": TIME, "kind": "setting_change", "user": "alex", "what": "account",
+            "action": action, "old_value": { "role": "analyst" }, "new_value": { "role": "admin" },
+        });
+        let (time, ocsf, unmapped) = only_event("mekashi_audit", &body.to_string());
+        assert_eq!(time, TIME);
+        assert_eq!(ocsf["class_uid"], 3004);
+        assert_eq!(ocsf["activity_id"], activity);
+        assert_eq!(ocsf["type_uid"], 300_400 + activity);
+        assert_eq!(ocsf["message"], format!("alex: {action} account"));
+        assert_eq!(ocsf["actor"]["user"]["name"], "alex");
+        assert_eq!(ocsf["entity"]["data"], body["old_value"]);
+        assert_eq!(ocsf["entity_result"]["data"], body["new_value"]);
+        assert_eq!(unmapped, json!({ "kind": "setting_change" }));
+    }
+}
+
+#[test]
+fn an_audit_log_says_who_came_in() {
+    for (kind, user, is_success, type_uid, message) in [
+        ("sign_in", json!("alex"), true, 300_201, "alex signed in"),
+        (
+            "sign_in",
+            json!(null),
+            false,
+            300_201,
+            "Somebody failed to sign in",
+        ),
+        ("sign_out", json!("alex"), true, 300_202, "alex signed out"),
+    ] {
+        let body = json!({
+            "time": TIME, "kind": kind, "user": user, "is_success": is_success, "provider": "password",
+        });
+        let (_, ocsf, unmapped) = only_event("mekashi_audit", &body.to_string());
+        assert_eq!(ocsf["type_uid"], type_uid);
+        assert_eq!(ocsf["status_id"], if is_success { 1 } else { 2 });
+        assert_eq!(ocsf["message"], message);
+        assert_eq!(ocsf["user"]["name"], user);
+        assert_eq!(unmapped["provider"], "password");
+    }
+}
+
+#[test]
+fn an_alarm_is_an_event_with_everything_that_was_said() {
+    let body = json!({
+        "time": TIME, "kind": "alarm", "component": "detect", "message": "too many", "left_out": 7,
+    });
+    let (time, ocsf, unmapped) = only_event("mekashi_system", &body.to_string());
+    assert_eq!(time, TIME);
+    assert_eq!(ocsf["message"], "too many");
+    assert_eq!(ocsf["severity_id"], 4);
+    let expected = json!({ "kind": "alarm", "component": "detect", "left_out": 7 });
+    assert_eq!(unmapped, expected);
 }

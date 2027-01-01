@@ -241,17 +241,17 @@ impl ::std::str::FromStr for AutomaticFrom {
     }
 }
 ///One raw object's rows are visible in a table. Written by Storage.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct BatchCommitted {
     ///The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
     pub event_files: ::std::vec::Vec<FinishedFile>,
     pub is_replay: bool,
     pub raw_object_id: Id,
     pub schema_version: SchemaVersion,
+    ///Of this part of the table.
     pub snapshot_id: SnapshotId,
     pub table: TableName,
+    pub table_part: crate::checked::Bounded<0, 7>,
     pub trace_id: TraceId,
 }
 ///A blob path under one of the prefixes in the storage layout.
@@ -948,6 +948,13 @@ impl<'de> ::serde::Deserialize<'de> for FieldPath {
 )]
 pub struct FinishedFile {
     pub bytes: u64,
+    ///The beginning of the day that all of its rows are about. Missing if the table is not split by day.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub day: ::std::option::Option<Timestamp>,
     ///Below the root of the storage of the tables.
     pub path: BlobPath,
 }
@@ -1444,6 +1451,13 @@ pub struct OcsfProduct {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+///Where the rows of raw objects go. An object belongs to the parts that were open when its newest log was received, so whoever stores it again, however late, chooses the same part. The scaler opens more parts when those that are open are not fast enough, and closes some when there is little to do. Readers look at all parts. Read by Ingest. Without it, only part 0 is open.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OpenParts {
+    ///The oldest first. Each was written some time before it counts, so that everybody knows of it by then. Those that no message can be about any more are left out.
+    pub changes: ::std::vec::Vec<PartsChange>,
+    pub schema_version: SchemaVersion,
+}
 ///One record the parser could not turn into events. Written by Parsers.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
@@ -1524,9 +1538,7 @@ impl ::std::str::FromStr for ParseFailureState {
     }
 }
 ///What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct ParsedBatch {
     pub event_count: u64,
     ///One for each day, so none if there are no events.
@@ -1549,6 +1561,8 @@ pub struct ParsedBatch {
     pub record_states: RecordStates,
     pub schema_version: SchemaVersion,
     pub source_id: SourceId,
+    ///That of the raw object.
+    pub table_part: crate::checked::Bounded<0, 7>,
     pub trace_id: TraceId,
 }
 ///Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.
@@ -1604,6 +1618,13 @@ pub struct ParserTest {
     pub received_at: Timestamp,
     pub schema_version: SchemaVersion,
     pub source_id: SourceId,
+}
+///`PartsChange`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct PartsChange {
+    ///The parts from 0 to this one are open.
+    pub last: crate::checked::Bounded<0, 7>,
+    pub since: Timestamp,
 }
 ///What was assigned before, so that a person can go back in one step.
 #[derive(
@@ -1763,9 +1784,7 @@ pub enum QueryStatus {
     Cancelled,
 }
 ///Points to one immutable batch of envelopes under raw/. Written by Ingest.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct RawObjectRef {
     ///True when somebody asks to parse the object again. Parsers copy it to ParsedBatch. Absent means false.
     #[serde(
@@ -1781,12 +1800,12 @@ pub struct RawObjectRef {
     ///Digest of the stored object's bytes, after framing and compression.
     pub sha256: Sha256,
     pub source_id: SourceId,
+    ///Where the rows of this object go. It is the same each time that somebody stores the object, so that the rows of a newer parser find those that they replace.
+    pub table_part: crate::checked::Bounded<0, 7>,
     pub trace_id: TraceId,
 }
 ///Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 pub struct RawObjectStatus {
     ///When true, the object may already be gone. Do not parse or replay it.
     pub deletion_started: bool,
@@ -2030,6 +2049,22 @@ impl<'de> ::serde::Deserialize<'de> for SchemaVersion {
         Self::try_from(<i64>::deserialize(deserializer)?)
             .map_err(|e| <D::Error as ::serde::de::Error>::custom(e.to_string()))
     }
+}
+///A part of a search for a value in many files. Whoever does it copies the events that have one of the values into files that only this search reads. Written and read by Storage.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct SearchTask {
+    ///Data files of the events.
+    pub files: ::std::vec::Vec<FinishedFile>,
+    ///An event is wanted if it has at least one of them.
+    pub having: ::std::vec::Vec<Entity>,
+    ///Each part of a search has another one.
+    pub number: u64,
+    pub schema_version: SchemaVersion,
+    pub search: Id,
+    ///Afterwards nobody waits for it.
+    pub until: Timestamp,
 }
 ///History of one change to a setting. Values are the whole setting record before and after.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, PartialEq)]
@@ -2721,14 +2756,13 @@ pub struct TaskAssignment {
     pub task: ModelTask,
 }
 ///Files that are ready to take the place of others. Written and read by Storage.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct TidiedFiles {
     pub added: ::std::vec::Vec<FinishedFile>,
     pub replaced: ::std::vec::Vec<FinishedFile>,
     pub schema_version: SchemaVersion,
     pub table: TableName,
+    pub table_part: crate::checked::Bounded<0, 7>,
 }
 ///merge: one file with the same rows takes the place of these. index_values: the value index learns what is in these files of events.
 #[derive(
@@ -2782,15 +2816,15 @@ impl ::std::str::FromStr for TidyKind {
     }
 }
 ///Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.
-#[derive(
-    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
-)]
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct TidyTask {
     pub files: ::std::vec::Vec<FinishedFile>,
     pub kind: TidyKind,
     pub schema_version: SchemaVersion,
     ///The one that the files are in.
     pub table: TableName,
+    ///The part of the table that the files are in.
+    pub table_part: crate::checked::Bounded<0, 7>,
 }
 ///Includes start, excludes end.
 #[derive(
@@ -3084,3 +3118,14 @@ pub mod error {
         }
     }
 }
+pub type CaseSignalIds = crate::checked::NonEmpty<crate::Sha256>;
+pub type CurrentWithinMinutes = crate::checked::Bounded<1, 10080>;
+pub type HoursLate = crate::checked::Bounded<1, 87600>;
+pub type KeepLimit = crate::checked::Bounded<0, 2000>;
+pub type MinutesAhead = crate::checked::Bounded<0, 1440>;
+pub type PartNumber = crate::checked::Bounded<0, 7>;
+pub type Score = crate::checked::Bounded<0, 100>;
+pub type SilentAfterMinutes = crate::checked::Bounded<1, 525600>;
+pub type SupportingQueries = crate::checked::NonEmpty<crate::QueryEvidence>;
+pub type TokenCount = crate::checked::Bounded<1, 4294967295>;
+pub type WindowHours = crate::checked::Bounded<1, 8760>;

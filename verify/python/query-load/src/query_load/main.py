@@ -10,9 +10,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import duckdb
-from storage_worker import queries, value_index
+from storage_worker import queries
 from storage_worker.queries import Table, Wanted
-from storage_worker.sql import parquet
+from storage_worker.sql import has_one_of, parquet
 
 from query_load.made_up_events import FIRST_DAY, write_events, write_index
 from query_load.suite import QUESTIONS, Question
@@ -78,8 +78,9 @@ def _files_for(question: Question, wanted: Wanted, events: Table, index: Table) 
         days = dict(duckdb.execute(f"SELECT data_file, day FROM {parquet(index.files)}").fetchall())
         files = [file for file in files if days[file] in range(*question.days)]
     if wanted.having:
-        known = dict(value_index.look_up("local", wanted.having, index.files))
-        files = [file for file in files if known[file]]
+        sql = f"SELECT data_file FROM {parquet(index.files)} WHERE {has_one_of(wanted.having)}"
+        having = {file for (file,) in duckdb.execute(sql).fetchall()}
+        files = [file for file in files if file in having]
     return list(files)
 
 

@@ -14,7 +14,7 @@ use siem_contracts::settings::{default_event_times, save_record};
 use siem_contracts::testing::{FaultTiming, ManualClock, MemoryKv, MemoryQueue};
 use siem_contracts::{
     Alert, AlertKind, ErrorKind, EventTimesSetting, InterfaceError, Severity, SourceScope,
-    Timestamp, TraceId, kv_keys,
+    Timestamp, kv_keys,
 };
 
 use crate::sent;
@@ -25,19 +25,11 @@ const HOUR_MS: u64 = 60 * MINUTE_MS;
 #[derive(Default)]
 struct Gaps {
     all: Mutex<Vec<SenderGaps>>,
-    asked: Mutex<Vec<(Timestamp, Timestamp)>>,
 }
 
 #[async_trait]
 impl ArrivalGaps for Gaps {
-    async fn gaps(
-        &self,
-        since: &Timestamp,
-        oldest_event: &Timestamp,
-        _: &TraceId,
-    ) -> Result<Vec<SenderGaps>, InterfaceError> {
-        let asked = (since.clone(), oldest_event.clone());
-        self.asked.lock().unwrap().push(asked);
+    async fn gaps(&self, _: &Timestamp) -> Result<Vec<SenderGaps>, InterfaceError> {
         Ok(self.all.lock().unwrap().clone())
     }
 }
@@ -233,18 +225,6 @@ async fn each_source_has_its_own_limit() {
         .check(&[("a", "x", gaps), ("patient", "x", gaps)])
         .await;
     assert_eq!(found(&late), [("a", "x", LateKind::SameGap)]);
-}
-
-#[tokio::test]
-async fn it_reads_back_as_far_as_a_log_may_be_late() {
-    let world = World::new();
-    let own = SourceScope::Source("a".parse().unwrap());
-    let year = |it: &mut EventTimesSetting| it.max_hours_late = 8760.try_into().unwrap();
-    world.save(own, year).await;
-    world.check(&[]).await;
-    let (since, oldest_event) = world.gaps.asked.lock().unwrap()[0].clone();
-    assert_eq!(since.as_str(), "2026-01-12T13:10:00.000Z");
-    assert_eq!(oldest_event.as_str(), "2025-01-12T13:10:00.000Z");
 }
 
 #[tokio::test]

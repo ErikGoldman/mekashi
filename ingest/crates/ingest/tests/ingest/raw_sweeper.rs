@@ -8,12 +8,13 @@ use siem_contracts::decisions::{
     DecisionProgram, ProgramFailure, RawRetention, RetentionDecision, RetentionFacts,
 };
 use siem_contracts::interfaces::{BlobStore, Kv, KvKey};
+use siem_contracts::own_logs::OwnSource;
 use siem_contracts::testing::{FakeDecisionProgram, FaultTiming, UnverifiedRetention};
 use siem_contracts::{
     ErrorKind, RawObjectRef, RawTtl, RawTtlSetting, SchemaVersion, SourceId, SourceScope, kv_keys,
 };
 
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Pipeline, submission};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOTHING: SweepReport = SweepReport {
@@ -301,4 +302,19 @@ async fn a_preview_counts_what_the_setting_would_delete_and_deletes_nothing() {
     pipeline.set_ttl(SourceScope::Global, days(10)).await;
     assert_eq!(pipeline.sweep().await, ONE_DELETED);
     assert!(pipeline.exists(&syslog).await && pipeline.exists(&unfinished).await);
+}
+
+#[tokio::test]
+async fn what_this_system_wrote_about_itself_is_deleted_too() {
+    let pipeline = Pipeline::new().await;
+    let source_id = OwnSource::Audit.id();
+    let submission = submission("key", b"log");
+    let endpoint = &pipeline.endpoint;
+    endpoint.accept(source_id, submission).await.unwrap();
+    pipeline.run_batcher(10).await;
+    let object = pipeline.announcements().await.remove(0);
+    pipeline.set_ttl(SourceScope::Global, days(30)).await;
+    pipeline.set_states(&object, "p").await;
+    pipeline.clock.advance_ms(30 * DAY_MS);
+    assert_eq!(pipeline.sweep().await, ONE_DELETED);
 }

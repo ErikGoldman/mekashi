@@ -477,3 +477,38 @@ async fn changes_at_the_same_moment_all_count() {
     let members = sender.get(&path).await["members"].clone();
     assert_eq!(members.as_array().unwrap().len(), 20);
 }
+
+#[tokio::test]
+async fn the_audit_log_says_what_the_provider_changed() {
+    let world = World::new().await;
+    let (_, mut alex) = kim_and_alex(&world).await;
+    let sender = Sender::start(&world, &mut alex).await;
+    let kim = sender.add_kim().await;
+    world.site.clock.advance_ms(1);
+    let group = json!({ "displayName": "Admins", "members": [{ "value": kim }] });
+    let group = sender.add("Groups", group).await;
+    world.site.clock.advance_ms(1);
+    let out = json!([{ "op": "replace", "value": { "active": false } }]);
+    sender.patch(&format!("Users/{kim}"), out.clone()).await;
+    sender.patch(&format!("Users/{kim}"), out).await;
+    world.site.clock.advance_ms(1);
+    let nobody = json!([{ "op": "remove", "path": "members" }]);
+    sender.patch(&format!("Groups/{group}"), nobody).await;
+
+    let mut logs = world.site.audit_logs().await;
+    logs.retain(|log| log["kind"] == "directory_change");
+    let told: Vec<_> = logs
+        .iter()
+        .map(|it| json!([it["user"], it["action"], it["what"]]))
+        .collect();
+    let expected = [
+        json!(["fake", "create", "directory_member"]),
+        json!(["fake", "create", "directory_group"]),
+        json!(["fake", "update", "directory_member"]),
+        json!(["fake", "update", "directory_group"]),
+    ];
+    assert_eq!(told, expected, "what changes nothing is not told");
+    assert_eq!(logs[1]["new_value"]["members_added"], json!([kim]));
+    assert_eq!(logs[2]["new_value"]["is_active"], false);
+    assert_eq!(logs[3]["new_value"]["members_removed"], json!([kim]));
+}

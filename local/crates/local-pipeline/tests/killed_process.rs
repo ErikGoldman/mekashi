@@ -18,13 +18,14 @@ use std::time::{Duration, Instant};
 
 use decision_programs::built_programs;
 use local_pipeline::{
-    Inspector, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers,
+    Inspector, LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router,
 };
 use pipeline::{Stage, parser_sandbox};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{Kv, QueryEngine};
 use siem_contracts::{QueryStatus, RawObjectRef, RawObjectStatus, kv_keys};
 use sign_in::PageAddress;
+use tokio::net::TcpListener;
 
 const KILLS: u64 = 8;
 const SENDERS: usize = 6;
@@ -156,6 +157,7 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
         model_providers: model_providers(),
     };
     let pipeline = Arc::new(LocalPipeline::open(settings).await.unwrap());
+    serve_page(&pipeline).await;
     finish(&pipeline).await;
     let counts = "SELECT count(*), count(DISTINCT event_id) FROM events_current";
     let counts = query(&pipeline, counts).await;
@@ -183,13 +185,22 @@ async fn nothing_accepted_is_lost_when_the_program_is_killed() {
     assert!(acknowledged.is_empty(), "lost {:?}", acknowledged.keys());
 }
 
+/// Alerts go to the page, and the one of the killed program is gone.
+async fn serve_page(pipeline: &Arc<LocalPipeline>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    pipeline.show_alerts_at(address).await.unwrap();
+    let router = router(pipeline.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+}
+
 /// Waits also for the messages whose next try is some seconds away.
 async fn finish(pipeline: &LocalPipeline) {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         pipeline.step().await.unwrap();
         let mut unfinished = 0;
-        for stage in Stage::ALL {
+        for stage in Stage::all() {
             let queue = stage.input(&pipeline.queues);
             let counts = queue.counts().await.unwrap();
             assert_eq!(counts.dead_letter, 0, "{}", queue.name);

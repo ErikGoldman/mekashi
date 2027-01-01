@@ -3,10 +3,12 @@
     {
       "schema_version": 1,
       "table": "events",
+      "table_part": 0,
       "replaced": [
         {
           "path": "tables/siem/events/data/a.parquet",
-          "bytes": 900
+          "bytes": 900,
+          "day": "2026-01-15T00:00:00.000Z"
         },
         {
           "path": "tables/siem/events/data/b.parquet",
@@ -23,6 +25,7 @@
     {
       "schema_version": 1,
       "table": "value_index",
+      "table_part": 0,
       "replaced": [],
       "added": [
         {
@@ -38,6 +41,7 @@
       "value": {
         "schema_version": 1,
         "table": "secrets",
+        "table_part": 0,
         "replaced": [
           {
             "path": "tables/siem/events/data/a.parquet",
@@ -61,6 +65,7 @@
       "value": {
         "schema_version": 1,
         "table": "events",
+        "table_part": 0,
         "added": [
           {
             "path": "tables/siem/events/data/c.parquet",

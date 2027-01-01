@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use detect::{Arrivals, Rule, StoredEvents};
+use detect::{Rule, StoredEvents};
 use serde_json::json;
 use siem_contracts::identity::signal_id;
 use siem_contracts::interfaces::BlobStore;
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::MemoryBlobStore;
 use siem_contracts::{
-    AlertKind, Event, ExpectedSender, Result, Sha256, Signal, SourceId, TableName, TimeWindow,
-    Timestamp, TraceId,
+    AlertKind, Event, Result, Sha256, Signal, SourceId, TableName, TimeWindow, Timestamp, TraceId,
 };
 use storage::testing::MemoryTables;
 use table_rows::read_events;
@@ -67,33 +67,6 @@ impl StoredEvents for EventsInMemory {
             event.source_id == *source_id && *time >= window.start && *time < window.end
         });
         Ok(inside.collect())
-    }
-}
-
-#[async_trait]
-impl Arrivals for EventsInMemory {
-    async fn last_arrivals(
-        &self,
-        senders: &[ExpectedSender],
-        _: &TraceId,
-    ) -> Result<Vec<Option<Timestamp>>> {
-        let events = self.all().await?;
-        let counts = self.tables.rows(TableName::StageStats);
-        let of = |sender: &ExpectedSender| {
-            let own = counts.iter().filter(|count| {
-                count["stage"] == "ingest" && count["source_id"] == sender.source_id.as_str()
-            });
-            let has_entity = |raw_object_id: &str| {
-                sender.entity.as_ref().is_none_or(|entity| {
-                    let own = events.iter().filter(|e| *e.raw_object_id == *raw_object_id);
-                    own.flat_map(|event| &event.entities).any(|it| it == entity)
-                })
-            };
-            let own = own.filter(|count| has_entity(count["stat_id"].as_str().unwrap()));
-            let arrivals = own.map(|count| count["window"]["end"].as_str().unwrap());
-            arrivals.max().map(|arrival| arrival.parse().unwrap())
-        };
-        Ok(senders.iter().map(of).collect())
     }
 }
 
@@ -188,7 +161,7 @@ pub async fn check_detection(world: &World) {
         "only people heard of {still_there:?}"
     );
 
-    let rows = world.tables.rows(TableName::Signals);
+    let rows = world.tables.rows(TablePart::first_of(TableName::Signals));
     let stored = ids(rows.iter().map(|row| row["signal_id"].as_str().unwrap()));
     // Storage can know more: a late event can change a match before Scoring hears of it.
     let unknown: Vec<_> = told.difference(&stored).collect();
@@ -197,7 +170,9 @@ pub async fn check_detection(world: &World) {
         "Scoring knows of {unknown:?}, but nobody can load them"
     );
     assert_eq!(rows.len(), stored.len(), "a signal is stored twice");
-    let entities = world.tables.rows(TableName::SignalEntities);
+    let entities = world
+        .tables
+        .rows(TablePart::first_of(TableName::SignalEntities));
     let fields = ["signal_id", "entity_type", "entity_value"];
     let rows = entities
         .iter()

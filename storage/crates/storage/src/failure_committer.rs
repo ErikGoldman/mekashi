@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message};
+use siem_contracts::table_parts::{PartNumber, TablePart};
 use siem_contracts::{ParsedBatch, Result, SnapshotId, TableName};
 
 use crate::commit_log::{Changes, CommitLog, NewestState};
@@ -10,7 +11,7 @@ use crate::committer::{Committer, handle};
 use crate::parser_output::{ActiveVersion, replace_older};
 use crate::{CommittedFiles, Stores};
 
-/// Commits the failures of each parsed raw object. They replace those of an older parser, and never those
+/// Commits the failures of each parsed raw object to one part of the table. They replace those of an older parser, and never those
 /// of a newer one. So a repaired parser takes away the failures that it repaired.
 pub struct FailureCommitter {
     log: CommitLog<ActiveVersion>,
@@ -18,9 +19,19 @@ pub struct FailureCommitter {
 }
 
 impl FailureCommitter {
-    pub fn new(stores: Stores, program: Arc<dyn StageProgram<Committing>>) -> Self {
+    pub fn new(
+        stores: Stores,
+        part: PartNumber,
+        program: Arc<dyn StageProgram<Committing>>,
+    ) -> Self {
         Self {
-            log: CommitLog::new(stores, TableName::ParseFailures),
+            log: CommitLog::new(
+                stores,
+                TablePart {
+                    table: TableName::ParseFailures,
+                    part,
+                },
+            ),
             program,
         }
     }
@@ -36,7 +47,7 @@ impl Committer for FailureCommitter {
     }
 
     fn item(batch: &ParsedBatch) -> ActiveVersion {
-        batch.into()
+        ActiveVersion::new(batch, &batch.failure_files)
     }
 
     fn changes(
@@ -47,7 +58,7 @@ impl Committer for FailureCommitter {
             files: batch.failure_files.clone(),
             row_count: batch.failure_count,
         });
-        let items = batches.iter().map(|batch| ActiveVersion::from(*batch));
+        let items = batches.iter().map(|batch| Self::item(batch));
         replace_older(files.collect(), items.collect(), table)
     }
 

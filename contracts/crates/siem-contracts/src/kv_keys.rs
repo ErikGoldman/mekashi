@@ -4,9 +4,10 @@ use std::num::NonZeroU64;
 
 use crate::identity::sha256;
 use crate::interfaces::KvKey;
+use crate::table_parts::TablePart;
 use crate::{
     BlobPath, BudgetScope, Entity, EntityType, EntityTypeScope, Id, ModelTask, NonEmptyText,
-    Sha256, SourceId, SourceScope, TableName, Timestamp, TraceId,
+    Sha256, SourceId, SourceScope, Timestamp, TraceId,
 };
 
 const LONGEST_READABLE_TEXT: usize = 500;
@@ -36,9 +37,27 @@ pub const EXPECTED_SENDERS: &str = "expected_sender";
 
 /// Without an entity, any log of the source counts.
 pub fn expected_sender(source_id: &SourceId, entity: Option<&Entity>) -> KvKey {
+    of_sender(EXPECTED_SENDERS, source_id, entity)
+}
+
+/// The time at which the sender was heard last, as JSON. See [`last_arrivals`](crate::last_arrivals).
+pub fn last_arrival(source_id: &SourceId, entity: Option<&Entity>) -> KvKey {
+    of_sender("last_arrival", source_id, entity)
+}
+
+/// See [`DetectedFiles`](crate::detected_files::DetectedFiles). Each has a partition of its own, because there can be thousands a
+/// second.
+pub fn detected_file(path: &BlobPath) -> KvKey {
+    KvKey {
+        partition: format!("detected_file/{}", path.as_str()),
+        sort: "detected".into(),
+    }
+}
+
+fn of_sender(partition: &str, source_id: &SourceId, entity: Option<&Entity>) -> KvKey {
     let source_id = source_id.as_str();
     KvKey {
-        partition: EXPECTED_SENDERS.into(),
+        partition: partition.into(),
         sort: match entity {
             None => source_id.into(),
             Some(entity) => format!(
@@ -247,10 +266,18 @@ pub fn parser_test(source_id: &SourceId, digest: &Sha256) -> KvKey {
 
 /// Says which rows with this key a table got in a commit that it does not list any more. Each has a partition of its own,
 /// because a table can get many in one second.
-pub fn stored_rows(table: TableName, key: &str) -> KvKey {
+pub fn stored_rows(table: TablePart, key: &str) -> KvKey {
     KvKey {
         partition: format!("stored_rows/{table}/{}", text_in_key(key)),
         sort: "newest".into(),
+    }
+}
+
+/// Holds the only [`OpenParts`](crate::OpenParts), as JSON.
+pub fn open_parts() -> KvKey {
+    KvKey {
+        partition: "open_parts".into(),
+        sort: "all".into(),
     }
 }
 

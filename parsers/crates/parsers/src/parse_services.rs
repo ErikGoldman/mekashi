@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use siem_contracts::decisions::{ParseOutput, Parsing, ParsingCall, ParsingReply, Services};
 use siem_contracts::interfaces::{BlobStore, Message};
 use siem_contracts::raw_object::{RawObjectError, RawRecord, decompress};
+use siem_contracts::table_parts::TablePart;
 use siem_contracts::{
     EnvelopeHeader, FinishedFile, Id, InterfaceError, ParsedBatch, RawObjectRef, SchemaVersion,
     Stage, StageStat, TableName,
@@ -127,7 +128,11 @@ impl<'a> ParseServices<'a> {
         let (reference, parsed) = (self.reference()?, self.parsed()?);
         let rows = failure_rows(&parsed.failures)?;
         let writer = &self.worker.rows;
-        let files = writer.write(TableName::ParseFailures, &reference.raw_object_id, rows);
+        let files = writer.write(
+            part_of(reference, TableName::ParseFailures),
+            &reference.raw_object_id,
+            vec![rows],
+        );
         self.current.failure_files = Some(files.await?);
         Ok(())
     }
@@ -165,7 +170,11 @@ impl<'a> ParseServices<'a> {
         let failure_files = failure_files.ok_or(ServiceError::Unknown)?;
         let rows = event_rows(&parsed.events)?;
         let writer = &self.worker.rows;
-        let files = writer.write(TableName::Events, &reference.raw_object_id, rows);
+        let files = writer.write(
+            part_of(reference, TableName::Events),
+            &reference.raw_object_id,
+            vec![rows],
+        );
         let event_files = files.await?;
         self.current.events = Some(ParsedBatch {
             schema_version: version_1(),
@@ -173,6 +182,7 @@ impl<'a> ParseServices<'a> {
             source_id: reference.source_id.clone(),
             raw_object_id: reference.raw_object_id.clone(),
             raw_object_path: reference.path.clone(),
+            table_part: reference.table_part,
             parser_id: parsed.parser_id.clone(),
             promotion_seq: parsed.promotion_seq,
             event_files,
@@ -187,8 +197,9 @@ impl<'a> ParseServices<'a> {
 
     async fn announce_events(&self) -> Result<(), ServiceError> {
         let batch = self.current.events.as_ref();
-        let message = to_json(batch.ok_or(ServiceError::Unknown)?);
-        Ok(self.worker.parsed.send(&message).await?)
+        let batch = batch.ok_or(ServiceError::Unknown)?;
+        let parsed = self.worker.parsed.of(batch.table_part);
+        Ok(parsed.send(&to_json(batch)).await?)
     }
 
     async fn count_records(&self) -> Result<(), ServiceError> {
@@ -203,6 +214,11 @@ impl<'a> ParseServices<'a> {
     fn parsed(&self) -> Result<&ParsedObject, ServiceError> {
         self.current.parsed.as_ref().ok_or(ServiceError::Unknown)
     }
+}
+
+fn part_of(reference: &RawObjectRef, table: TableName) -> TablePart {
+    let part = reference.table_part;
+    TablePart { table, part }
 }
 
 impl From<&ParsedObject> for ParseOutput {

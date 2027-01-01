@@ -1,44 +1,28 @@
 //! Runs the finished program V13, with everything outside in memory.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use detect::{Arrivals, CheckReport, SignalOutlet, SilenceChecker, watched_senders};
+use detect::{CheckReport, SignalOutlet, SilenceChecker, watched_senders};
 use serde_json::json;
-use siem_contracts::interfaces::{Clock, Kv};
+use siem_contracts::interfaces::{Clock, Kv, KvKey, KvPage, KvRecord};
+use siem_contracts::last_arrivals::LastArrivals;
 use siem_contracts::testing::{
     FakeDecisionProgram, FaultTiming, ManualClock, MemoryKv, MemoryQueue,
 };
-use siem_contracts::{
-    ErrorKind, ExpectedSender, Result, Severity, Signal, Timestamp, TraceId, kv_keys,
-};
+use siem_contracts::{ErrorKind, ExpectedSender, Result, Severity, Signal, Timestamp, kv_keys};
+use tokio::sync::Notify;
 
 use crate::sent;
 
 const START: &str = "2026-01-15T12:00:00.000Z";
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
-/// Everybody's last log arrived at the same time.
-#[derive(Default)]
-struct LastArrival(Mutex<Option<Timestamp>>);
-
-#[async_trait]
-impl Arrivals for LastArrival {
-    async fn last_arrivals(
-        &self,
-        senders: &[ExpectedSender],
-        _: &TraceId,
-    ) -> Result<Vec<Option<Timestamp>>> {
-        Ok(vec![self.0.lock().unwrap().clone(); senders.len()])
-    }
-}
-
 struct World {
     clock: Arc<ManualClock>,
     kv: Arc<MemoryKv>,
-    arrival: Arc<LastArrival>,
     signals: Arc<MemoryQueue>,
     signal_rows: Arc<MemoryQueue>,
     entity_rows: Arc<MemoryQueue>,
@@ -50,7 +34,6 @@ impl World {
         let clock = Arc::new(ManualClock::starting_at(&START.parse().unwrap()));
         let world = Self {
             kv: Arc::new(MemoryKv::new(clock.clone())),
-            arrival: Arc::default(),
             signals: Arc::default(),
             signal_rows: Arc::default(),
             entity_rows: Arc::default(),
@@ -78,7 +61,6 @@ impl World {
     fn checker(&self) -> SilenceChecker {
         SilenceChecker {
             kv: self.kv.clone(),
-            arrivals: self.arrival.clone(),
             outlet: SignalOutlet {
                 signals: self.signals.clone(),
                 signal_rows: self.signal_rows.clone(),
@@ -99,8 +81,16 @@ impl World {
         }
     }
 
-    fn something_arrives(&self) {
-        *self.arrival.0.lock().unwrap() = Some(self.clock.now());
+    async fn something_arrives(&self) {
+        let arrivals = LastArrivals::new(self.kv.clone());
+        for sender in watched_senders(&*self.kv).await.unwrap() {
+            let ExpectedSender {
+                source_id, entity, ..
+            } = sender.sender;
+            let now = self.clock.now();
+            let noted = arrivals.note(&source_id, entity.as_ref(), &now).await;
+            noted.unwrap();
+        }
     }
 
     async fn sent(&self) -> Vec<Signal> {
@@ -141,7 +131,7 @@ async fn a_silent_machine_raises_one_signal_and_not_a_stream() {
 async fn a_machine_that_was_back_raises_another_signal() {
     let world = World::expecting(&[Some("web-1")]).await;
     world.check_every_hour(5).await;
-    world.something_arrives();
+    world.something_arrives().await;
     world.check_every_hour(1).await;
     let watched = watched_senders(&*world.kv).await.unwrap();
     assert_eq!(watched[0].silence, None);
@@ -156,7 +146,7 @@ async fn a_machine_that_was_back_raises_another_signal() {
 async fn a_machine_that_sends_raises_none() {
     let world = World::expecting(&[Some("web-1"), None]).await;
     for _ in 0..10 {
-        world.something_arrives();
+        world.something_arrives().await;
         world.check_every_hour(1).await;
     }
     assert_eq!(world.sent().await, []);
@@ -200,7 +190,7 @@ async fn a_signal_that_was_not_confirmed_is_sent_again_unchanged() {
             world.clock.advance_ms(3 * HOUR_MS);
             assert_eq!(world.checker().check().await.unwrap().failed, 1);
             world.clock.advance_ms(HOUR_MS);
-            world.something_arrives();
+            world.something_arrives().await;
             world.check_every_hour(4).await;
             let mut signals = world.sent().await;
             assert!(signals.len() >= 2, "{queue} {timing:?}");
@@ -226,4 +216,84 @@ async fn nobody_is_forgotten_when_the_program_fails() {
     assert_eq!(stopped.check().await.unwrap(), nothing);
     world.check_every_hour(1).await;
     assert_eq!(world.sent().await.len(), 1);
+}
+
+/// Waits after it has read the arrivals.
+struct SlowKv {
+    kv: Arc<MemoryKv>,
+    has_read: Notify,
+    may_go_on: Notify,
+}
+
+#[async_trait]
+impl Kv for SlowKv {
+    async fn get(&self, key: &KvKey) -> Result<KvRecord> {
+        self.kv.get(key).await
+    }
+
+    async fn put_if_absent(
+        &self,
+        key: &KvKey,
+        value: &str,
+        expires_at: Option<&Timestamp>,
+    ) -> Result<String> {
+        self.kv.put_if_absent(key, value, expires_at).await
+    }
+
+    async fn compare_and_set(
+        &self,
+        key: &KvKey,
+        expected_version: &str,
+        value: &str,
+        expires_at: Option<&Timestamp>,
+    ) -> Result<String> {
+        let kv = &self.kv;
+        kv.compare_and_set(key, expected_version, value, expires_at)
+            .await
+    }
+
+    async fn query(
+        &self,
+        partition: &str,
+        sort_prefix: &str,
+        page: Option<&str>,
+        limit: usize,
+    ) -> Result<KvPage> {
+        self.kv.query(partition, sort_prefix, page, limit).await
+    }
+
+    async fn batch_get(&self, keys: &[KvKey]) -> Result<Vec<Option<KvRecord>>> {
+        let found = self.kv.batch_get(keys).await;
+        let arrivals = kv_keys::last_arrival(&"syslog".parse().unwrap(), None).partition;
+        if keys.iter().any(|key| key.partition == arrivals) {
+            self.has_read.notify_one();
+            self.may_go_on.notified().await;
+        }
+        found
+    }
+}
+
+#[tokio::test]
+async fn two_checks_at_once_tell_of_a_silence_once() {
+    let world = World::expecting(&[Some("web-1")]).await;
+    world.check_every_hour(5).await;
+    assert_eq!(world.sent().await.len(), 1);
+    let kv = Arc::new(SlowKv {
+        kv: world.kv.clone(),
+        has_read: Notify::new(),
+        may_go_on: Notify::new(),
+    });
+    let slow = SilenceChecker {
+        kv: kv.clone(),
+        ..world.checker()
+    };
+    let end_of_the_silence = async {
+        kv.has_read.notified().await;
+        world.something_arrives().await;
+        world.checker().check().await.unwrap();
+        kv.may_go_on.notify_one();
+    };
+    let (report, ()) = tokio::join!(slow.check(), end_of_the_silence);
+    assert_eq!(report.unwrap(), CheckReport::default());
+    assert_eq!(world.sent().await, []);
 }

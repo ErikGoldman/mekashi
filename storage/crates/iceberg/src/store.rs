@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use futures::future::try_join_all;
@@ -6,7 +6,7 @@ use siem_contracts::decisions::{
     DecisionProgram, MergeChoice, ProgramFailure, RowSearch, TableChange,
 };
 use siem_contracts::interfaces::Clock;
-use siem_contracts::{ErrorKind, InterfaceError, Result};
+use siem_contracts::{ErrorKind, FinishedFile, InterfaceError, Result};
 use uuid::Uuid;
 
 use crate::catalog::{Catalog, NewTable};
@@ -15,6 +15,7 @@ use crate::errors::{permanent, retryable};
 use crate::files::TableFiles;
 use crate::manifest::{self, DataFile, Entry, ManifestFile};
 use crate::metadata::{Metadata, Snapshot};
+use crate::opened_manifests::OpenedManifests;
 use crate::schema::{Schema, TableDefinition};
 
 /// The proved programs that decide.
@@ -40,14 +41,14 @@ pub struct TableStore {
     clock: Arc<dyn Clock>,
     /// By the names of the tables.
     remembered: Mutex<HashMap<String, Remembered>>,
+    /// Of all tables.
+    opened: Mutex<OpenedManifests>,
 }
 
 /// What was read of a table. None of these files ever changes, so what is here is true as long as the table has the file.
 #[derive(Default)]
 struct Remembered {
     metadata: Option<(String, Arc<Metadata>)>,
-    /// By their paths.
-    manifests: HashMap<String, Arc<Vec<Entry>>>,
     list: Option<(String, Arc<Vec<ManifestFile>>)>,
 }
 
@@ -75,6 +76,16 @@ pub struct PlannedFile {
     pub rows: u64,
     /// None in a table without partitions, and for rows without a time.
     pub day: Option<Day>,
+}
+
+impl PlannedFile {
+    pub fn finished(&self, files: &TableFiles) -> Result<FinishedFile> {
+        Ok(FinishedFile {
+            path: files.path(&self.address)?,
+            bytes: self.bytes,
+            day: self.day.map(Day::beginning).transpose()?,
+        })
+    }
 }
 
 impl Table {
@@ -106,6 +117,7 @@ impl TableStore {
             programs,
             clock,
             remembered: Mutex::default(),
+            opened: Mutex::default(),
         }
     }
 
@@ -132,7 +144,7 @@ impl TableStore {
     }
 
     pub async fn find_or_create(&self, definition: &TableDefinition) -> Result<Table> {
-        let name = definition.name;
+        let name = &definition.name;
         if let Some(table) = self.find(name).await? {
             return Ok(table);
         }
@@ -160,7 +172,9 @@ impl TableStore {
     /// The files with the rows of the table, without opening any of them. Opens only the manifests that can have wanted
     /// days.
     pub async fn files(&self, table: &Table, days: &Days) -> Result<Vec<PlannedFile>> {
-        let manifests = self.open_manifests(table, days).await?;
+        let manifests = self
+            .open_manifests(table, |listed| listed.may_have(days))
+            .await?;
         let files = manifests
             .iter()
             .flat_map(|manifest| manifest.entries.iter());
@@ -181,41 +195,51 @@ impl TableStore {
         if let Some((_, list)) = known.filter(|(known, _)| known == address) {
             return Ok(list);
         }
+        let list = Arc::new(self.read_list(address).await?);
+        self.remember_list(&table.name, address, &list);
+        Ok(list)
+    }
+
+    pub(crate) async fn read_list(&self, address: &str) -> Result<Vec<ManifestFile>> {
         let list = manifest::read_list(&self.files.read(address).await?, address)?;
         if list.iter().any(|manifest| !manifest.has_only_data()) {
             let message = "separate deletions are not supported";
             return Err(permanent(format!("{address}: {message}")));
         }
-        let list = Arc::new(list);
-        self.remember_list(&table.name, address, &list);
         Ok(list)
     }
 
-    pub(crate) async fn open_manifests(
+    /// Those that can have files of one of these days. None stands for files without a day.
+    pub(crate) async fn open_manifests_of(
         &self,
         table: &Table,
-        days: &Days,
+        days: &BTreeSet<Option<Day>>,
+    ) -> Result<Vec<OpenManifest>> {
+        let days: Vec<Days> = days.iter().copied().map(Days::only).collect();
+        let has_some = |listed: &ManifestFile| days.iter().any(|days| listed.may_have(days));
+        self.open_manifests(table, has_some).await
+    }
+
+    async fn open_manifests(
+        &self,
+        table: &Table,
+        is_wanted: impl Fn(&ManifestFile) -> bool,
     ) -> Result<Vec<OpenManifest>> {
         let list = self.list(table).await?;
-        let wanted = list.iter().enumerate().filter(|(_, it)| it.may_have(days));
+        let wanted = list.iter().enumerate().filter(|(_, it)| is_wanted(it));
         let opened = wanted.map(async |(position, listed)| {
             Ok(OpenManifest {
                 position,
-                entries: self.entries(table, listed).await?,
+                entries: self.entries(listed).await?,
             })
         });
         try_join_all(opened).await
     }
 
     /// The live files of a manifest.
-    pub(crate) async fn entries(
-        &self,
-        table: &Table,
-        listed: &ManifestFile,
-    ) -> Result<Arc<Vec<Entry>>> {
+    pub(crate) async fn entries(&self, listed: &ManifestFile) -> Result<Arc<Vec<Entry>>> {
         let address = &listed.manifest_path;
-        let known =
-            self.with_remembered(&table.name, |known| known.manifests.get(address).cloned());
+        let known = self.opened.lock().unwrap().get(address);
         if let Some(entries) = known {
             return Ok(entries);
         }
@@ -227,9 +251,7 @@ impl TableStore {
             )));
         }
         let entries = Arc::new(entries);
-        self.with_remembered(&table.name, |known| {
-            known.manifests.insert(address.clone(), entries.clone())
-        });
+        self.opened.lock().unwrap().add(address, &entries);
         Ok(entries)
     }
 
@@ -239,13 +261,8 @@ impl TableStore {
         });
     }
 
-    /// Forgets the manifests that are not in the list.
     pub(crate) fn remember_list(&self, table: &str, address: &str, list: &Arc<Vec<ManifestFile>>) {
-        let listed: HashSet<&str> = list.iter().map(|it| it.manifest_path.as_str()).collect();
         self.with_remembered(table, |known| {
-            known
-                .manifests
-                .retain(|path, _| listed.contains(path.as_str()));
             known.list = Some((address.to_owned(), list.clone()));
         });
     }

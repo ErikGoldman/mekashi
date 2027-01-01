@@ -11,16 +11,18 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use decision_programs::built_programs;
-use detect::{
-    Arrivals, EnoughSignals, LogSpending, QueriedEvents, StoredEvents, Volumes, WeakSignals,
-};
+use detect::{EnoughSignals, LogSpending, QueriedEvents, StoredEvents, Volumes, WeakSignals};
 use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router};
 use pipeline::{Stage, parser_sandbox};
 use serde_json::{Value, json};
 use siem_contracts::SystemClock;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Clock, Kv, QueryEngine, Queue};
+use siem_contracts::last_arrivals::last_arrivals;
+use siem_contracts::own_logs::{OwnLog, OwnSource, UNSENT_LOGS};
 use siem_contracts::query::run_to_end;
+use siem_contracts::settings::all_records;
+use siem_contracts::table_parts::{FIRST_PART, TablePart};
 use siem_contracts::testing::accept_old_logs;
 use siem_contracts::{
     BlobPath, Event, ExpectedSender, Microusd, SignalEntity, StageStat, TableName, TimeWindow,
@@ -173,11 +175,15 @@ impl Page {
     async fn store_events(&self, raw_object_id: &str, events: &[Event]) {
         let rows = event_rows(events).unwrap();
         let writer = &self.pipeline.rows;
-        let files = writer.write(TableName::Events, raw_object_id, rows);
+        let files = writer.write(
+            TablePart::first_of(TableName::Events),
+            raw_object_id,
+            vec![rows],
+        );
         let files = files.await.unwrap();
         let parsed = json!({
             "schema_version": 1, "trace_id": "0".repeat(32), "source_id": "syslog",
-            "raw_object_id": raw_object_id, "raw_object_path": format!("raw/syslog/{raw_object_id}"),
+            "raw_object_id": raw_object_id, "raw_object_path": format!("raw/syslog/{raw_object_id}"), "table_part": 0,
             "parser_id": "p", "promotion_seq": events[0].promotion_seq, "event_files": files,
             "failure_files": [],
             "event_count": events.len(), "failure_count": 0, "record_states": "p",
@@ -185,6 +191,7 @@ impl Page {
         self.pipeline
             .queues
             .parsed
+            .of(FIRST_PART)
             .send(&parsed.to_string())
             .await
             .unwrap();
@@ -315,7 +322,8 @@ async fn a_source_can_have_group_fields_of_its_own() {
     assert_eq!(entities_at(10).await, hostname);
     assert_eq!(page.post("/api/group-fields", own.clone()).await.0, 204);
     let settings = page.get("/api/ingestion").await;
-    assert_eq!(settings["group_fields"][1], own);
+    let all = settings["group_fields"].as_array().unwrap();
+    assert!(all.contains(&own), "{all:?}");
     let machine = json!([{ "type": "machine", "value": "web-1" }]);
     assert_eq!(entities_at(11).await, machine);
     let reset = page.post("/api/group-fields/reset", json!("syslog")).await;
@@ -745,7 +753,10 @@ async fn logs_can_be_stored_and_read_again_while_files_are_merged() {
         for _ in 0..5 {
             page.pipeline.plan_tidying().await.unwrap();
             page.pipeline.run_once(Stage::TidyWorker).await.unwrap();
-            page.pipeline.run_once(Stage::TidyCommitter).await.unwrap();
+            page.pipeline
+                .run_once(Stage::TidyCommitter(FIRST_PART))
+                .await
+                .unwrap();
         }
     };
     tokio::join!(page.finish(), merging);
@@ -835,48 +846,6 @@ async fn somebody_can_be_watched_and_retired() {
 }
 
 #[tokio::test]
-async fn the_last_arrival_of_each_sender_is_found() {
-    let page = Page::new().await;
-    page.send(b"<13>1 2020-01-15T10:00:00Z web-1 app - - - it's old".into())
-        .await;
-    page.finish().await;
-    let stored = QueriedEvents {
-        engine: page.pipeline.query_engine.clone(),
-        max_cost: Microusd::from(0),
-    };
-    let sender = |source: &str, hostname: Option<&str>| -> ExpectedSender {
-        let mut sender = json!({
-            "schema_version": 1, "source_id": source, "silent_after_minutes": 5,
-            "expected_since": "2020-01-01T00:00:00.000Z", "is_retired": false,
-        });
-        if let Some(hostname) = hostname {
-            sender["entity"] = json!({ "type": "hostname", "value": hostname });
-        }
-        serde_json::from_value(sender).unwrap()
-    };
-    let senders = [
-        sender("syslog", Some("it's not there")),
-        sender("syslog", Some("web-1")),
-        sender("cloudtrail", None),
-        sender("syslog", None),
-    ];
-    let trace_id = "0".repeat(32).parse().unwrap();
-    let arrivals = stored.last_arrivals(&senders, &trace_id).await.unwrap();
-    assert_eq!(arrivals[0], None);
-    assert_eq!(arrivals[2], None);
-    // Not the time in the log, which says 2020.
-    assert!(arrivals[1].as_ref().unwrap().as_str() > "2026");
-    assert_eq!(arrivals[1], arrivals[3]);
-
-    page.send(b"<13>1 2020-01-15T10:00:01Z web-1 app - - - again".into())
-        .await;
-    page.finish().await;
-    let later = stored.last_arrivals(&senders, &trace_id).await.unwrap();
-    assert!(later[1] > arrivals[1]);
-    assert_eq!(later[1], later[3]);
-}
-
-#[tokio::test]
 async fn an_imported_machine_is_heard_when_its_logs_arrive() {
     let page = Page::new().await;
     let list = |machines: &str| json!({ "source_id": "syslog", "silent_after_minutes": 60, "machines": machines });
@@ -890,23 +859,22 @@ async fn an_imported_machine_is_heard_when_its_logs_arrive() {
     page.send(b"<13>1 2020-01-15T10:00:00Z Web-1 app - - - x".into())
         .await;
     page.finish().await;
-    let senders: Vec<ExpectedSender> = detect::watched_senders(&*page.pipeline.kv)
+    let mut senders: Vec<ExpectedSender> = detect::watched_senders(&*page.pipeline.kv)
         .await
         .unwrap()
         .into_iter()
         .map(|it| it.sender)
         .collect();
     assert_eq!(senders.len(), 2);
-    let stored = QueriedEvents {
-        engine: page.pipeline.query_engine.clone(),
-        max_cost: Microusd::from(0),
-    };
-    let trace_id = "0".repeat(32).parse().unwrap();
-    let arrivals = stored.last_arrivals(&senders, &trace_id).await.unwrap();
-    assert_eq!(
-        arrivals.iter().map(Option::is_some).collect::<Vec<_>>(),
-        [true, false]
-    );
+    senders.push(ExpectedSender {
+        entity: None,
+        ..senders[0].clone()
+    });
+    let arrivals = last_arrivals(&*page.pipeline.kv, &senders).await.unwrap();
+    // Not the time in the log, which says 2020.
+    assert!(arrivals[0].as_ref().unwrap().as_str() > "2026");
+    assert_eq!(arrivals[1], None);
+    assert_eq!(arrivals[2], arrivals[0]);
 }
 
 /// A newer parser can find another time in a log. Then the older copy must not count, although its time fits.
@@ -1543,4 +1511,58 @@ async fn the_history_names_who_changed_a_rule_and_who_promoted_a_parser() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     let parsers = page.get("/api/parsers/syslog").await;
     assert_eq!(parsers["versions"][0]["promoted_by"], PERSON);
+}
+
+impl Page {
+    /// All of them, also those that somebody could still take back at first.
+    async fn send_own_logs(&self) {
+        let kv = &*self.pipeline.kv;
+        let sent = async {
+            while !all_records::<OwnLog>(kv, UNSENT_LOGS)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                self.pipeline.send_own_logs().await.unwrap();
+            }
+        };
+        let limit = Duration::from_secs(30);
+        tokio::time::timeout(limit, sent).await.unwrap();
+        self.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn what_a_person_changes_can_be_searched() {
+    let page = Page::new().await;
+    page.accept_parsers_from("high").await;
+    page.send_own_logs().await;
+    let found = page.find_events("mekashi_audit", "parser_acceptance").await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let text = json!(found).to_string();
+    assert!(text.contains("alex: create parser_acceptance"), "{text}");
+    let entries = page.find_events("mekashi_audit", "signed in").await;
+    assert!(!entries.is_empty());
+    assert_eq!(page.get("/api/overview").await["signal_count"], 0);
+}
+
+#[tokio::test]
+async fn an_alarm_of_the_system_itself_opens_a_case() {
+    let page = Page::new().await;
+    let fields = json!({
+        "kind": "alarm", "component": "detect", "message": "too many machines",
+    });
+    let fields = fields.as_object().unwrap().clone();
+    let alarm = OwnLog::new(OwnSource::System, SystemClock.now(), fields);
+    alarm.leave(&*page.pipeline.kv, "1").await.unwrap();
+    page.send_own_logs().await;
+    let overview = page.get("/api/overview").await;
+    assert_eq!(overview["signal_count"], 1, "{overview}");
+    let signal = &overview["signals"][0];
+    assert_eq!(signal["source_id"], "mekashi_system");
+    assert_eq!(signal["severity"], "high");
+    let id = signal["signal_id"].as_str().unwrap();
+    let details = page.get(&format!("/api/signals/{id}")).await;
+    assert!(details["case_id"].is_string(), "{details}");
 }

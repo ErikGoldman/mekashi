@@ -280,3 +280,32 @@ async fn whoever_runs_the_server_can_let_somebody_in_again() {
         assert_eq!(browser.get("/api/me").await.body["role"], "admin");
     }
 }
+
+#[tokio::test]
+async fn the_audit_log_says_who_came_in_and_who_did_not() {
+    let site = Site::new();
+    let mut alex = site.with_first_person("alex").await;
+    site.clock.advance_ms(1);
+    let mut stranger = site.browser();
+    stranger.sign_in("alex", "a wrong password").await;
+    site.clock.advance_ms(1);
+    stranger.sign_in("my-secret-password", "alex").await;
+    site.clock.advance_ms(1);
+    alex.post("/api/sign-out", json!(null)).await;
+    assert_eq!(alex.who().await, None);
+
+    let visits = site.audit_logs().await.into_iter();
+    let visits = visits.filter(|log| log["kind"] != "setting_change");
+    let visits: Vec<_> = visits
+        .map(|it| json!([it["kind"], it["user"], it["is_success"]]))
+        .collect();
+    let expected = [
+        json!(["sign_in", "alex", true]),
+        json!(["sign_in", "alex", false]),
+        json!(["sign_in", null, false]),
+        json!(["sign_out", "alex", true]),
+    ];
+    assert_eq!(visits, expected);
+    let text = json!(site.audit_logs().await).to_string();
+    assert!(!text.contains("my-secret-password") && !text.contains(PASSWORD));
+}

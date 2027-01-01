@@ -1,0 +1,84 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+
+-- One file of events, from its table to its deletion. Steps of different processes come in any order.
+
+pub data Step : Type 0 where
+  -- A commit put the file into the table.
+  Added : Step
+  -- No snapshot that the table lists has the file any more.
+  Left : Step
+  -- Everybody knows what the detector found in the file, and it noted that.
+  Detected : Step
+  -- A merge noted that it replaced the file.
+  Listed : Step
+  Deleted : Step
+
+-- The past has the newest step first.
+abbrev pub is_in_table : (past : List Step) → Bool
+is_in_table [] = false
+is_in_table (Added ∷ _) = true
+is_in_table (Left ∷ _) = false
+is_in_table (Detected ∷ past) = is_in_table past
+is_in_table (Listed ∷ past) = is_in_table past
+is_in_table (Deleted ∷ past) = is_in_table past
+
+abbrev pub was_added : (past : List Step) → Bool
+was_added [] = false
+was_added (Added ∷ _) = true
+was_added (Left ∷ past) = was_added past
+was_added (Detected ∷ past) = was_added past
+was_added (Listed ∷ past) = was_added past
+was_added (Deleted ∷ past) = was_added past
+
+abbrev pub was_detected : (past : List Step) → Bool
+was_detected [] = false
+was_detected (Detected ∷ _) = true
+was_detected (Added ∷ past) = was_detected past
+was_detected (Left ∷ past) = was_detected past
+was_detected (Listed ∷ past) = was_detected past
+was_detected (Deleted ∷ past) = was_detected past
+
+abbrev pub was_listed : (past : List Step) → Bool
+was_listed [] = false
+was_listed (Listed ∷ _) = true
+was_listed (Added ∷ past) = was_listed past
+was_listed (Left ∷ past) = was_listed past
+was_listed (Detected ∷ past) = was_listed past
+was_listed (Deleted ∷ past) = was_listed past
+
+abbrev pub was_deleted : (past : List Step) → Bool
+was_deleted [] = false
+was_deleted (Deleted ∷ _) = true
+was_deleted (Added ∷ past) = was_deleted past
+was_deleted (Left ∷ past) = was_deleted past
+was_deleted (Detected ∷ past) = was_deleted past
+was_deleted (Listed ∷ past) = was_deleted past
+
+-- ---- The rules
+
+-- The look at the table was some time ago, and the list was there before it.
+abbrev pub WasSeenOutside : (past : List Step) → Type 0
+WasSeenOutside past =
+    (later before : List Step) × (past ≡ later ++ before)
+    × (was_listed before ≡ true) × (is_in_table before ≡ false)
+
+-- A message names the file to the detector, unless a merge made it.
+mod _ (is_announced : Bool) where
+  abbrev pub IsAllowed : (past : List Step) → Step → Type 0
+  -- V25 and V47: each version of a raw file gets into the table once, and each has files of its own.
+  IsAllowed past Added = was_added past ≡ false
+  IsAllowed past Left = ⊤
+  IsAllowed past Detected = ⊤
+  -- Whoever plans a merge takes the files from the table.
+  IsAllowed past Listed = was_added past ≡ true
+  IsAllowed past Deleted = WasSeenOutside past × ((is_announced ≡ false) ⊎ (was_detected past ≡ true))
+
+  pub data Follows : (past : List Step) → Type 0 where
+    start : Follows []
+    next : (past : List Step) (step : Step) → Follows past → IsAllowed past step → Follows (step ∷ past)

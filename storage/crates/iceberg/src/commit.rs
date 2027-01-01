@@ -1,6 +1,6 @@
 //! Changes a table: writes the files of a new snapshot, and then swaps the pointer of the catalog.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use arrow::array::{AsArray, BooleanArray, RecordBatch};
@@ -11,10 +11,11 @@ use siem_contracts::decisions::{
     SearchFacts, SnapshotPlan,
 };
 use siem_contracts::{InterfaceError, Result};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::data_files::{self, NewFile};
-use crate::day::Days;
+use crate::day::Day;
 use crate::errors::{conflict, permanent, retryable};
 use crate::finished_files::DescribedFile;
 use crate::manifest::{DataFile, ManifestFile, Writing};
@@ -41,6 +42,8 @@ pub struct Change<'a> {
 pub struct Replaced<'a> {
     pub column: &'a str,
     pub texts: &'a [String],
+    /// Those that the rows can have. Nobody looks for them on other days. None stands for rows without a day.
+    pub days: &'a BTreeSet<Option<Day>>,
 }
 
 /// The files that leave the table: for each manifest by its position in the list, the positions of its files.
@@ -64,6 +67,18 @@ impl Leaving {
     fn count(&self, manifest: usize) -> usize {
         self.0.get(&manifest).map_or(0, BTreeSet::len)
     }
+}
+
+/// Only one of their columns is in memory.
+const SEARCHED_AT_ONCE: usize = 50;
+/// All of their rows are in memory.
+const REWRITTEN_AT_ONCE: usize = 2;
+
+/// A file of the table, and where it stands in the manifests.
+struct FoundFile {
+    manifest: usize,
+    position: usize,
+    file: PlannedFile,
 }
 
 /// The files that change with a new snapshot.
@@ -90,15 +105,18 @@ impl TableStore {
         let mut operation = "append";
         // This is not worth its time if the program will refuse the change anyway.
         if table.head() == base {
-            let mut rows = change.added;
             if let Some(replaced) = change.replaced {
-                for (manifest, file, rest) in self.files_with(table, replaced).await? {
-                    leaving.insert(manifest, file);
-                    rows.push(rest);
-                    operation = "overwrite";
+                let found = self.files_that_may_have(table, replaced).await?;
+                let rests = self.save_rests(table, &found, replaced).await?;
+                for (file, rest) in found.iter().zip(rests) {
+                    if let Some(rest) = rest {
+                        leaving.insert(file.manifest, file.position);
+                        added.extend(rest);
+                        operation = "overwrite";
+                    }
                 }
             }
-            added.extend(self.save_rows(table, rows).await?);
+            added.extend(self.save_rows(table, change.added).await?);
         }
         let edit = Edit {
             leaving,
@@ -127,22 +145,22 @@ impl TableStore {
         try_join_all(saved).await
     }
 
-    /// The position of each file with replaced rows, and its other rows. Opens only files that may have such rows, and of
-    /// these first only the one column.
-    async fn files_with(
+    /// Tells from the manifests, without opening any file.
+    async fn files_that_may_have(
         &self,
         table: &Table,
         replaced: Replaced<'_>,
-    ) -> Result<Vec<(usize, usize, RecordBatch)>> {
+    ) -> Result<Vec<FoundFile>> {
         let missing = || permanent(format!("{} has no column {}", table.name, replaced.column));
         let column = table.schema().field(replaced.column).ok_or_else(missing)?;
-        let manifests = self.open_manifests(table, &Days::All).await?;
+        let manifests = self.open_manifests_of(table, replaced.days).await?;
         let files: Vec<(usize, usize, &DataFile)> = manifests
             .iter()
             .flat_map(|manifest| {
                 let entries = manifest.entries.iter().enumerate();
                 entries.map(|(file, entry)| (manifest.position, file, &entry.data_file))
             })
+            .filter(|(.., file)| replaced.days.contains(&file.day()))
             .collect();
         let facts = SearchFacts {
             wanted: replaced
@@ -159,34 +177,62 @@ impl TableStore {
         if reads.len() != files.len() {
             return Err(retryable("the search of rows was about other files"));
         }
-        let mut found = Vec::new();
-        for ((manifest, position, file), is_read) in files.into_iter().zip(reads) {
-            if is_read && let Some(rest) = self.rest_of(table, &file.into(), replaced).await? {
-                found.push((manifest, position, rest));
-            }
-        }
-        Ok(found)
+        let found = files.into_iter().zip(reads).filter(|(_, is_read)| *is_read);
+        let found = found.map(|((manifest, position, file), _)| FoundFile {
+            manifest,
+            position,
+            file: file.into(),
+        });
+        Ok(found.collect())
     }
 
-    /// The rows of a file that stay if others are replaced. None if no row is.
-    async fn rest_of(
+    /// For each file the new ones with its other rows, or None if it has no replaced row.
+    async fn save_rests(
         &self,
         table: &Table,
+        files: &[FoundFile],
+        replaced: Replaced<'_>,
+    ) -> Result<Vec<Option<Vec<DataFile>>>> {
+        let searching = Semaphore::new(SEARCHED_AT_ONCE);
+        let rewriting = Semaphore::new(REWRITTEN_AT_ONCE);
+        let rests = files.iter().map(async |FoundFile { file, .. }| {
+            let search = searching.acquire().await;
+            let stays = self.rows_that_stay(file, replaced).await?;
+            drop(search);
+            let Some(stays) = stays else {
+                return Ok(None);
+            };
+            let _rewrite = rewriting.acquire().await;
+            let rest = self.rest_of(table, file, &stays).await?;
+            self.save_rows(table, vec![rest]).await.map(Some)
+        });
+        try_join_all(rests).await
+    }
+
+    /// Reads only the one column. None if all rows stay.
+    async fn rows_that_stay(
+        &self,
         file: &PlannedFile,
         replaced: Replaced<'_>,
-    ) -> Result<Option<RecordBatch>> {
-        let is_replaced = |text: &str| replaced.texts.iter().any(|it| it == text);
+    ) -> Result<Option<BooleanArray>> {
+        let texts: HashSet<&str> = replaced.texts.iter().map(String::as_str).collect();
+        let is_replaced = |text: &str| texts.contains(text);
         let keys = self.files.read_rows(file, &[replaced.column]).await?;
         let keys = keys.iter().map(|batch| batch.column(0).as_string::<i32>());
         let stays = keys.flat_map(|keys| keys.iter().map(|key| !key.is_some_and(is_replaced)));
         let stays: BooleanArray = stays.map(Some).collect();
-        if stays.true_count() == stays.len() {
-            return Ok(None);
-        }
+        Ok((stays.true_count() < stays.len()).then_some(stays))
+    }
+
+    async fn rest_of(
+        &self,
+        table: &Table,
+        file: &PlannedFile,
+        stays: &BooleanArray,
+    ) -> Result<RecordBatch> {
         let rows = self.files.all_rows(table.schema(), file).await?;
-        let rest = filter_record_batch(&rows, &stays);
-        let rest = rest.map_err(|error| permanent(format!("{}: {error}", file.address)))?;
-        Ok(Some(rest))
+        let rest = filter_record_batch(&rows, stays);
+        rest.map_err(|error| permanent(format!("{}: {error}", file.address)))
     }
 
     /// Makes the new snapshot. It is written completely before anybody can see any of it.
@@ -212,7 +258,7 @@ impl TableStore {
             new.keep(listed.clone());
         }
         let rewritten = of_fate(ManifestFate::Rewrite)
-            .map(async |(position, listed)| Ok((position, self.entries(table, listed).await?)));
+            .map(async |(position, listed)| Ok((position, self.entries(listed).await?)));
         for (position, entries) in try_join_all(rewritten).await? {
             new.rewrite(&entries, edit.leaving.of(position));
         }

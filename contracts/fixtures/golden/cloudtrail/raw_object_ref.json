@@ -5,5 +5,6 @@
   "schema_version": 1,
   "sha256": "08f43dbbf90db883b43d3f5a15f430d1fca1cb5dc526b251feb9d86b8edc7b6b",
   "source_id": "cloudtrail",
+  "table_part": 0,
   "trace_id": "3f2b54fbadbbeb231a63effc032f108a"
 }

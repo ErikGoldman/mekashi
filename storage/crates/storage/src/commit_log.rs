@@ -7,11 +7,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use siem_contracts::decisions::ParserVersion;
 use siem_contracts::interfaces::Kv;
-use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName};
+use siem_contracts::table_parts::TablePart;
+use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId};
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::notes::{Landed, Notes};
-use crate::{Commit, CommittedFiles, TableTurns, Tables};
+use crate::{Commit, CommittedFiles, StoredRows, TableTurns, Tables};
 
 /// How many commits a table lists. Every commit writes the whole list again.
 const LISTED_COMMITS: usize = 5;
@@ -39,7 +40,7 @@ pub struct Stores {
 pub(crate) struct CommitLog<I> {
     tables: Arc<dyn Tables>,
     notes: Notes,
-    table: TableName,
+    table: TablePart,
     turn: Arc<Mutex<()>>,
     item: PhantomData<I>,
 }
@@ -60,12 +61,12 @@ pub(crate) struct NewestState<'a, I> {
 pub(crate) struct Changes<I> {
     pub files: Vec<CommittedFiles>,
     pub rows: Vec<serde_json::Value>,
-    pub replaced_raw_objects: Vec<siem_contracts::Id>,
+    pub replaced: Vec<StoredRows>,
     pub items: Vec<I>,
 }
 
 impl<I> CommitLog<I> {
-    pub fn new(stores: Stores, table: TableName) -> Self {
+    pub fn new(stores: Stores, table: TablePart) -> Self {
         Self {
             tables: stores.tables,
             notes: Notes {
@@ -138,7 +139,7 @@ impl<I: Item> NewestState<'_, I> {
             base: self.head,
             files: changes.files,
             rows: changes.rows,
-            replaced_raw_objects: changes.replaced_raw_objects,
+            replaced: changes.replaced,
             items: changes.items.iter().map(to_json).collect(),
             forgotten,
         };

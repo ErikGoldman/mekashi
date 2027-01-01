@@ -8,15 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use decision_programs::{ProgramClient, built_programs};
+use iceberg_tables::{Schema, rows_from_json};
 use local::LocalPlace;
 use serde_json::{Value, json};
 use siem_contracts::decisions::{QueryRoute, RouteDecision};
-use siem_contracts::interfaces::QueryEngine;
-use siem_contracts::testing::FakeDecisionProgram;
+use siem_contracts::interfaces::{QueryEngine, Queue};
+use siem_contracts::table_parts::{PartNumber, TablePart};
+use siem_contracts::testing::{FakeDecisionProgram, MemoryQueue};
 use siem_contracts::{
-    Entity, ErrorKind, Id, QueryPage, QueryRequest, QueryStatus, Result, TableName,
+    Entity, ErrorKind, Id, QueryPage, QueryRequest, QueryStatus, Result, SearchTask, SystemClock,
+    TableName, Timestamp,
 };
-use storage::{Commit, DuckDbEngine, StoragePlace, WorkerSettings};
+use storage::{
+    Commit, DuckDbEngine, Searcher, SharedSearches, StoragePlace, WorkerSettings, definition,
+};
 use support::{Place, TestTables, empty_commit, event, events_commit, replacing, repository};
 
 const ENDLESS: &str =
@@ -48,7 +53,22 @@ fn having(ip: &str) -> Vec<Entity> {
 }
 
 fn engine(here: &TestTables, route: FakeDecisionProgram<QueryRoute>) -> DuckDbEngine {
-    DuckDbEngine::new(settings(), here.tables.clone(), Arc::new(route))
+    DuckDbEngine::new(
+        settings(),
+        here.tables.clone(),
+        Arc::new(route),
+        never_shared(),
+    )
+}
+
+fn never_shared() -> SharedSearches {
+    SharedSearches {
+        tasks: Arc::new(MemoryQueue::default()),
+        clock: Arc::new(SystemClock),
+        least_bytes: u64::MAX,
+        // Each file gets a task of its own.
+        task_bytes: 1,
+    }
 }
 
 async fn finish(engine: &DuckDbEngine, query_id: &Id) -> QueryStatus {
@@ -83,7 +103,7 @@ async fn a_query_sees_what_was_committed() {
     });
     let commit = Commit {
         rows: vec![stat],
-        ..empty_commit(TableName::StageStats)
+        ..empty_commit(TablePart::first_of(TableName::StageStats))
     };
     here.commit(commit).await;
     let expected = json!([
@@ -107,7 +127,7 @@ async fn a_worker_that_takes_too_long_fails_the_query() {
     };
     let here = place.open().await;
     let route = Arc::new(FakeDecisionProgram::<QueryRoute>::default());
-    let engine = DuckDbEngine::new(impatient, here.tables.clone(), route);
+    let engine = DuckDbEngine::new(impatient, here.tables.clone(), route, never_shared());
     let error = result(&engine, "SELECT 1").await.unwrap_err();
     assert!(error.message.contains("too long"), "{error}");
 }
@@ -203,14 +223,7 @@ async fn the_index_leaves_files_out() {
         ];
         here.commit(events_commit(rows)).await;
     }
-    let engine = DuckDbEngine::new(
-        settings(),
-        here.tables.clone(),
-        Arc::new(ProgramClient::<QueryRoute>::of_decision(
-            &built_programs(),
-            Duration::from_secs(30),
-        )),
-    );
+    let engine = engine_with_index(&here);
     let bytes = async |ip: Option<&str>| {
         let request = QueryRequest {
             having: ip.map_or(Vec::new(), having),
@@ -377,4 +390,180 @@ async fn a_query_about_some_days_finds_what_one_about_all_finds() {
             }
         }
     }
+}
+
+/// Each part is merged and indexed by itself, and a query reads all of them.
+#[tokio::test]
+async fn a_query_finds_the_rows_of_all_parts() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let later_part = PartNumber::try_from(3).unwrap();
+    for number in 0..10 {
+        let id = format!("first-{number}");
+        here.commit(events_commit(vec![event(&id, &id, 15, "first")]))
+            .await;
+        let id = format!("later-{number}");
+        let commit = events_commit(vec![event(&id, &id, 15, "later")]);
+        let table = TablePart {
+            table: TableName::Events,
+            part: later_part,
+        };
+        here.commit(Commit { table, ..commit }).await;
+    }
+    let tidying = here.tidying_of(later_part);
+    assert_eq!(tidying.tidy().await.merged, 10);
+    assert_eq!(here.file_count(TableName::Events).await, 11);
+    assert_eq!(tidying.tidy().await.indexed, 1);
+    assert_eq!(here.file_count(TableName::ValueIndex).await, 1);
+
+    let engine = engine_with_index(&here);
+    let count = async |ip: Option<&str>| {
+        let request = QueryRequest {
+            having: ip.map_or(Vec::new(), having),
+            ..request("SELECT event_id FROM events_current")
+        };
+        let query_id = engine.run(&request).await.unwrap();
+        finish(&engine, &query_id).await;
+        let rows = engine.results(&query_id, None).await.unwrap().rows.len();
+        (rows, engine.estimate(&request).await.unwrap().scanned_bytes)
+    };
+    let (rows, all_bytes) = count(None).await;
+    assert_eq!(rows, 20);
+    // The first part has no index yet, so its files are read for nothing.
+    assert_eq!(count(Some("later")).await, (10, all_bytes));
+    let (rows, bytes) = count(Some("first")).await;
+    assert_eq!(rows, 10);
+    assert!(bytes < all_bytes, "{bytes} of {all_bytes}");
+}
+
+fn engine_with_index(here: &TestTables) -> DuckDbEngine {
+    let route =
+        ProgramClient::<QueryRoute>::of_decision(&built_programs(), Duration::from_secs(30));
+    DuckDbEngine::new(
+        settings(),
+        here.tables.clone(),
+        Arc::new(route),
+        never_shared(),
+    )
+}
+
+/// The query alone may read nothing but the copies, so it finds what the searchers found.
+#[tokio::test]
+async fn searchers_share_a_large_search() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    for file in 0..3 {
+        let rows = ["wanted", "other"].map(|ip| event(&format!("{file}-{ip}"), "raw", 15, ip));
+        here.commit(events_commit(rows.to_vec())).await;
+    }
+    // Two copies of an event, of which only the newer one counts.
+    here.commit(events_commit(vec![event(
+        "0-wanted", "raw-2", 15, "wanted",
+    )]))
+    .await;
+    let tasks = Arc::new(MemoryQueue::default());
+    let shared = SharedSearches {
+        tasks: tasks.clone(),
+        least_bytes: 1,
+        ..never_shared()
+    };
+    let alone = engine(&here, FakeDecisionProgram::default());
+    let engine = DuckDbEngine::new(
+        settings(),
+        here.tables.clone(),
+        Arc::new(FakeDecisionProgram::default()),
+        shared,
+    );
+    let searcher = Searcher {
+        files: here.rows.files.clone(),
+        clock: Arc::new(SystemClock),
+    };
+    let sql = "SELECT * FROM events_current ORDER BY event_id";
+    for (ip, events) in [("wanted", 3), ("nobody", 0)] {
+        let request = QueryRequest {
+            having: having(ip),
+            ..request(sql)
+        };
+        let query_id = engine.run(&request).await.unwrap();
+        while tasks.waiting() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(matches!(
+            engine.status(&query_id).await.unwrap(),
+            QueryStatus::Running
+        ));
+        // Every message can come twice.
+        for body in tasks.waiting_bodies() {
+            tasks.send(&body).await.unwrap();
+        }
+        while tasks.waiting() > 0 {
+            tasks.deliver(&searcher, 1).await.unwrap();
+        }
+        assert!(tasks.dead_letters().is_empty());
+        finish(&engine, &query_id).await;
+        let shared = engine.results(&query_id, None).await.unwrap();
+        assert_eq!(shared.rows.len(), events);
+
+        let query_id = alone.run(&request).await.unwrap();
+        finish(&alone, &query_id).await;
+        assert_eq!(alone.results(&query_id, None).await.unwrap(), shared);
+    }
+}
+
+#[tokio::test]
+async fn nobody_works_on_a_search_that_is_over() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let searcher = Searcher {
+        files: here.rows.files.clone(),
+        clock: Arc::new(SystemClock),
+    };
+    let task = SearchTask {
+        schema_version: serde_json::from_value(json!(1)).unwrap(),
+        search: "over".parse().unwrap(),
+        number: 0,
+        until: Timestamp::from_unix_ms(0).unwrap(),
+        having: having("anybody"),
+        files: Vec::new(),
+    };
+    let tasks = MemoryQueue::default();
+    tasks
+        .send(&serde_json::to_string(&task).unwrap())
+        .await
+        .unwrap();
+    tasks.deliver(&searcher, 1).await.unwrap();
+    assert_eq!(tasks.waiting(), 0);
+    let written = searcher.files.blobs.list("tmp/", None, 10).await.unwrap();
+    assert!(written.paths.is_empty());
+}
+
+#[tokio::test]
+async fn a_shared_search_is_done_only_after_its_last_part() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    let files = &here.rows.files;
+    let events = definition(TablePart::first_of(TableName::Events));
+    let schema = Schema::new(&events.columns);
+    let mut finished = Vec::new();
+    for file in 0..4 {
+        let rows = [event(&file.to_string(), "raw", 15, "wanted")];
+        let rows = vec![rows_from_json(&schema, &rows).unwrap()];
+        finished.extend(files.write_rows(&events, "events", rows).await.unwrap());
+    }
+    let tasks = Arc::new(MemoryQueue::default());
+    let searches = SharedSearches {
+        tasks: tasks.clone(),
+        ..never_shared()
+    };
+    let searcher = Searcher {
+        files: files.clone(),
+        clock: Arc::new(SystemClock),
+    };
+    let search = searches.start(&finished, &having("wanted")).await.unwrap();
+    assert_eq!(tasks.waiting(), 4);
+    while tasks.waiting() > 0 {
+        assert_eq!(search.copies(files).await.unwrap(), None);
+        tasks.deliver(&searcher, 1).await.unwrap();
+    }
+    assert_eq!(search.copies(files).await.unwrap().unwrap().len(), 4);
 }
