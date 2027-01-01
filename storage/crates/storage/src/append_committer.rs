@@ -12,7 +12,7 @@ use siem_contracts::{
     StageStat, TableName,
 };
 
-use crate::Tables;
+use crate::Stores;
 use crate::commit_log::{Changes, CommitLog, Item, NewestState};
 use crate::committer::{Committer, handle};
 
@@ -160,9 +160,9 @@ impl Item for AppendedKey {
 }
 
 impl<A: Append> AppendCommitter<A> {
-    pub fn new(tables: Arc<dyn Tables>, program: Arc<dyn StageProgram<Committing>>) -> Self {
+    pub fn new(stores: Stores, program: Arc<dyn StageProgram<Committing>>) -> Self {
         Self {
-            log: CommitLog::new(tables, A::TABLE),
+            log: CommitLog::new(stores, A::TABLE),
             program,
             request: PhantomData,
         }
@@ -192,8 +192,8 @@ impl<A: Append> Committer for AppendCommitter<A> {
     }
 
     /// No stage waits for these rows.
-    async fn announce(&self, _: &A, _: &SnapshotId) -> Result<()> {
-        Ok(())
+    async fn announce(&self, stored: &[(&A, &SnapshotId)]) -> Result<Vec<bool>> {
+        Ok(vec![true; stored.len()])
     }
 }
 

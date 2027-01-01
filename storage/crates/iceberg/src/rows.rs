@@ -1,11 +1,7 @@
-use std::io;
-
 use arrow::array::RecordBatch;
 use arrow::compute::{cast, concat_batches};
 use arrow::error::ArrowError;
 use arrow::json::ReaderBuilder;
-use bytes::Bytes;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::Value;
 use siem_contracts::Result;
 
@@ -22,17 +18,6 @@ pub fn rows_from_json(schema: &Schema, rows: &[Value]) -> Result<RecordBatch> {
         decoder.serialize(rows)?;
         let read = decoder.flush()?;
         Ok(read.unwrap_or_else(|| RecordBatch::new_empty(columns)))
-    };
-    read().map_err(|error: ArrowError| permanent(error.to_string()))
-}
-
-/// The file can have its columns in another order, and times that are less exact.
-pub fn rows_from_parquet(schema: &Schema, file: Vec<u8>) -> Result<RecordBatch> {
-    let read = || {
-        let batches = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(file))
-            .and_then(|file| file.build())
-            .map_err(io::Error::other)?;
-        one_batch(schema, batches)
     };
     read().map_err(|error: ArrowError| permanent(error.to_string()))
 }

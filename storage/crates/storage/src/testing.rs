@@ -6,9 +6,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde_json::Value;
 use siem_contracts::testing::Faulty;
-use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName};
+use siem_contracts::{ErrorKind, FinishedFile, InterfaceError, Result, SnapshotId, TableName};
 
-use crate::{Commit, CommittedFile, PastCommit, PastCommits, Tables};
+use crate::{Commit, ListedCommits, PastCommit, Tables};
 
 #[derive(Default)]
 pub struct MemoryTables {
@@ -18,13 +18,15 @@ pub struct MemoryTables {
 #[derive(Default)]
 struct MemoryTable {
     history: Vec<PastCommit>,
-    files: Vec<CommittedFile>,
+    /// How many of the oldest commits the table does not list any more.
+    forgotten: usize,
+    files: Vec<FinishedFile>,
     rows: Vec<Value>,
 }
 
 impl MemoryTables {
-    /// The staged files whose rows are visible.
-    pub fn files(&self, table: TableName) -> Vec<CommittedFile> {
+    /// The finished files whose rows are visible.
+    pub fn files(&self, table: TableName) -> Vec<FinishedFile> {
         self.read(table, |table| table.files.clone())
     }
 
@@ -33,14 +35,9 @@ impl MemoryTables {
         self.read(table, |table| table.rows.clone())
     }
 
-    pub fn snapshots(&self, table: TableName) -> Vec<SnapshotId> {
-        self.read(table, |table| {
-            let ids = table
-                .history
-                .iter()
-                .map(|commit| commit.snapshot_id.clone());
-            ids.collect()
-        })
+    /// Every commit, also those that the table does not list any more. The oldest first.
+    pub fn history(&self, table: TableName) -> Vec<PastCommit> {
+        self.read(table, |table| table.history.clone())
     }
 
     fn read<T>(&self, table: TableName, read: impl FnOnce(&MemoryTable) -> T) -> T {
@@ -52,27 +49,28 @@ impl MemoryTable {
     fn head(&self) -> Option<SnapshotId> {
         self.history.last().map(|commit| commit.snapshot_id.clone())
     }
+
+    fn forget_until(&mut self, last: &SnapshotId) {
+        let position = self.history.iter().position(|it| it.snapshot_id == *last);
+        let forgotten = position.expect("the table had it") + 1;
+        self.forgotten = self.forgotten.max(forgotten);
+    }
+}
+
+/// A finished file is called after its raw object, and then has something that makes it unique.
+fn raw_object_of(file: &FinishedFile) -> Option<&str> {
+    let name = file.path.rsplit('/').next()?;
+    name.rsplit_once('-')
+        .map(|(raw_object_id, _)| raw_object_id)
 }
 
 #[async_trait]
 impl Tables for MemoryTables {
-    async fn commits_after(
-        &self,
-        table: TableName,
-        snapshot_id: Option<&SnapshotId>,
-    ) -> Result<PastCommits> {
+    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
         self.read(table, |table| {
-            let known = match snapshot_id {
-                None => 0,
-                Some(id) => {
-                    let position = table.history.iter().position(|c| c.snapshot_id == *id);
-                    let gone = || InterfaceError::new(ErrorKind::Permanent, "no such snapshot");
-                    position.ok_or_else(gone)? + 1
-                }
-            };
-            Ok(PastCommits {
+            Ok(ListedCommits {
                 head: table.head(),
-                commits: table.history[known..].to_vec(),
+                commits: table.history[table.forgotten..].to_vec(),
             })
         })
     }
@@ -87,14 +85,16 @@ impl Tables for MemoryTables {
             ));
         }
         table.files.retain(|file| {
-            let raw_object_id = file.path.split('/').nth(2);
-            !commit
-                .replaced_raw_objects
-                .iter()
-                .any(|replaced| Some(replaced.as_str()) == raw_object_id)
+            let raw_object_id = raw_object_of(file);
+            let mut replaced = commit.replaced_raw_objects.iter();
+            !replaced.any(|replaced| Some(replaced.as_str()) == raw_object_id)
         });
-        table.files.extend(commit.files.iter().cloned());
+        let added = commit.files.iter().flat_map(|files| &files.files);
+        table.files.extend(added.cloned());
         table.rows.extend(commit.rows.iter().cloned());
+        if let Some(last) = &commit.forgotten {
+            table.forget_until(last);
+        }
         let number = (table.history.len() + 1).to_string();
         let snapshot_id = SnapshotId::try_from(number).expect("a number");
         table.history.push(PastCommit {
@@ -107,13 +107,9 @@ impl Tables for MemoryTables {
 
 #[async_trait]
 impl<T: Tables> Tables for Faulty<T> {
-    async fn commits_after(
-        &self,
-        table: TableName,
-        snapshot_id: Option<&SnapshotId>,
-    ) -> Result<PastCommits> {
-        let work = self.inner().commits_after(table, snapshot_id);
-        self.faults.around("tables.commits_after", work).await
+    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
+        let work = self.inner().listed_commits(table);
+        self.faults.around("tables.listed_commits", work).await
     }
 
     async fn commit(&self, commit: &Commit) -> Result<SnapshotId> {

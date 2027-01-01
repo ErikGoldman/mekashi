@@ -1,4 +1,6 @@
-# Serverless AI SIEM
+# Mekashi
+
+A serverless AI SIEM for AWS. It collects logs, finds what looks wrong, and lets an AI investigate it.
 
 Built from the [build spec](https://claude.ai/artifact/Vhkz5VUCWAXbpCk2RN63mg). Each workstream owns
 one top-level directory. `contracts/` is Workstream A, and every other workstream starts from

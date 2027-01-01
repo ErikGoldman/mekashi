@@ -29,6 +29,8 @@
   detector may write there. AWS deletes old counts for nothing.
 - **Each change of a count is a cost**, at the price in `dollars_per_million_database_changes`. They are recorded ten cents at a time.
   When a program stops, up to ten cents are forgotten. What the rest of the database costs is not counted yet.
+- **`parse` may write new files into the folders of two tables**, but not see or change the tables. It runs parsers that an AI wrote,
+  so S3 has to refuse every write to a name that exists. No program ever replaces a file, so that holds for all of them.
 - **`store` has one copy at most**, for now, because a table takes one commit at a time. `think` has one, because no limit of cost was tried with more.
 - **The number of endpoints follows their processor**, because they have no queue. AWS does that itself.
 - **What waits for its next try counts as work**, because SQS does not tell the two apart. So many failing messages can hide that there

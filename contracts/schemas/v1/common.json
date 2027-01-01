@@ -42,7 +42,7 @@
     "BlobPath": {
       "description": "A blob path under one of the prefixes in the storage layout.",
       "type": "string",
-      "pattern": "^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
+      "pattern": "^(inbox|raw|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
     },
     "Severity": {
       "type": "string",

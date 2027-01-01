@@ -1,0 +1,81 @@
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+use std.List.Perm
+pub from Rattle.commit_protocol.specs use Version
+from Rattle.commit_protocol.specs use newest, plan
+pub from Rattle.table_commits.specs use Commit
+from Rattle.table_commits.specs use added_for, history, or_as_before
+
+-- Each metadata file of a table is written anew by every commit, and it lists the commits of the table. The list would grow
+-- without an end. So it has only the newest ones, and a KV store has a note for each raw file of the older ones.
+
+pub data Step : Type 0 where
+  -- The table has a new commit, and from now on it lists so many of its newest ones.
+  Committed : Commit → (listed : ℕ) → Step
+  -- Somebody wrote a note that the table has this version of a raw file. It stays only if there is no newer one.
+  Noted : (raw_file : ℕ) → Version → Step
+
+-- The past has the newest step first. So do these commits. Nobody can see all of them.
+abbrev pub commits : (past : List Step) → List Commit
+commits [] = []
+commits (Committed commit _ ∷ past) = commit ∷ commits past
+commits (Noted _ _ ∷ past) = commits past
+
+abbrev pub count_listed : (past : List Step) → ℕ
+count_listed [] = 0
+count_listed (Committed _ listed ∷ _) = listed
+count_listed (Noted _ _ ∷ past) = count_listed past
+
+abbrev pub or_newer : (before : Option Version) → Version → Version
+or_newer None version = version
+or_newer (Some before) version = cond (ltb before.promotion_seq version.promotion_seq) version before
+
+-- The note about a raw file.
+abbrev pub note : (raw_file : ℕ) → (past : List Step) → Option Version
+note _ [] = None
+note raw_file (Committed _ _ ∷ past) = note raw_file past
+note raw_file (Noted other version ∷ past) =
+    cond (eqb other raw_file) (Some (or_newer (note raw_file past) version)) (note raw_file past)
+
+-- Which version these commits have for the raw file. The newest one counts.
+abbrev pub version_in : (raw_file : ℕ) → List Commit → Option Version
+version_in _ [] = None
+version_in raw_file (commit ∷ older) = or_as_before (added_for raw_file commit.1) (version_in raw_file older)
+
+-- ---- The rules
+
+abbrev pub WasAdded : (raw_file : ℕ) → Version → List Commit → Type 0
+WasAdded _ _ [] = ⊥
+WasAdded raw_file version (commit ∷ older) =
+    (added_for raw_file commit.1 ≡ Some version) ⊎ WasAdded raw_file version older
+
+abbrev pub HasNote : (raw_file : ℕ) → Version → (past : List Step) → Type 0
+HasNote raw_file version past =
+    (noted : Version) × (note raw_file past ≡ Some noted) × (version.promotion_seq ≤ noted.promotion_seq)
+
+-- A commit adds only what is newer than what the table has, which `committer` and `table_commits` prove. All that the table
+-- does not list any more was noted before.
+abbrev pub IsAllowed : (past : List Step) → Step → Type 0
+IsAllowed past (Committed commit listed) =
+    ((raw_file : ℕ) (version : Version) → added_for raw_file commit.1 ≡ Some version
+      → ltb (plan (newest (history raw_file (commits past))) version) 2 ≡ true)
+    × ((raw_file : ℕ) (version : Version) → WasAdded raw_file version (drop listed (commit ∷ commits past))
+      → HasNote raw_file version past)
+IsAllowed past (Noted raw_file version) = WasAdded raw_file version (commits past)
+
+pub data Follows : (past : List Step) → Type 0 where
+  start : Follows []
+  next : (past : List Step) (step : Step) → Follows past → IsAllowed past step → Follows (step ∷ past)
+
+-- ---- A look
+
+-- Somebody read the list of the table when `past` had happened, and the note after `later` had happened too. The note only
+-- counts if the list has nothing.
+abbrev pub looked : (raw_file : ℕ) → (later past : List Step) → Option Version
+looked raw_file later past =
+    or_as_before (version_in raw_file (take (count_listed past) (commits past))) (note raw_file (later ++ past))

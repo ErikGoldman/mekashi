@@ -30,7 +30,9 @@ use siem_contracts::interfaces::{
 use siem_contracts::{
     CaseHistory, CostLogEntry, GroupReview, Signal, SignalEntity, StageStat, SystemClock,
 };
-use storage::{AppendCommitter, EventCommitter, FailureCommitter, IcebergTables, Tables};
+use storage::{
+    AppendCommitter, EventCommitter, FailureCommitter, IcebergTables, RowWriter, Stores, Tables,
+};
 
 /// For one answer of a proved program.
 pub const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -46,6 +48,8 @@ pub struct Seams {
     pub blobs: Arc<dyn BlobStore>,
     pub clock: Arc<dyn Clock>,
     pub tables: Arc<dyn Tables>,
+    /// Writes files where the tables have theirs.
+    pub rows: RowWriter,
     /// What the tables have, as a query sees it.
     pub events: Arc<dyn StoredEvents>,
     pub arrivals: Arc<dyn Arrivals>,
@@ -261,19 +265,15 @@ impl Programs {
     }
 }
 
-/// `folder` has what Bazel built, and `blobs` the staged files.
-pub fn iceberg_tables(
-    place: TablePlace,
-    blobs: Arc<dyn BlobStore>,
-    folder: &Path,
-) -> IcebergTables {
+/// `folder` has what Bazel built.
+pub fn iceberg_tables(place: TablePlace, folder: &Path) -> IcebergTables {
     let programs = TablePrograms {
         change: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
         search: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
         merge: Arc::new(ProgramClient::of_decision(folder, PROGRAM_TIME_LIMIT)),
     };
     let store = TableStore::new(place, programs, Arc::new(SystemClock));
-    IcebergTables::new(store, blobs)
+    IcebergTables::new(store)
 }
 
 /// `executable` is the program that asks. It must run [`parsers::run_in_sandbox`] for this argument.
@@ -305,6 +305,7 @@ impl Seams {
         ParseWorker {
             kv: self.kv.clone(),
             blobs: self.blobs.clone(),
+            rows: self.rows.clone(),
             parsed: self.queues.parsed.clone(),
             stats: self.queues.stats.clone(),
             marker: self.record_marker(),
@@ -333,9 +334,16 @@ impl Seams {
         }
     }
 
+    fn stores(&self) -> Stores {
+        Stores {
+            tables: self.tables.clone(),
+            kv: self.kv.clone(),
+        }
+    }
+
     pub fn event_committer(&self) -> EventCommitter {
         EventCommitter::new(
-            self.tables.clone(),
+            self.stores(),
             self.programs.committer.clone(),
             self.queues.committed.clone(),
             self.queues.stored.clone(),
@@ -344,11 +352,11 @@ impl Seams {
     }
 
     pub fn failure_committer(&self) -> FailureCommitter {
-        FailureCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        FailureCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     pub fn stat_committer(&self) -> AppendCommitter<StageStat> {
-        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     pub fn rule_book(&self) -> RuleBook {
@@ -432,11 +440,11 @@ impl Seams {
     }
 
     pub fn signal_committer(&self) -> AppendCommitter<Signal> {
-        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     pub fn entity_committer(&self) -> AppendCommitter<SignalEntity> {
-        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     pub fn scorer(&self) -> Scorer {
@@ -531,11 +539,11 @@ impl Seams {
     }
 
     pub fn review_committer(&self) -> AppendCommitter<GroupReview> {
-        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     pub fn case_committer(&self) -> AppendCommitter<CaseHistory> {
-        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     /// For everybody who pays for something.
@@ -567,7 +575,7 @@ impl Seams {
     }
 
     pub fn cost_committer(&self) -> AppendCommitter<CostLogEntry> {
-        AppendCommitter::new(self.tables.clone(), self.programs.committer.clone())
+        AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
     pub fn alert_sender(&self) -> AlertSender {

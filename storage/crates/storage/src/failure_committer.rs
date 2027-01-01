@@ -8,7 +8,7 @@ use siem_contracts::{ParsedBatch, Result, SnapshotId, TableName};
 use crate::commit_log::{Changes, CommitLog, NewestState};
 use crate::committer::{Committer, handle};
 use crate::parser_output::{ActiveVersion, replace_older};
-use crate::{CommittedFile, Tables};
+use crate::{CommittedFiles, Stores};
 
 /// Commits the failures of each parsed raw object. They replace those of an older parser, and never those
 /// of a newer one. So a repaired parser takes away the failures that it repaired.
@@ -18,9 +18,9 @@ pub struct FailureCommitter {
 }
 
 impl FailureCommitter {
-    pub fn new(tables: Arc<dyn Tables>, program: Arc<dyn StageProgram<Committing>>) -> Self {
+    pub fn new(stores: Stores, program: Arc<dyn StageProgram<Committing>>) -> Self {
         Self {
-            log: CommitLog::new(tables, TableName::ParseFailures),
+            log: CommitLog::new(stores, TableName::ParseFailures),
             program,
         }
     }
@@ -43,8 +43,8 @@ impl Committer for FailureCommitter {
         batches: &[&ParsedBatch],
         table: &NewestState<'_, ActiveVersion>,
     ) -> Changes<ActiveVersion> {
-        let files = batches.iter().map(|batch| CommittedFile {
-            path: batch.failures_path.clone(),
+        let files = batches.iter().map(|batch| CommittedFiles {
+            files: batch.failure_files.clone(),
             row_count: batch.failure_count,
         });
         let items = batches.iter().map(|batch| ActiveVersion::from(*batch));
@@ -52,8 +52,8 @@ impl Committer for FailureCommitter {
     }
 
     /// No stage waits for these rows.
-    async fn announce(&self, _: &ParsedBatch, _: &SnapshotId) -> Result<()> {
-        Ok(())
+    async fn announce(&self, stored: &[(&ParsedBatch, &SnapshotId)]) -> Result<Vec<bool>> {
+        Ok(vec![true; stored.len()])
     }
 }
 

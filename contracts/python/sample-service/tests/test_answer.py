@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 from sample_service import answer
-from siem_contracts.generated import BatchCommitted, ParsedBatch
+from siem_contracts.generated import BatchCommitted, FinishedFile, ParsedBatch
 
 BATCH = ParsedBatch(
     schema_version=1,
@@ -12,8 +12,8 @@ BATCH = ParsedBatch(
     record_states="p",
     parser_id="syslog-parser",
     promotion_seq=1,
-    staged_path="staged/events/raw-1.parquet",
-    failures_path="staged/parse_failures/raw-1.parquet",
+    event_files=[FinishedFile(path="tables/siem/events/data/raw-1.parquet", bytes=900)],
+    failure_files=[],
     event_count=7,
     failure_count=0,
 )

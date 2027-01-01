@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use siem_contracts::decisions::ParserVersion;
 use siem_contracts::{Id, ParsedBatch};
 
-use crate::CommittedFile;
+use crate::CommittedFiles;
 use crate::commit_log::{Changes, Item, NewestState};
 
 /// Which parser made the rows of a raw object that are in the table.
@@ -38,7 +38,7 @@ impl Item for ActiveVersion {
 
 /// The files take the place of the rows that their raw objects have.
 pub(crate) fn replace_older(
-    files: Vec<CommittedFile>,
+    files: Vec<CommittedFiles>,
     items: Vec<ActiveVersion>,
     table: &NewestState<'_, ActiveVersion>,
 ) -> Changes<ActiveVersion> {

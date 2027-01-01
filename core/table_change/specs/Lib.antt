@@ -35,13 +35,26 @@ abbrev pub are_sound : List Manifest → Bool
 are_sound [] = true
 are_sound (first ∷ rest) = leb first.leaving first.live && are_sound rest
 
--- 0 leaves the manifest out, 1 takes it over as it is, and 2 writes it again without the files that leave.
-abbrev pub fate : Manifest → ℕ
-fate manifest = cond (eqb manifest.live 0) 0 (cond (eqb manifest.leaving 0) 1 2)
+abbrev pub is_small : Manifest → Bool
+is_small manifest = ltb manifest.live 2000
 
-abbrev pub fates : List Manifest → List ℕ
-fates [] = []
-fates (first ∷ rest) = fate first ∷ fates rest
+abbrev pub small_ones : List Manifest → ℕ
+small_ones [] = 0
+small_ones (first ∷ rest) = cond (is_small first) 1 0 + small_ones rest
+
+-- Every commit adds a manifest, and every commit and every reader goes through all of them. So once there are many small
+-- ones, their files come together in few.
+abbrev pub join_now : List Manifest → Bool
+join_now manifests = leb 20 (small_ones manifests)
+
+-- 0 leaves the manifest out, 1 takes it over as it is, and 2 writes its files into a new one without those that leave.
+abbrev pub fate : (joins : Bool) → Manifest → ℕ
+fate joins manifest =
+    cond (eqb manifest.live 0) 0 (cond (eqb manifest.leaving 0 && not (joins && is_small manifest)) 1 2)
+
+abbrev pub fates : (joins : Bool) → List Manifest → List ℕ
+fates _ [] = []
+fates joins (first ∷ rest) = fate joins first ∷ fates joins rest
 
 -- How many of the oldest metadata files are deleted once the table has changed.
 abbrev pub forgotten : (known_files : ℕ) → ℕ
@@ -51,7 +64,7 @@ abbrev pub change_bytes : Facts → List ℕ
 change_bytes facts =
     little_endian 8 (facts.last_sequence + 1) ++ (little_endian 8 (max facts.now facts.last_updated)
     ++ (little_endian 4 (forgotten facts.known_files)
-    ++ (little_endian 4 (length facts.manifests) ++ fates facts.manifests)))
+    ++ (little_endian 4 (length facts.manifests) ++ fates (join_now facts.manifests) facts.manifests)))
 
 abbrev pub answer : Facts → List ℕ
 answer facts =

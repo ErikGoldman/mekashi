@@ -20,6 +20,10 @@ const REWRITE: u8 = 2;
 
 /// So many older metadata files stay, for readers that have just learned their names.
 const KEPT_FILES: u32 = 20;
+/// A manifest with fewer files is small.
+const FEW_FILES: u32 = 2000;
+/// So many small manifests are not worth their reads.
+const MANY_MANIFESTS: usize = 20;
 /// Iceberg gives a snapshot a positive number of 63 bits.
 const LARGEST: u64 = 0x7fff_ffff_ffff_ffff;
 
@@ -104,21 +108,35 @@ fn are_sound(manifests: &[Manifest]) -> bool
 }
 
 fn fates(manifests: &[Manifest]) -> Vec<u8>
-    ensures { result ≡ specs.fates manifests.now }
+    ensures { result ≡ specs.fates (specs.join_now manifests.now) manifests.now }
 {
+    let joins = small_ones(manifests) >= MANY_MANIFESTS;
     let mut fates = Vec::new();
     for &manifest in manifests {
-        fates.push(fate(manifest));
+        fates.push(fate(joins, manifest));
     }
     fates
 }
 
-fn fate(manifest: Manifest) -> u8
-    ensures { result ≡ specs.fate manifest }
+fn small_ones(manifests: &[Manifest]) -> usize
+    ensures { result ≡ specs.small_ones manifests.now }
 {
+    let mut small = 0;
+    for &manifest in manifests {
+        if manifest.live < FEW_FILES {
+            small += 1;
+        }
+    }
+    small
+}
+
+fn fate(joins: bool, manifest: Manifest) -> u8
+    ensures { result ≡ specs.fate joins manifest }
+{
+    let is_joined = joins && manifest.live < FEW_FILES;
     if manifest.live == 0 {
         DROP
-    } else if manifest.leaving == 0 {
+    } else if manifest.leaving == 0 && !is_joined {
         KEEP
     } else {
         REWRITE

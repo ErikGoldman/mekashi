@@ -6,7 +6,7 @@ use crate::identity::sha256;
 use crate::interfaces::KvKey;
 use crate::{
     BlobPath, BudgetScope, Entity, EntityType, EntityTypeScope, Id, ModelTask, NonEmptyText,
-    Sha256, SourceId, SourceScope, Timestamp, TraceId,
+    Sha256, SourceId, SourceScope, TableName, Timestamp, TraceId,
 };
 
 const LONGEST_READABLE_TEXT: usize = 500;
@@ -242,6 +242,15 @@ pub fn parser_test(source_id: &SourceId, digest: &Sha256) -> KvKey {
     KvKey {
         partition: parser_tests(source_id),
         sort: digest.to_string(),
+    }
+}
+
+/// Says which rows with this key a table got in a commit that it does not list any more. Each has a partition of its own,
+/// because a table can get many in one second.
+pub fn stored_rows(table: TableName, key: &str) -> KvKey {
+    KvKey {
+        partition: format!("stored_rows/{table}/{}", text_in_key(key)),
+        sort: "newest".into(),
     }
 }
 

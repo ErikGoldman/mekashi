@@ -9,7 +9,7 @@ from std.Path use ap, subst
 from std.Path use ap, subst
 from Rattle.committing.specs use
     Batch, Content, Item, Loaded, Message, NotLoaded, OwnVersion, Receives, Unusable, after_announcing,
-    after_looking, can_add, contains, destination, have_same_key, is_addable, is_in_table, is_settled, item_of,
+    after_looking, are_in_table, can_add, contains, destination, have_same_key, is_addable, is_in_table, is_settled, item_of,
     shares_key, stored_at
 from Rattle.messages.specs.Lemmas.Texts use only_equal
 
@@ -19,8 +19,8 @@ from Rattle.messages.specs.Lemmas.Texts use only_equal
 pub data Effect : Type 0 where
   -- This is what the table had for each message.
   Looked : (table : List (Option OwnVersion)) → Effect
-  -- Later stages heard of the rows of this message.
-  Announced : (index : ℕ) → Effect
+  -- Later stages heard of the rows of these messages.
+  Announced : (heard : List ℕ) → Effect
 
 -- The batch after some calls, each of which met its `requires`. The newest effect is first. A call without a
 -- confirmation adds no effect.
@@ -28,9 +28,9 @@ pub data Happened (start : Batch) : List Effect → Batch → Type 0 where
   nothing : Happened start [] start
   looked : (past : List Effect) (batch after : Batch) (table : List (Option OwnVersion)) → Happened start past batch
       → after ≡ after_looking table batch → Happened start (Looked table ∷ past) after
-  announced : (past : List Effect) (batch after : Batch) (index : ℕ) → Happened start past batch
-      → is_in_table batch index ≡ true → after ≡ after_announcing true index batch
-      → Happened start (Announced index ∷ past) after
+  announced : (past : List Effect) (batch after : Batch) (heard : List ℕ) → Happened start past batch
+      → are_in_table batch heard ≡ true → after ≡ after_announcing heard batch
+      → Happened start (Announced heard ∷ past) after
 
 -- What the newest look saw. Before the first one, it is as if the table was empty.
 abbrev pub last_table : List Effect → List (Option OwnVersion)
@@ -40,7 +40,8 @@ last_table (Announced _ ∷ past) = last_table past
 
 abbrev pub WasAnnounced : (index : ℕ) → List Effect → Type 0
 WasAnnounced index past =
-    (later earlier : List Effect) × (past ≡ later ++ (Announced index ∷ earlier))
+    (heard : List ℕ) × (later earlier : List Effect)
+    × (contains index heard ≡ true) × (past ≡ later ++ (Announced heard ∷ earlier))
 
 abbrev pub IsSound : (start : Batch) → List Effect → Batch → Type 0
 IsSound start past batch =
@@ -49,20 +50,20 @@ IsSound start past batch =
 
 announced_earlier : (index : ℕ) (effect : Effect) (past : List Effect)
     → WasAnnounced index past → WasAnnounced index (effect ∷ past)
-announced_earlier index effect past (later, earlier, is) =
-    (effect ∷ later, earlier, ap (λ list. effect ∷ list) is)
+announced_earlier index effect past (heard, later, earlier, has, is) =
+    (heard, effect ∷ later, earlier, has, ap (λ list. effect ∷ list) is)
 
-last_or_before : (announced : List ℕ) (last index : ℕ) → contains index (announced ++ [ last ]) ≡ true
-    → (contains index announced ≡ true) ⊎ (last ≡ index)
-last_or_before [] last index there = inr (grind (there))
-last_or_before (first ∷ rest) last index there = by_first (eqb first index) refl (last_or_before rest last index)
+before_or_now : (announced heard : List ℕ) (index : ℕ) → contains index (announced ++ heard) ≡ true
+    → (contains index announced ≡ true) ⊎ (contains index heard ≡ true)
+before_or_now [] heard index there = inr there
+before_or_now (first ∷ rest) heard index there = by_first (eqb first index) refl (before_or_now rest heard index)
   where
     by_first : (is_first : Bool) → eqb first index ≡ is_first
-        → (contains index (rest ++ [ last ]) ≡ true → (contains index rest ≡ true) ⊎ (last ≡ index))
-        → (contains index (first ∷ rest) ≡ true) ⊎ (last ≡ index)
+        → (contains index (rest ++ heard) ≡ true → (contains index rest ≡ true) ⊎ (contains index heard ≡ true))
+        → (contains index (first ∷ rest) ≡ true) ⊎ (contains index heard ≡ true)
     by_first true is _ = inl (grind (is))
     by_first false is by_rest =
-        elim (by_rest (grind (is, there))) [ inl before ↦ inl (grind (before)) | inr same ↦ inr same ]
+        elim (by_rest (grind (is, there))) [ inl before ↦ inl (grind (before)) | inr now ↦ inr now ]
 
 pub is_sound : (start : Batch) → Receives (Some start) → (past : List Effect) (batch : Batch)
     → Happened start past batch → IsSound start past batch
@@ -71,12 +72,26 @@ is_sound start fresh _ _ (looked past batch after table before is) =
     let (same, _, heard) = is_sound start fresh past batch before in
     ( grind (is, same), grind (is)
     , λ index has. announced_earlier index _ past (heard index (grind (is, has))))
-is_sound start fresh _ _ (announced past batch after index before stored is) =
-    let (same, table, heard) = is_sound start fresh past batch before in
+is_sound start fresh _ _ (announced past batch after heard before stored is) =
+    let (same, table, heard_before) = is_sound start fresh past batch before in
     ( grind (is, same), grind (is, table)
-    , λ other has. elim (last_or_before batch.announced index other (grind (is, has)))
-        [ inl was ↦ announced_earlier other _ past (heard other was)
-        | inr same_one ↦ ([], past, ap (λ it. Announced it ∷ past) same_one) ])
+    , λ index has. elim (before_or_now batch.announced heard index (grind (is, has)))
+        [ inl was ↦ announced_earlier index _ past (heard_before index was)
+        | inr now ↦ (heard, [], past, now, refl) ])
+
+pub each_is_in_table : (batch : Batch) (heard : List ℕ) (index : ℕ) → are_in_table batch heard ≡ true
+    → contains index heard ≡ true → is_in_table batch index ≡ true
+each_is_in_table batch [] index _ none = absurd (grind (none))
+each_is_in_table batch (first ∷ rest) index there has =
+    by_first (eqb first index) refl (each_is_in_table batch rest index)
+  where
+    by_first : (is_first : Bool) → eqb first index ≡ is_first
+        → (are_in_table batch rest ≡ true → contains index rest ≡ true → is_in_table batch index ≡ true)
+        → is_in_table batch index ≡ true
+    by_first true is _ =
+        let same : first ≡ index = grind (is) in
+        subst (λ it. is_in_table batch it ≡ true) same (grind (there))
+    by_first false is by_rest = by_rest (grind (there)) (grind (is, has))
 
 -- ---- Finished messages
 

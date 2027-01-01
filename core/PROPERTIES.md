@@ -95,8 +95,9 @@ program do.
 
 ## Putting events into the table (V25): proved
 
-This program runs the stage that commits. It serves three tables: events, parse failures and counts. It asks what
-the table has, commits what is newer in one step, asks again, and tells later stages. Only a look tells whether a
+This program runs the stage that commits, for every table that a stage writes. It asks what
+the table has, commits what is newer in one step, asks again, and tells later stages, about all messages in one call. If a
+commit can never work, it tries each half of the messages alone, and so finds the one that is damaged in few steps. Only a look tells whether a
 commit happened, so an unclear answer of the table cannot mislead it.
 
 Each row belongs to a key. For events that is the raw file, and a version is the parser that made them. Each
@@ -240,6 +241,9 @@ data files.
 | So a commit does what `Committed` of `file_merging` says, and a merge what `Merged` says | The proof about merges would be about something else than what happens |
 | Of the known metadata files, the newest 20 stay | A reader that has just learned a name would find no file |
 
+Once 20 manifests have fewer than 2,000 files each, a commit writes them again as few large ones. Otherwise the list of them
+would grow with every commit. The promises above hold for these commits too.
+
 `row_search` (V41) decides which data files are searched for the rows that a commit replaces. Iceberg notes the least and the
 greatest key of each file, and can shorten both. **If these notes are true, a file with a wanted row is searched**, so no old row of a
 raw file stays. `merge_choice` (V42) chooses the files of a merge: small neighbours of one partition that together are not too
@@ -251,6 +255,8 @@ The proofs assume of Rust that:
 
 - what it says about the table is what the metadata and the lists have, and the files that it says will leave are those that it takes out;
 - it writes the rest of a file that leaves, and exactly the rows of the files that a merge replaces;
+- a file that somebody else wrote has what its own end says, and its writer never changes it. Rust refuses a file with other columns,
+  with more than one day or in another folder, and a batch whose files do not have the announced number of rows;
 - it draws the numbers of snapshots at random, and writes the metadata before it asks the catalog.
 
 **The encoding in JSON, Avro and Parquet is tested, not proved.** So are the days that a query leaves out. PyIceberg and DuckDB
@@ -788,6 +794,22 @@ table. A count can be too high, because a message can come twice. Then a group i
 
 When all events were counted is decided in Rust, and tested: only in windows that start after the first detector read the rule, and
 after the newest event that the source had by then.
+
+## The short list of commits (V47): proved
+
+A table lists what each commit brought, and every commit writes this list again. So it has only the newest 5 commits. Before a
+commit leaves the list, the committer writes a note for each of its raw files into the key-value store, with the version that the
+table got. `short_list` has no code, and covers any number of committers that stop anywhere.
+
+| Promise | Without it |
+| --- | --- |
+| The list and the notes together say which version of a raw file the table has | Events would be there twice, or an old parser's events could come back |
+| That also holds if others commit and shorten the list between reading the two. The look then says what the table had at one moment | The same, but only under load |
+
+It needs two rules, which Rust keeps and tests check: a commit leaves the list only after all its notes are written, and a
+note is replaced only by one about a newer version. **The list must be read before the notes**, and the store must give the newest note.
+`short_list/lemmas/Example.antt` shows a history that keeps to the rules. That V20 and V26 may use such a look instead of the whole
+list follows from the promises, but no program checks this last step.
 
 ## From a finding to its signal (`findings_seam`): proved
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures::future::join_all;
 use serde_json::{Value, json};
 use siem_contracts::{ErrorKind, SnapshotId, TableName};
-use storage::{Commit, IcebergTables, IndexUpdate, PastCommits, Tables};
+use storage::{Commit, IcebergTables, IndexUpdate, ListedCommits, Tables};
 
 use super::{Place, TestTables, empty_commit, event, events_commit, field, replacing, sorted};
 
@@ -19,6 +19,7 @@ macro_rules! run_the_scenarios {
         $crate::run_the_scenarios! { $place;
             a_commit_is_visible_and_records_its_items,
             a_replacement_removes_only_its_raw_object,
+            a_forgotten_commit_keeps_its_rows,
             a_commit_on_an_old_snapshot_changes_nothing,
             both_libraries_can_continue_a_table_of_the_other,
             racing_workers_add_each_version_once_and_never_an_older_one,
@@ -42,12 +43,12 @@ pub fn with_items(items: Vec<Value>, commit: Commit) -> Commit {
     Commit { items, ..commit }
 }
 
-pub async fn past(tables: &IcebergTables, after: Option<&SnapshotId>) -> PastCommits {
-    tables.commits_after(EVENTS, after).await.unwrap()
+pub async fn listed(tables: &IcebergTables) -> ListedCommits {
+    tables.listed_commits(EVENTS).await.unwrap()
 }
 
-pub fn items(past: &PastCommits) -> Vec<Value> {
-    let commits = past.commits.iter();
+pub fn items(listed: &ListedCommits) -> Vec<Value> {
+    let commits = listed.commits.iter();
     commits.flat_map(|commit| commit.items.clone()).collect()
 }
 
@@ -58,8 +59,8 @@ const VERSIONS: std::ops::RangeInclusive<u64> = 1..=4;
 /// Does what the committer in `core/` does. Returns how often another worker was faster.
 async fn commit_unless_newer(here: &TestTables, raw_object: &str, version: u64) -> usize {
     for conflicts in 0..1_000 {
-        let past = past(&here.tables, None).await;
-        let stored = items(&past);
+        let listed = listed(&here.tables).await;
+        let stored = items(&listed);
         let stored = stored.iter().filter(|item| item["key"] == raw_object);
         let newest = stored
             .filter_map(|item| item["version"].as_u64())
@@ -73,7 +74,7 @@ async fn commit_unless_newer(here: &TestTables, raw_object: &str, version: u64) 
             event(&name, raw_object, 16, "x"),
         ];
         let commit = Commit {
-            base: past.head,
+            base: listed.head,
             ..with_items(
                 vec![json!({"key": raw_object, "version": version})],
                 events_commit(rows),
@@ -138,9 +139,11 @@ pub async fn a_commit_is_visible_and_records_its_items(place: &dyn Place) {
     let here = place.open().await;
     assert_eq!(here.head(EVENTS).await, None);
     let rows = [event("1", "a", 15, "x"), event("2", "a", 16, "x")];
-    let file = here.stage("a/1", EVENTS, &rows).await;
+    let files = here.write("a", EVENTS, &rows).await;
+    assert_eq!(files.files.len(), 2, "one for each day");
+    assert_eq!(here.write("a", EVENTS, &rows).await, files);
     let commit = Commit {
-        files: vec![file],
+        files: vec![files],
         ..empty_commit(EVENTS)
     };
     let first = here
@@ -153,10 +156,11 @@ pub async fn a_commit_is_visible_and_records_its_items(place: &dyn Place) {
 
     // Somebody who starts now sees the same.
     let there = place.open().await;
-    let later = past(&there.tables, Some(&first)).await;
-    assert_eq!(items(&later), [json!({"key": "b"})]);
-    assert_eq!(later.head, Some(second.clone()));
-    assert_eq!(later.commits[0].snapshot_id, second);
+    let both = listed(&there.tables).await;
+    assert_eq!(items(&both), [json!({"key": "a"}), json!({"key": "b"})]);
+    assert_eq!(both.head, Some(second.clone()));
+    let snapshots = both.commits.iter().map(|commit| &commit.snapshot_id);
+    assert!(snapshots.eq([&first, &second]));
     let seen = place.read_with_others("events").await;
     assert_eq!(field(&seen, "event_id"), ["1", "2", "3"]);
     let days: Vec<_> = seen["files"]
@@ -206,6 +210,29 @@ pub async fn a_replacement_removes_only_its_raw_object(place: &dyn Place) {
     assert_eq!(field(&seen, "event_id"), ["2", "4"]);
 }
 
+pub async fn a_forgotten_commit_keeps_its_rows(place: &dyn Place) {
+    let here = place.open().await;
+    let mut snapshots: Vec<SnapshotId> = Vec::new();
+    for (name, forgotten) in [("1", None), ("2", None), ("3", None), ("4", Some(1))] {
+        let commit = Commit {
+            forgotten: forgotten.map(|index: usize| snapshots[index].clone()),
+            ..with_items(
+                vec![json!(name)],
+                events_commit(vec![event(name, name, 15, "x")]),
+            )
+        };
+        snapshots.push(here.commit(commit).await);
+    }
+    assert_eq!(items(&listed(&here.tables).await), ["3", "4"]);
+    let seen = place.read_with_others("events").await;
+    assert_eq!(field(&seen, "event_id"), ["1", "2", "3", "4"]);
+    let rows = seen["history"].as_array().unwrap().iter();
+    assert!(
+        rows.map(|snapshot| &snapshot["rows"])
+            .eq(&[json!(3), json!(4)])
+    );
+}
+
 pub async fn a_commit_on_an_old_snapshot_changes_nothing(place: &dyn Place) {
     let (here, there) = (place.open().await, place.open().await);
     let first = here
@@ -252,7 +279,7 @@ pub async fn both_libraries_can_continue_a_table_of_the_other(place: &dyn Place)
     ))
     .await;
 
-    let all = past(&here.tables, None).await;
+    let all = listed(&here.tables).await;
     assert_eq!(items(&all), [json!(1), json!(2), json!(3), json!(4)]);
     assert_eq!(all.commits[0].snapshot_id, first);
     assert_eq!(all.commits[1].snapshot_id, second);
@@ -287,7 +314,7 @@ pub async fn racing_workers_add_each_version_once_and_never_an_older_one(place: 
         .collect();
     assert_eq!(field(&seen, "event_id"), expected);
     let mut versions: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-    for item in items(&past(&place.open().await.tables, None).await) {
+    for item in items(&listed(&place.open().await.tables).await) {
         let key = item["key"].as_str().unwrap().to_owned();
         versions
             .entry(key)
@@ -347,7 +374,7 @@ pub async fn a_merge_keeps_every_row_and_the_days_apart(place: &dyn Place) {
     assert_eq!(merge(&here).await, 0);
     fill(&here, 1).await;
     let before = place.read_with_others("events").await;
-    let commits = past(&here.tables, None).await.commits;
+    let commits = listed(&here.tables).await.commits;
     assert_eq!(here.file_count(EVENTS).await, 20);
     assert_eq!(
         [merge(&here).await, merge(&here).await, merge(&here).await],
@@ -356,7 +383,7 @@ pub async fn a_merge_keeps_every_row_and_the_days_apart(place: &dyn Place) {
     assert_eq!(here.file_count(EVENTS).await, 2);
     let after = place.read_with_others("events").await;
     assert_eq!(sorted(&after["rows"]), sorted(&before["rows"]));
-    assert_eq!(past(&here.tables, None).await.commits, commits);
+    assert_eq!(listed(&here.tables).await.commits, commits);
     // With two snapshots, a crash in between would lose the rows or have them twice.
     let history = after["history"].as_array().unwrap();
     assert_eq!(history.len(), 12);

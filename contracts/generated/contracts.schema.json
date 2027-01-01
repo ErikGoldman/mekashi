@@ -205,7 +205,7 @@
     "BlobPath": {
       "description": "A blob path under one of the prefixes in the storage layout.",
       "type": "string",
-      "pattern": "^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
+      "pattern": "^(inbox|raw|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$"
     },
     "BudgetScope": {
       "oneOf": [
@@ -881,6 +881,24 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"
     },
+    "FinishedFile": {
+      "description": "A data file of a table that is where the table has its files. Nobody can see its rows before it is added.",
+      "type": "object",
+      "required": [
+        "path",
+        "bytes"
+      ],
+      "properties": {
+        "path": {
+          "description": "Below the root of the storage of the tables.",
+          "$ref": "#/$defs/BlobPath"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "GroupField": {
       "type": "object",
       "required": [
@@ -1432,7 +1450,7 @@
       ]
     },
     "ParsedBatch": {
-      "description": "What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.",
+      "description": "What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.",
       "type": "object",
       "required": [
         "schema_version",
@@ -1442,8 +1460,8 @@
         "raw_object_path",
         "parser_id",
         "promotion_seq",
-        "staged_path",
-        "failures_path",
+        "event_files",
+        "failure_files",
         "event_count",
         "failure_count",
         "record_states"
@@ -1472,12 +1490,18 @@
           "type": "integer",
           "minimum": 0
         },
-        "staged_path": {
-          "description": "The events.",
-          "$ref": "#/$defs/BlobPath"
+        "event_files": {
+          "description": "One for each day, so none if there are no events.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
+          }
         },
-        "failures_path": {
-          "$ref": "#/$defs/BlobPath"
+        "failure_files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
+          }
         },
         "event_count": {
           "type": "integer",

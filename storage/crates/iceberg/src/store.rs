@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::catalog::{Catalog, NewTable};
 use crate::day::{Day, Days};
 use crate::errors::{permanent, retryable};
-use crate::files::{TableFiles, parquet_error};
+use crate::files::{TableFiles, gone_meanwhile, parquet_error};
 use crate::manifest::{self, DataFile, Entry, ManifestFile};
 use crate::metadata::{Metadata, Snapshot};
 use crate::rows::one_batch;
@@ -91,26 +91,15 @@ impl Table {
         self.metadata.head()
     }
 
-    /// Those after `known`, or all, the newest first. Returns `permanent` if the table does not have `known` in its
-    /// history.
-    pub fn snapshots_after(&self, known: Option<i64>) -> Result<Vec<Arc<Snapshot>>> {
-        let snapshots = self.metadata.snapshots.iter();
-        let by_id: HashMap<_, _> = snapshots.map(|it| (it.snapshot_id, it)).collect();
-        let mut later = Vec::new();
-        let mut next = self.head();
-        while next != known {
-            let snapshot = next.and_then(|id| by_id.get(&id));
-            let gone = || {
-                permanent(format!(
-                    "{}: snapshot {next:?} or {known:?} is gone",
-                    self.name
-                ))
-            };
-            let snapshot = snapshot.ok_or_else(gone)?;
-            next = snapshot.parent_snapshot_id;
-            later.push(Arc::clone(snapshot));
-        }
-        Ok(later)
+    /// The snapshots that the table still lists, the oldest first.
+    pub fn snapshots(&self) -> &[Arc<Snapshot>] {
+        &self.metadata.snapshots
+    }
+
+    /// The newest snapshot that is older than the `count` newest ones.
+    pub fn snapshot_before_the_newest(&self, count: usize) -> Option<i64> {
+        let older = self.metadata.snapshots.iter().rev().nth(count);
+        older.map(|snapshot| snapshot.snapshot_id)
     }
 }
 
@@ -152,7 +141,7 @@ impl TableStore {
         if let Some(table) = self.find(name).await? {
             return Ok(table);
         }
-        let location = format!("{}tables/siem/{name}", self.files.root);
+        let location = self.files.location(name);
         let metadata = Metadata::new(definition, location, self.now()?);
         let metadata_location = metadata_address(&metadata.location, 0);
         self.files
@@ -292,7 +281,7 @@ impl TableStore {
             let rows = rows.try_collect().await;
             rows.map_err(|error| parquet_error(&file.address, error))
         };
-        read.await
+        read.await.map_err(gone_meanwhile)
     }
 
     /// All rows of a data file, with the columns of the table.

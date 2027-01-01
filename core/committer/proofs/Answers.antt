@@ -10,11 +10,13 @@ from RattleGenerated.Prelude use
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use lengths
 from Rattle.committing.crate.needs use
-    item-returns-goal, item-returns-then-message-len-goal, newest_of_each_key-loop-message-preserved-goal,
+    item-returns-goal, item-returns-then-message-len-goal, messages_in_table-loop-message-preserved-goal,
+    newest_of_each_key-loop-message-preserved-goal, outside-confirmed-loop-message-preserved-goal,
     outside-finish_batch-answer_destinations-requires-goal, stored-returns-goal,
     stored-returns-then-message-len-goal
 from Rattle.committing.crate.proofs.Lists use
     can_add_one_more, item_found, no_item_after_the_last, nothing_after_the_last, one_destination_each,
+    one_more_in_table,
     stored_found
 
 pub item-returns-then-message-len {𝓁} : item-returns-then-message-len-goal {𝓁}
@@ -39,6 +41,17 @@ newest_of_each_key-loop-message-preserved known =
     let one_more = can_add_one_more known.args.batch.now known.loop-message.adds known.loop-message.message in
     elim known.after-if-is_addable.branch
       [ inl way ↦ grind (known, way, one_more, lengths) | inr way ↦ grind (known, way) ]
+
+pub messages_in_table-loop-message-preserved {𝓁} : messages_in_table-loop-message-preserved-goal {𝓁}
+messages_in_table-loop-message-preserved known =
+    let one_more = one_more_in_table known.args.batch.now known.loop-message.there known.loop-message.message in
+    elim known.if-is_in_table.branch
+      [ inl way ↦ grind (known, way, one_more, lengths) | inr way ↦ grind (known, way) ]
+
+pub outside-confirmed-loop-message-preserved {𝓁} : outside-confirmed-loop-message-preserved-goal {𝓁}
+outside-confirmed-loop-message-preserved known =
+    let one_more = one_more_in_table known.args.batch.now known.loop-message.confirmed known.in-Some-next.field-0.now in
+    elim known.if-answer-eq1.branch [ inl way ↦ grind (known, way, one_more) | inr way ↦ grind (known, way) ]
 
 pub outside-finish_batch-answer_destinations-requires {𝓁} : outside-finish_batch-answer_destinations-requires-goal {𝓁}
 outside-finish_batch-answer_destinations-requires known =

@@ -22,6 +22,7 @@ aws-sdk-s3 = { version = "1.168.0", default-features = false, features = ["defau
 aws-sdk-secretsmanager = { version = "1.135.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-sqs = { version = "1.128.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 base64 = "0.23.1"
+futures = "0.3.33"
 iceberg-tables = { path = "../../../storage/crates/iceberg" }
 siem-contracts = { path = "../../../contracts/crates/siem-contracts" }
 tokio = { version = "1.55.1", features = ["macros", "time"] }
@@ -34,8 +35,6 @@ aws-smithy-http-client = "1.6.2"
 aws-smithy-runtime-api = { version = "1.23.1", features = ["client", "http-1x"] }
 aws-smithy-types = "1.10.1"
 decision-programs = { path = "../../../core/crates/decision-programs" }
-futures = "0.3.33"
-parquet = { version = "60.3.0", default-features = false, features = ["arrow"] }
 serde_json = "1.0.157"
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 storage = { path = "../../../storage/crates/storage" }

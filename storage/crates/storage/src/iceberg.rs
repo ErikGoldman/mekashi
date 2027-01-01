@@ -1,20 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::Arc;
 
 use arrow::array::{AsArray, RecordBatch};
 use async_trait::async_trait;
 use futures::future::try_join_all;
 use iceberg_tables::{
-    Change, Days, MergeLimits, PlannedFile, Replaced, Snapshot, Table, TableStore, rows_from_json,
-    rows_from_parquet,
+    Change, Days, DescribedFile, MergeLimits, PlannedFile, Replaced, Snapshot, Table, TableStore,
+    rows_from_json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use siem_contracts::interfaces::BlobStore;
 use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName, Timestamp};
 
 use crate::definitions::{self, definition};
-use crate::{Commit, CommittedFile, PastCommit, PastCommits, Tables};
+use crate::{Commit, CommittedFiles, ListedCommits, PastCommit, Tables};
 
 /// Under this name a snapshot has the items of its commit.
 const ITEMS: &str = "siem.items";
@@ -26,6 +24,10 @@ const MERGE_LIMITS: MergeLimits = MergeLimits {
     least_files: 10,
 };
 const INDEXED_FILES_PER_COMMIT: usize = 100;
+/// Of each file only its end is read.
+const FILES_DESCRIBED_AT_ONCE: usize = 100;
+/// Of a table whose snapshots nobody asks for.
+const LISTED_SNAPSHOTS: usize = 20;
 
 /// How many files became fewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,13 +61,11 @@ pub struct IndexUpdate {
 /// The tables as Iceberg tables. Calls can overlap, also those of other processes.
 pub struct IcebergTables {
     store: TableStore,
-    /// Has the staged files.
-    blobs: Arc<dyn BlobStore>,
 }
 
 impl IcebergTables {
-    pub fn new(store: TableStore, blobs: Arc<dyn BlobStore>) -> Self {
-        Self { store, blobs }
+    pub fn new(store: TableStore) -> Self {
+        Self { store }
     }
 
     /// The files with the rows of a table. Empty if nothing was ever written to it.
@@ -143,7 +143,8 @@ impl IcebergTables {
                 column: "data_file",
                 texts: &gone,
             }),
-            notes: BTreeMap::new(),
+            forgotten: index.snapshot_before_the_newest(LISTED_SNAPSHOTS),
+            ..Change::default()
         };
         self.store.commit(&index, index.head(), change).await?;
         Ok(update)
@@ -175,7 +176,8 @@ impl IcebergTables {
                 column: "event_id",
                 texts: &events,
             }),
-            notes: BTreeMap::new(),
+            forgotten: list.snapshot_before_the_newest(LISTED_SNAPSHOTS),
+            ..Change::default()
         };
         self.store.commit(&list, list.head(), change).await?;
         Ok(())
@@ -212,15 +214,32 @@ impl IcebergTables {
         }))
     }
 
-    async fn staged_rows(&self, table: &Table, file: &CommittedFile) -> Result<RecordBatch> {
-        let data = self.blobs.get(&file.path).await?;
-        let rows = rows_from_parquet(table.schema(), data)?;
-        if rows.num_rows() as u64 != file.row_count {
-            let (path, found) = (file.path.as_str(), rows.num_rows());
-            let message = format!("{path} has {found} rows, not {}", file.row_count);
-            return Err(InterfaceError::new(ErrorKind::Permanent, message));
+    async fn describe_all(
+        &self,
+        table: &Table,
+        files: &[CommittedFiles],
+    ) -> Result<Vec<DescribedFile>> {
+        let mut described = Vec::new();
+        for some in files.chunks(FILES_DESCRIBED_AT_ONCE) {
+            let some = some.iter().map(|files| self.describe(table, files));
+            described.extend(try_join_all(some).await?.into_iter().flatten());
         }
-        Ok(rows)
+        Ok(described)
+    }
+
+    async fn describe(&self, table: &Table, files: &CommittedFiles) -> Result<Vec<DescribedFile>> {
+        let described = files
+            .files
+            .iter()
+            .map(|file| self.store.describe(table, file));
+        let described = try_join_all(described).await?;
+        let found: u64 = described.iter().map(DescribedFile::rows).sum();
+        if found != files.row_count {
+            let paths: Vec<&str> = files.files.iter().map(|file| file.path.as_str()).collect();
+            let message = format!("{paths:?} have {found} rows, not {}", files.row_count);
+            return Err(permanent(message));
+        }
+        Ok(described)
     }
 }
 
@@ -244,28 +263,19 @@ pub(crate) fn path_for_duckdb(file: &PlannedFile) -> &str {
 
 #[async_trait]
 impl Tables for IcebergTables {
-    async fn commits_after(
-        &self,
-        table: TableName,
-        snapshot_id: Option<&SnapshotId>,
-    ) -> Result<PastCommits> {
-        let known = snapshot_id.map(to_number).transpose()?;
+    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
         let Some(table) = self.store.find(definition(table).name).await? else {
-            return match snapshot_id {
-                None => Ok(PastCommits {
-                    head: None,
-                    commits: Vec::new(),
-                }),
-                Some(id) => Err(permanent(format!("snapshot {} is gone", id.as_str()))),
-            };
+            return Ok(ListedCommits {
+                head: None,
+                commits: Vec::new(),
+            });
         };
-        let later = table.snapshots_after(known)?;
         // Merges have no items.
-        let commits = later
+        let commits = table
+            .snapshots()
             .iter()
-            .rev()
             .filter_map(|snapshot| past_commit(snapshot).transpose());
-        Ok(PastCommits {
+        Ok(ListedCommits {
             head: table.head().map(to_id),
             commits: commits.collect::<Result<_>>()?,
         })
@@ -274,25 +284,22 @@ impl Tables for IcebergTables {
     async fn commit(&self, commit: &Commit) -> Result<SnapshotId> {
         let table = self.store.find_or_create(&definition(commit.table)).await?;
         let schema = table.schema();
-        let staged = commit
-            .files
-            .iter()
-            .map(|file| self.staged_rows(&table, file));
-        let mut added = try_join_all(staged).await?;
         let rows: Vec<Value> = commit.rows.iter().map(with_ends_of_window).collect();
-        added.push(rows_from_json(schema, &rows)?);
         let replaced: Vec<String> = commit
             .replaced_raw_objects
             .iter()
             .map(ToString::to_string)
             .collect();
+        let forgotten = commit.forgotten.as_ref().map(to_number).transpose()?;
         let change = Change {
-            added,
+            added: vec![rows_from_json(schema, &rows)?],
+            added_files: self.describe_all(&table, &commit.files).await?,
             replaced: (!replaced.is_empty()).then_some(Replaced {
                 column: "raw_object_id",
                 texts: &replaced,
             }),
             notes: BTreeMap::from([(ITEMS.to_owned(), json!(commit.items).to_string())]),
+            forgotten,
         };
         let base = commit.base.as_ref().map(to_number).transpose()?;
         self.store.commit(&table, base, change).await.map(to_id)

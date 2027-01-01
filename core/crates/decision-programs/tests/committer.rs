@@ -92,14 +92,20 @@ impl Service {
         CommittingReply::Done
     }
 
-    fn announce(&mut self, message: u32) -> CommittingReply {
-        let version = self.item(message).map(|(_, version)| version);
-        assert_eq!(self.seen[message as usize].as_ref(), version);
+    fn announce(&mut self, messages: &[u32]) -> CommittingReply {
         if self.has_trouble() {
             return CommittingReply::NotDone;
         }
-        self.announced.insert(message);
-        CommittingReply::Done
+        let heard = messages.iter().map(|&message| {
+            let version = self.item(message).map(|(_, version)| version);
+            assert_eq!(self.seen[message as usize].as_ref(), version);
+            let is_heard = !self.has_trouble();
+            if is_heard {
+                self.announced.insert(message);
+            }
+            is_heard
+        });
+        CommittingReply::Announced(heard.collect())
     }
 
     /// A newer version of some raw object, as a second committer would store it.
@@ -165,7 +171,7 @@ impl Services<Committing> for Service {
             Load { message } => self.cases[message as usize].loaded.clone(),
             Look => self.look(),
             Commit { messages } => self.commit(&messages),
-            Announce { message } => self.announce(message),
+            Announce { messages } => self.announce(&messages),
         }
     }
 }

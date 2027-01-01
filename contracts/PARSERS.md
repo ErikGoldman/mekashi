@@ -51,22 +51,23 @@ source. Otherwise the record fails like one that the program cannot read, so the
 person can also decide that such events get the time of arrival. `ocsf.metadata.original_time` has the other one then.
 `machine` in `parse_failures` says who sent a log with such a time.
 
-## Staged files
+## Finished files
 
-Parsers write Parquet files with Zstandard compression to
-`staged/<table>/<raw_object_id>/<SHA-256 of the file>.parquet`. No column has nulls. All columns are
-text, except these:
+Parsers write their rows straight into files of the tables, with `RowWriter` of Storage. There is one file for each day, in
+the folder of its table, and its name has the ID of the raw file and the digest of the content. Nobody can see its rows before
+Storage adds it to the table. No column has nulls. All columns are text, except these:
 
 | Column | Type |
 | --- | --- |
 | `schema_version`, `position`, `promotion_seq`, `record_index` | 64-bit integer |
-| `event_time`, `received_at` | Timestamp in UTC with milliseconds |
+| `event_time`, `received_at` | Timestamp in UTC. Storage keeps microseconds, and parsers give milliseconds |
 | `entities`, `indexed_values` | List of `{type, value}`, both text |
 
 `ocsf` and `unmapped` are JSON text, because their fields differ from event to event. `events` has the
 fields of `Event`, and `parse_failures` those of `ParseFailure`.
 
-One `ParsedBatch` announces both files of a raw file, also when they have no rows. It names the version of the parser.
+One `ParsedBatch` names all files of a raw file, with their sizes. The lists are empty if there are no rows, and Storage hears
+of it anyway. It names the version of the parser.
 Storage commits the events first, and then sends the same message on for the failures. The rows of a newer version take the place of the older ones. The digest in the name
 makes sure that a message that arrives twice names the same file.
 

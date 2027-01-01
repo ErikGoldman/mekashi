@@ -4,6 +4,9 @@ locals {
   # As many as one service of ECS can have.
   many = 5000
 
+  # Where those who have rows put the files of the tables. Only whoever changes the tables can make them visible.
+  finished_files = ["tables/siem/events/data", "tables/siem/parse_failures/data"]
+
   # Each service has an identity of its own. Stages and jobs share a service if they need nearly the same rights.
   # `takes` and `sends` are queues, `reads`, `writes` and `deletes` are folders in the bucket, and `secrets` are the
   # beginnings of names. `tables` is `none`, `read` or `write`.
@@ -31,7 +34,7 @@ locals {
       budget = "parse"
       stages = ["parse-worker"], jobs = [], checks = {}, most = local.many, cpu = 1024, memory = 4096
       takes  = ["parse"], sends = ["parsed", "stats"]
-      reads  = ["raw"], writes = ["staged"], deletes = [], tables = "none", secrets = []
+      reads  = ["raw"], writes = local.finished_files, deletes = [], tables = "none", secrets = []
     }
     # The only one that changes the tables.
     store = {
@@ -46,7 +49,7 @@ locals {
       most  = 1, cpu = 1024, memory = 4096
       takes = ["parsed", "failures", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows", "stats"]
       sends = ["committed", "stored", "failures"]
-      reads = ["staged"], writes = [], deletes = [], tables = "write", secrets = []
+      reads = [], writes = [], deletes = [], tables = "write", secrets = []
     }
     detect = {
       budget = "detect"

@@ -17,7 +17,7 @@ use pipeline::{
 };
 use siem_contracts::interfaces::Queue;
 use siem_contracts::{Microusd, Result, SystemClock};
-use storage::{DuckDbEngine, StoragePlace, WorkerSettings};
+use storage::{DuckDbEngine, RowWriter, StoragePlace, WorkerSettings};
 use webhooks::HttpWebhooks;
 
 mod new_source;
@@ -87,8 +87,11 @@ impl AwsPipeline {
         let places = &settings.places;
         let queues = find_queues(places, config).await?;
         let blobs = Arc::new(places.blobs(config));
-        let tables = tables_in(config, &places.bucket);
-        let tables = Arc::new(iceberg_tables(tables, blobs.clone(), &settings.programs));
+        let place = tables_in(config, &places.bucket);
+        let rows = RowWriter {
+            files: place.files.clone(),
+        };
+        let tables = Arc::new(iceberg_tables(place, &settings.programs));
         let worker = WorkerSettings {
             program: settings.storage_worker.clone(),
             place: StoragePlace::Aws,
@@ -119,6 +122,7 @@ impl AwsPipeline {
             blobs,
             clock,
             tables: tables.clone(),
+            rows,
             events: stored.clone(),
             arrivals: stored.clone(),
             weak_signals: stored.clone(),

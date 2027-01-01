@@ -102,12 +102,14 @@ impl Stage {
     }
 
     /// A raw object can hold many records, so those that read one take few at a time. A channel can take
-    /// until its time limit, and must not hold up other alerts for longer.
+    /// until its time limit, and must not hold up other alerts for longer. A committer takes as many as it can get, because
+    /// a table can have only one commit at a time.
     pub fn max_batch(self) -> usize {
         match self {
             Self::ParseWorker => 4,
             Self::Detector => 10,
             Self::AlertSender => 1,
+            Self::EventCommitter | Self::FailureCommitter => 1_000,
             _ => 100,
         }
     }

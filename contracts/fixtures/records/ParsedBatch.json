@@ -8,8 +8,8 @@
       "raw_object_path": "raw/syslog/2026-01-15/raw-1",
       "parser_id": "syslog-parser",
       "promotion_seq": 3,
-      "staged_path": "staged/events/raw-1.parquet",
-      "failures_path": "staged/parse_failures/raw-1.parquet",
+      "event_files": [{ "path": "tables/siem/events/data/raw-1.parquet", "bytes": 900 }],
+      "failure_files": [],
       "event_count": 7,
       "failure_count": 0,
       "record_states": "pp"
@@ -22,8 +22,8 @@
       "raw_object_path": "raw/syslog/2026-01-15/raw-1",
       "parser_id": "syslog-parser",
       "promotion_seq": 3,
-      "staged_path": "staged/events/raw-1.parquet",
-      "failures_path": "staged/parse_failures/raw-1.parquet",
+      "event_files": [{ "path": "tables/siem/events/data/raw-1.parquet", "bytes": 900 }],
+      "failure_files": [],
       "event_count": 7,
       "failure_count": 0,
       "record_states": "pp",
@@ -31,6 +31,49 @@
     }
   ],
   "invalid": [
+    {
+      "why": "a file without its size",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "source_id": "syslog",
+        "raw_object_id": "raw-1",
+        "raw_object_path": "raw/syslog/2026-01-15/raw-1",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 3,
+        "event_files": [
+          {
+            "path": "tables/siem/events/data/raw-1.parquet"
+          }
+        ],
+        "failure_files": [],
+        "event_count": 7,
+        "failure_count": 0,
+        "record_states": "pp"
+      }
+    },
+    {
+      "why": "a file outside the storage",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "source_id": "syslog",
+        "raw_object_id": "raw-1",
+        "raw_object_path": "raw/syslog/2026-01-15/raw-1",
+        "parser_id": "syslog-parser",
+        "promotion_seq": 3,
+        "event_files": [
+          {
+            "path": "../raw-1.parquet",
+            "bytes": 900
+          }
+        ],
+        "failure_files": [],
+        "event_count": 7,
+        "failure_count": 0,
+        "record_states": "pp"
+      }
+    },
     {
       "why": "missing promotion_seq",
       "value": {
@@ -40,8 +83,8 @@
         "raw_object_id": "raw-1",
         "raw_object_path": "raw/syslog/2026-01-15/raw-1",
         "parser_id": "syslog-parser",
-        "staged_path": "staged/events/raw-1.parquet",
-        "failures_path": "staged/parse_failures/raw-1.parquet",
+        "event_files": [{ "path": "tables/siem/events/data/raw-1.parquet", "bytes": 900 }],
+        "failure_files": [],
         "event_count": 7,
         "failure_count": 0,
         "record_states": "pp"
@@ -57,8 +100,8 @@
         "raw_object_path": "raw/syslog/2026-01-15/raw-1",
         "parser_id": "syslog-parser",
         "promotion_seq": 3,
-        "staged_path": "staged/events/raw-1.parquet",
-        "failures_path": "staged/parse_failures/raw-1.parquet",
+        "event_files": [{ "path": "tables/siem/events/data/raw-1.parquet", "bytes": 900 }],
+        "failure_files": [],
         "event_count": 7,
         "failure_count": 0,
         "record_states": "pp",
@@ -75,8 +118,8 @@
         "raw_object_path": "raw/syslog/2026-01-15/raw-1",
         "parser_id": "syslog-parser",
         "promotion_seq": 3,
-        "staged_path": "staged/events/raw-1.parquet",
-        "failures_path": "staged/parse_failures/raw-1.parquet",
+        "event_files": [{ "path": "tables/siem/events/data/raw-1.parquet", "bytes": 900 }],
+        "failure_files": [],
         "event_count": 7,
         "failure_count": 0,
         "record_states": "px"

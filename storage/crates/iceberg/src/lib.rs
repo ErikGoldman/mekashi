@@ -13,6 +13,7 @@ mod data_files;
 mod day;
 mod errors;
 mod files;
+mod finished_files;
 mod manifest;
 mod merge;
 mod metadata;
@@ -25,9 +26,10 @@ pub use catalog::{Catalog, NewTable};
 pub use commit::{Change, Replaced};
 pub use day::{Day, Days};
 pub use files::TableFiles;
+pub use finished_files::DescribedFile;
 pub use merge::MergeLimits;
 pub use metadata::Snapshot;
-pub use rows::{rows_from_json, rows_from_parquet};
+pub use rows::rows_from_json;
 pub use schema::{
     Column, ColumnKind, Nested, Primitive, Schema, SchemaField, TableDefinition, Type,
 };

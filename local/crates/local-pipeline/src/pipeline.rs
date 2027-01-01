@@ -27,7 +27,9 @@ use siem_contracts::{
     SourceId, SourceScope, TraceId, kv_keys,
 };
 use sign_in::{AccountName, PageAddress, Person, SignIn, SignInError, SignInServices};
-use storage::{DuckDbEngine, IndexUpdate, MergeReport, StoragePlace, TableSize, WorkerSettings};
+use storage::{
+    DuckDbEngine, IndexUpdate, MergeReport, RowWriter, StoragePlace, TableSize, WorkerSettings,
+};
 use uuid::Uuid;
 use webhooks::HttpWebhooks;
 
@@ -77,6 +79,8 @@ pub struct LocalPipeline {
     pub kv: Arc<LocalKv>,
     pub secrets: Arc<LocalSecrets>,
     pub blobs: Arc<LocalBlobStore>,
+    /// The tables have a folder of their own.
+    pub rows: RowWriter,
     pub queues: Queues<Arc<LocalQueue>>,
     pub query_engine: Arc<DuckDbEngine>,
     stages: Vec<(Stage, Box<dyn Handler>)>,
@@ -87,7 +91,7 @@ pub struct LocalPipeline {
 }
 
 /// Changes when a new version cannot read older data. There is no migration for local data.
-const DATA_FORMAT: &str = "8";
+const DATA_FORMAT: &str = "9";
 
 /// Without this, a stage would fail on an old message or table and drop what it cannot read.
 fn check_data_format(data: &Path) -> Result<()> {
@@ -135,8 +139,11 @@ impl LocalPipeline {
         for queue in queues.all() {
             queue.release_leases().await?;
         }
-        let tables = tables_in(&settings.data.join("iceberg"))?;
-        let tables = Arc::new(iceberg_tables(tables, blobs.clone(), &settings.programs));
+        let place = tables_in(&settings.data.join("iceberg"))?;
+        let rows = RowWriter {
+            files: place.files.clone(),
+        };
+        let tables = Arc::new(iceberg_tables(place, &settings.programs));
         let worker = WorkerSettings {
             program: settings.storage_worker,
             place: StoragePlace::Local,
@@ -160,6 +167,7 @@ impl LocalPipeline {
             blobs: blobs.clone(),
             clock,
             tables: tables.clone(),
+            rows: rows.clone(),
             events: stored.clone(),
             arrivals: stored.clone(),
             weak_signals: stored.clone(),
@@ -204,6 +212,7 @@ impl LocalPipeline {
             kv,
             secrets,
             blobs,
+            rows,
             queues,
             is_paused: AtomicBool::new(false),
             is_limit_reached: AtomicBool::new(false),

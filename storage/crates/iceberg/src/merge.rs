@@ -1,12 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use futures::future::try_join_all;
 use siem_contracts::decisions::{MergeCandidate, MergeDecision, MergeFacts};
-use siem_contracts::{ErrorKind, Result};
+use siem_contracts::{ErrorKind, InterfaceError, Result};
 
 use crate::commit::{Edit, Leaving};
 use crate::day::Days;
+use crate::errors::permanent;
 use crate::store::{PlannedFile, Table, TableStore, no_answer, to_u32};
+
+/// How often a merge tries to get in between the changes of others.
+const MOST_SWAPS: usize = 10;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MergeLimits {
@@ -25,32 +29,57 @@ struct Candidate {
 
 impl TableStore {
     /// Makes one file of many small ones in one partition, with the very same rows. Returns how many it replaced. That is
-    /// 0 if there are too few, or if somebody else changed the table meanwhile.
+    /// 0 if there are too few, or if somebody else took one of them out of the table meanwhile.
     pub async fn merge_small_files(&self, table: &Table, limits: MergeLimits) -> Result<usize> {
         let chosen = self.small_neighbours(table, limits).await?;
         if chosen.is_empty() {
             return Ok(0);
         }
-        let added = try_join_all(chosen.iter().map(|it| self.all_rows(table, &it.file))).await?;
+        let rows = try_join_all(chosen.iter().map(|file| self.all_rows(table, file))).await?;
+        let merged = self.save_rows(table, rows).await?;
+        let mut table = table.clone();
+        for _ in 0..MOST_SWAPS {
+            let Some(leaving) = self.positions_of(&table, &chosen).await? else {
+                return Ok(0);
+            };
+            let edit = Edit {
+                leaving,
+                added: merged.clone(),
+                operation: "replace",
+                notes: BTreeMap::new(),
+                forgotten: None,
+            };
+            match self.apply(&table, table.head(), edit).await {
+                Ok(_) => return Ok(chosen.len()),
+                Err(error) if error.kind == ErrorKind::Conflict => {}
+                Err(error) => return Err(error),
+            }
+            // No file ever changes, so the merged one is right as long as the table has all of the others.
+            table = self.find(&table.name).await?.ok_or_else(|| gone(&table))?;
+        }
+        Ok(0)
+    }
+
+    /// None if the table does not have all of them.
+    async fn positions_of(&self, table: &Table, files: &[PlannedFile]) -> Result<Option<Leaving>> {
+        let wanted: HashSet<&str> = files.iter().map(|file| file.address.as_str()).collect();
         let mut leaving = Leaving::default();
-        for file in &chosen {
-            leaving.insert(file.manifest, file.position);
+        let mut found = 0;
+        for candidate in self.candidates(table).await? {
+            if wanted.contains(candidate.file.address.as_str()) {
+                leaving.insert(candidate.manifest, candidate.position);
+                found += 1;
+            }
         }
-        let edit = Edit {
-            leaving,
-            added,
-            operation: "replace",
-            notes: BTreeMap::new(),
-        };
-        match self.apply(table, table.head(), edit).await {
-            Ok(_) => Ok(chosen.len()),
-            Err(error) if error.kind == ErrorKind::Conflict => Ok(0),
-            Err(error) => Err(error),
-        }
+        Ok((found == files.len()).then_some(leaving))
     }
 
     /// The proved program `merge_choice` chooses among the files.
-    async fn small_neighbours(&self, table: &Table, limits: MergeLimits) -> Result<Vec<Candidate>> {
+    async fn small_neighbours(
+        &self,
+        table: &Table,
+        limits: MergeLimits,
+    ) -> Result<Vec<PlannedFile>> {
         let mut candidates = self.candidates(table).await?;
         candidates.sort_by_key(|it| (it.file.day, it.file.bytes));
         let mut days: Vec<_> = candidates.iter().map(|it| it.file.day).collect();
@@ -68,9 +97,10 @@ impl TableStore {
         let chosen = self.programs.merge.ask(&facts).await.map_err(no_answer)?;
         let MergeDecision { start, count } = chosen;
         let chosen = candidates.into_iter().skip(start as usize);
-        Ok(chosen.take(count as usize).collect())
+        Ok(chosen.take(count as usize).map(|it| it.file).collect())
     }
 
+    /// All files of the table.
     async fn candidates(&self, table: &Table) -> Result<Vec<Candidate>> {
         let manifests = self.open_manifests(table, &Days::All).await?;
         let files = manifests.iter().flat_map(|manifest| {
@@ -83,4 +113,8 @@ impl TableStore {
         });
         Ok(files.collect())
     }
+}
+
+fn gone(table: &Table) -> InterfaceError {
+    permanent(format!("the table {} is gone", table.name))
 }

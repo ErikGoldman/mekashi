@@ -8,6 +8,7 @@ use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Q
 use siem_contracts::raw_object::RawRecord;
 use siem_contracts::settings::find_record;
 use siem_contracts::{ActiveParser, EventSettings, Id, InterfaceError, SourceId, kv_keys};
+use storage::RowWriter;
 
 use crate::event_settings::AllEventSettings;
 use crate::parse_services::ParseServices;
@@ -24,6 +25,7 @@ use crate::sandbox::{RecordResult, Sandbox, SandboxedParser};
 pub struct ParseWorker {
     pub kv: Arc<dyn Kv>,
     pub blobs: Arc<dyn BlobStore>,
+    pub rows: RowWriter,
     /// Receives a [`ParsedBatch`](siem_contracts::ParsedBatch) for every raw object. Read by Storage.
     pub parsed: Arc<dyn Queue>,
     /// Receives a [`StageStat`](siem_contracts::StageStat) for every raw object. Read by Storage.

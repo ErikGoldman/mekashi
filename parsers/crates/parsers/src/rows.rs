@@ -1,4 +1,4 @@
-//! Parquet files that wait for Storage. `contracts/PARSERS.md` lists the columns.
+//! What a parser found, as rows of the tables. `contracts/PARSERS.md` lists the columns.
 
 use std::sync::Arc;
 
@@ -7,18 +7,15 @@ use arrow::array::{
     TimestampMillisecondArray,
 };
 use arrow::buffer::OffsetBuffer;
-use arrow::datatypes::{DataType, Field, Fields, Int64Type, TimestampMillisecondType};
+use arrow::datatypes::{DataType, Field, Fields, Int32Type, Int64Type, TimestampMicrosecondType};
 use bytes::Bytes;
-use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use parquet::basic::{Compression, ZstdLevel};
-use parquet::file::properties::WriterProperties;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use siem_contracts::{Entity, Event, ParseFailure, Timestamp};
 
 #[derive(Debug, thiserror::Error)]
-pub enum StagedFileError {
+pub enum RowsError {
     #[error(transparent)]
     Parquet(#[from] parquet::errors::ParquetError),
     #[error(transparent)]
@@ -27,8 +24,8 @@ pub enum StagedFileError {
     InvalidRow(#[from] serde_json::Error),
 }
 
-pub fn write_events(events: &[Event]) -> Result<Vec<u8>, StagedFileError> {
-    write(vec![
+pub fn event_rows(events: &[Event]) -> Result<RecordBatch, RowsError> {
+    batch(vec![
         (
             "schema_version",
             integers(events, |event| *event.schema_version),
@@ -59,8 +56,8 @@ pub fn write_events(events: &[Event]) -> Result<Vec<u8>, StagedFileError> {
     ])
 }
 
-pub fn write_failures(failures: &[ParseFailure]) -> Result<Vec<u8>, StagedFileError> {
-    write(vec![
+pub fn failure_rows(failures: &[ParseFailure]) -> Result<RecordBatch, RowsError> {
+    batch(vec![
         (
             "schema_version",
             integers(failures, |failure| *failure.schema_version),
@@ -105,29 +102,21 @@ pub fn write_failures(failures: &[ParseFailure]) -> Result<Vec<u8>, StagedFileEr
     ])
 }
 
-/// Reads back what [`write_events`] wrote, for tests and for people who look into the pipeline.
-pub fn read_events(file: Vec<u8>) -> Result<Vec<Event>, StagedFileError> {
+/// Reads a file of the events table, for tests and for people who look into the pipeline.
+pub fn read_events(file: Vec<u8>) -> Result<Vec<Event>, RowsError> {
     read(file)
 }
 
-pub fn read_failures(file: Vec<u8>) -> Result<Vec<ParseFailure>, StagedFileError> {
+pub fn read_failures(file: Vec<u8>) -> Result<Vec<ParseFailure>, RowsError> {
     read(file)
 }
 
-fn write(columns: Vec<(&str, ArrayRef)>) -> Result<Vec<u8>, StagedFileError> {
+fn batch(columns: Vec<(&str, ArrayRef)>) -> Result<RecordBatch, RowsError> {
     let has_nulls = false;
     let columns = columns
         .into_iter()
         .map(|(name, column)| (name, column, has_nulls));
-    let batch = RecordBatch::try_from_iter_with_nullable(columns)?;
-    let settings = WriterProperties::builder()
-        .set_compression(Compression::ZSTD(ZstdLevel::default()))
-        .build();
-    let mut file = Vec::new();
-    let mut writer = ArrowWriter::try_new(&mut file, batch.schema(), Some(settings))?;
-    writer.write(&batch)?;
-    writer.close()?;
-    Ok(file)
+    Ok(RecordBatch::try_from_iter_with_nullable(columns)?)
 }
 
 fn integers<R>(rows: &[R], value: impl Fn(&R) -> i64) -> ArrayRef {
@@ -176,7 +165,7 @@ fn to_json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(value).expect("contract records are valid JSON")
 }
 
-fn read<T: DeserializeOwned>(file: Vec<u8>) -> Result<Vec<T>, StagedFileError> {
+fn read<T: DeserializeOwned>(file: Vec<u8>) -> Result<Vec<T>, RowsError> {
     let mut rows = Vec::new();
     for batch in ParquetRecordBatchReaderBuilder::try_new(Bytes::from(file))?.build()? {
         let batch = batch?;
@@ -191,12 +180,13 @@ fn read<T: DeserializeOwned>(file: Vec<u8>) -> Result<Vec<T>, StagedFileError> {
     Ok(rows)
 }
 
-fn cell(name: &str, column: &ArrayRef, row: usize) -> Result<Value, StagedFileError> {
+fn cell(name: &str, column: &ArrayRef, row: usize) -> Result<Value, RowsError> {
     Ok(match column.data_type() {
+        DataType::Int32 => json!(column.as_primitive::<Int32Type>().value(row)),
         DataType::Int64 => json!(column.as_primitive::<Int64Type>().value(row)),
         DataType::Timestamp(..) => {
-            let unix_ms = column.as_primitive::<TimestampMillisecondType>().value(row);
-            json!(Timestamp::from_unix_ms(unix_ms).ok())
+            let unix_us = column.as_primitive::<TimestampMicrosecondType>().value(row);
+            json!(Timestamp::from_unix_ms(unix_us / 1000).ok())
         }
         DataType::List(_) => {
             let entities = column.as_list::<i32>().value(row);

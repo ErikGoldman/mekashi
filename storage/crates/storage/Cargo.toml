@@ -28,7 +28,6 @@ uuid = { version = "1.26.1", features = ["v4"] }
 decision-programs = { path = "../../../core/crates/decision-programs" }
 fastrand = "2.3.0"
 local-adapters = { path = "../../../adapters/crates/local-adapters" }
-parquet = { version = "60.3.0", default-features = false, features = ["arrow"] }
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 storage = { path = ".", features = ["testing"] }
 tempfile = "3.27.0"

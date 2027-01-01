@@ -9,7 +9,8 @@ use siem_contracts::decisions::{
 use siem_contracts::interfaces::{Disposition, Message};
 use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId};
 
-use crate::commit_log::{Changes, CommitLog, Item, Landed, NewestState};
+use crate::commit_log::{Changes, CommitLog, Item, NewestState};
+use crate::notes::Landed;
 
 /// What the messages of one queue ask for, and how it gets into a table.
 #[async_trait]
@@ -28,8 +29,9 @@ pub(crate) trait Committer: Sync {
         table: &NewestState<'_, Self::Item>,
     ) -> Changes<Self::Item>;
 
-    /// Tells later stages that the rows are visible, if any stage waits for them.
-    async fn announce(&self, request: &Self::Request, snapshot_id: &SnapshotId) -> Result<()>;
+    /// Tells later stages that the rows are visible, if any stage waits for them. Each request comes with the snapshot that
+    /// has its rows. Returns for each whether all of these stages heard of it.
+    async fn announce(&self, stored: &[(&Self::Request, &SnapshotId)]) -> Result<Vec<bool>>;
 }
 
 /// The proved program `core/committer` runs the stage. It decides what goes into the table, and finishes a
@@ -65,7 +67,7 @@ impl<C: Committer> Services<Committing> for CommitServices<'_, C> {
             CommittingCall::Load { message } => return self.load(message),
             CommittingCall::Look => self.look().await,
             CommittingCall::Commit { messages } => self.commit(&messages).await,
-            CommittingCall::Announce { message } => self.announce(message).await,
+            CommittingCall::Announce { messages } => self.announce(&messages).await,
         };
         result.unwrap_or_else(|error| {
             tracing::warn!(%error, "a step of a commit failed");
@@ -97,7 +99,9 @@ impl<C: Committer> CommitServices<'_, C> {
     async fn look(&mut self) -> Result<CommittingReply> {
         // The old look keeps others from the table.
         self.table = None;
-        let table = self.committer.log().newest().await?;
+        let items: Vec<_> = self.loaded.values().map(C::item).collect();
+        let keys: Vec<&str> = items.iter().map(Item::key).collect();
+        let table = self.committer.log().newest(&keys).await?;
         let count = u32::try_from(self.messages.len()).expect("a batch is small");
         let versions = (0..count).map(|message| {
             let item = C::item(self.loaded.get(&message)?);
@@ -125,15 +129,16 @@ impl<C: Committer> CommitServices<'_, C> {
         }
     }
 
-    async fn announce(&self, message: u32) -> Result<CommittingReply> {
-        let request = self.loaded.get(&message).ok_or_else(unknown)?;
+    async fn announce(&self, messages: &[u32]) -> Result<CommittingReply> {
         let table = self.table.as_ref().ok_or_else(unknown)?;
-        let item = C::item(request);
-        let landed: &Landed<_> = table.find(item.key()).ok_or_else(unknown)?;
-        self.committer
-            .announce(request, &landed.snapshot_id)
-            .await?;
-        Ok(CommittingReply::Done)
+        let stored = messages.iter().map(|message| {
+            let request = self.loaded.get(message)?;
+            let landed: &Landed<_> = table.find(C::item(request).key())?;
+            Some((request, &landed.snapshot_id))
+        });
+        let stored: Vec<_> = stored.collect::<Option<_>>().ok_or_else(unknown)?;
+        let heard = self.committer.announce(&stored).await?;
+        Ok(CommittingReply::Announced(heard))
     }
 }
 

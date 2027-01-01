@@ -16,17 +16,17 @@ use detect::{
     StoredObject, Volumes, WeakSignals,
 };
 use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router};
-use parsers::write_events;
+use parsers::event_rows;
 use pipeline::parser_sandbox;
 use serde_json::{Value, json};
 use siem_contracts::SystemClock;
 use siem_contracts::identity::sha256;
-use siem_contracts::interfaces::{BlobStore, Clock, Kv, QueryEngine, Queue};
+use siem_contracts::interfaces::{Clock, Kv, QueryEngine, Queue};
 use siem_contracts::query::run_to_end;
 use siem_contracts::testing::accept_old_logs;
 use siem_contracts::{
-    BlobPath, Event, ExpectedSender, Microusd, SignalEntity, StageStat, TimeWindow, Timestamp,
-    kv_keys,
+    BlobPath, Event, ExpectedSender, Microusd, SignalEntity, StageStat, TableName, TimeWindow,
+    Timestamp, kv_keys,
 };
 use sign_in::PageAddress;
 use sign_in::testing::SignedIn;
@@ -172,15 +172,15 @@ impl Page {
 
     /// As if a parser had made them of this raw object.
     async fn store_events(&self, raw_object_id: &str, events: &[Event]) {
-        let path = format!("staged/events/{raw_object_id}.parquet");
-        let file = write_events(events).unwrap();
-        let blobs = &self.pipeline.blobs;
-        blobs.put_new(&path.parse().unwrap(), &file).await.unwrap();
+        let rows = event_rows(events).unwrap();
+        let writer = &self.pipeline.rows;
+        let files = writer.write(TableName::Events, raw_object_id, rows);
+        let files = files.await.unwrap();
         let parsed = json!({
             "schema_version": 1, "trace_id": "0".repeat(32), "source_id": "syslog",
             "raw_object_id": raw_object_id, "raw_object_path": format!("raw/syslog/{raw_object_id}"),
-            "parser_id": "p", "promotion_seq": events[0].promotion_seq, "staged_path": path,
-            "failures_path": "staged/parse_failures/none.parquet",
+            "parser_id": "p", "promotion_seq": events[0].promotion_seq, "event_files": files,
+            "failure_files": [],
             "event_count": events.len(), "failure_count": 0, "record_states": "p",
             "event_times": TimeWindow::around(events.iter().map(|event| &event.event_time)).unwrap(),
         });

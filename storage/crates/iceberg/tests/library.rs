@@ -12,7 +12,7 @@ use decision_programs::{ProgramClient, built_programs};
 use futures::future::BoxFuture;
 use iceberg_tables::ColumnKind::Single;
 use iceberg_tables::{
-    Catalog, Change, Column, Day, Days, MergeLimits, NewTable, Primitive, Replaced, Table,
+    Catalog, Change, Column, Day, Days, MergeLimits, NewTable, Primitive, Replaced, Schema, Table,
     TableDefinition, TableFiles, TablePlace, TablePrograms, TableStore, rows_from_json,
 };
 use serde_json::{Value, json};
@@ -190,7 +190,7 @@ async fn a_commit_without_an_answer_is_not_repeated() {
     let error = store.commit(&seen, seen.head(), adding(&seen, &rows)).await;
     assert_eq!(error.unwrap_err().kind, ErrorKind::Retryable);
     let now = table(&store).await;
-    assert_eq!(now.snapshots_after(seen.head()).unwrap().len(), 1);
+    assert_eq!(now.snapshots().len(), seen.snapshots().len() + 1);
     for table in [&seen, &now] {
         let error = store.commit(table, seen.head(), adding(table, &rows)).await;
         assert_eq!(error.unwrap_err().kind, ErrorKind::Conflict);
@@ -231,12 +231,113 @@ async fn a_merge_that_loses_the_race_changes_nothing() {
     let seen = table(&store).await;
     assert_eq!(store.merge_small_files(&seen, LIMITS).await.unwrap(), 0);
     assert_eq!(numbers(&read_with_others(&folder).await["rows"]), [2, 3, 4]);
-    // It also sees that before it writes anything.
+    // It always looks at the newest table.
     let old = seen;
     assert_eq!(store.merge_small_files(&old, LIMITS).await.unwrap(), 0);
     let now = table(&store).await;
     assert_eq!(store.merge_small_files(&now, LIMITS).await.unwrap(), 3);
     assert_eq!(numbers(&read_with_others(&folder).await["rows"]), [2, 3, 4]);
+}
+
+/// Otherwise a table that always changes would never get larger files.
+#[tokio::test]
+async fn a_merge_does_not_lose_to_changes_of_other_files() {
+    let folder = TempDir::new().unwrap();
+    let calm = open(place(&folder));
+    let other = open(place(&folder));
+    let others = Box::pin(async move { commit(&other, &[sighting("c", 5, Some(1))], &[]).await });
+    let store = disturbed(&folder, AtTheSwap::First(others)).await;
+    for number in 2..5 {
+        commit(&calm, &[sighting("b", number, Some(1))], &[]).await;
+    }
+    let seen = table(&store).await;
+    assert_eq!(store.merge_small_files(&seen, LIMITS).await.unwrap(), 4);
+    assert_eq!(
+        numbers(&read_with_others(&folder).await["rows"]),
+        [1, 2, 3, 4, 5]
+    );
+}
+
+#[tokio::test]
+async fn only_files_that_the_table_could_have_written_come_in() {
+    let folder = TempDir::new().unwrap();
+    let place = place(&folder);
+    let files = place.files.clone();
+    let store = open(place);
+    let seen = table(&store).await;
+    let rows = |definition: &TableDefinition, rows: &[Value]| {
+        rows_from_json(&Schema::new(&definition.columns), rows).unwrap()
+    };
+    let without_days = TableDefinition {
+        day_of: None,
+        ..definition()
+    };
+    let mut with_other_columns = definition();
+    with_other_columns.columns.swap(0, 1);
+    let elsewhere = TableDefinition {
+        name: "others",
+        ..definition()
+    };
+    let one_day = [sighting("a", 1, Some(1)), sighting("a", 2, Some(1))];
+    for (written_for, sightings, why) in [
+        (
+            &without_days,
+            &[sighting("a", 1, Some(1)), sighting("a", 2, Some(2))],
+            "more than one day",
+        ),
+        (
+            &without_days,
+            &[sighting("a", 1, Some(1)), sighting("a", 2, None)],
+            "no day",
+        ),
+        (&with_other_columns, &one_day, "other columns"),
+        (&elsewhere, &one_day, "another folder"),
+    ] {
+        let written = files.write_rows(written_for, "x", rows(written_for, sightings));
+        let written = written.await.unwrap();
+        let error = store.describe(&seen, &written[0]).await.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Permanent);
+        assert!(error.to_string().contains(why), "{error}");
+    }
+    let definition = definition();
+    let good = files.write_rows(&definition, "x", rows(&definition, &one_day));
+    let good = store
+        .describe(&seen, &good.await.unwrap()[0])
+        .await
+        .unwrap();
+    assert_eq!(good.rows(), 2);
+    let change = Change {
+        added_files: vec![good],
+        ..Change::default()
+    };
+    store.commit(&seen, seen.head(), change).await.unwrap();
+    let read = read_with_others(&folder).await;
+    assert_eq!(numbers(&read["rows"]), [1, 2]);
+}
+
+/// Every reader opens all lists, so there must not be one for each change.
+#[tokio::test]
+async fn many_small_lists_of_files_become_one() {
+    let folder = TempDir::new().unwrap();
+    let store = open(place(&folder));
+    for number in 0..45 {
+        let table = table(&store).await;
+        let change = adding(&table, &[sighting("a", number, Some(1))]);
+        store.commit(&table, table.head(), change).await.unwrap();
+    }
+    let (fresh, read) = watched(&folder);
+    let seen = table(&fresh).await;
+    let files = fresh.files(&seen, &Days::All).await.unwrap();
+    assert_eq!(files.len(), 45);
+    let lists = read
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.ends_with(".avro"))
+        .count();
+    assert!(lists <= 21, "{lists} lists");
+    let all: Vec<i64> = (0..45).collect();
+    assert_eq!(numbers(&read_with_others(&folder).await["rows"]), all);
 }
 
 #[tokio::test]
@@ -351,32 +452,33 @@ async fn plan(folder: &TempDir, days: RangeInclusive<i32>) -> (Vec<Option<i32>>,
 async fn a_range_of_days_opens_only_the_manifests_of_these_days() {
     let folder = TempDir::new().unwrap();
     let store = open(place(&folder));
-    for day in 0..60 {
+    // Fewer than those that become one.
+    for day in 0..15 {
         commit(&store, &[sighting("a", i64::from(day), Some(day))], &[]).await;
     }
     // The metadata, the list, and a manifest for each day.
-    assert_eq!(plan(&folder, 30..=31).await, (vec![Some(30), Some(31)], 4));
+    assert_eq!(plan(&folder, 10..=11).await, (vec![Some(10), Some(11)], 4));
     assert_eq!(plan(&folder, 60..=70).await, (vec![], 2));
 
     // Its manifest has days on both sides of those that are wanted, so it must be opened.
     commit(
         &store,
-        &[sighting("b", 60, Some(10)), sighting("b", 61, Some(50))],
+        &[sighting("b", 60, Some(5)), sighting("b", 61, Some(12))],
         &[],
     )
     .await;
-    assert_eq!(plan(&folder, 30..=31).await, (vec![Some(30), Some(31)], 5));
+    assert_eq!(plan(&folder, 10..=11).await, (vec![Some(10), Some(11)], 5));
     // Nobody can say on which day one of these was.
-    let rows = [sighting("c", 62, None), sighting("c", 63, Some(50))];
+    let rows = [sighting("c", 62, None), sighting("c", 63, Some(12))];
     commit(&store, &rows, &[]).await;
     assert_eq!(
-        plan(&folder, 30..=31).await,
-        (vec![None, Some(30), Some(31)], 6)
+        plan(&folder, 10..=11).await,
+        (vec![None, Some(10), Some(11)], 6)
     );
     // A manifest without files is not opened.
     commit(&store, &[], &["b".to_owned(), "c".to_owned()]).await;
-    assert_eq!(plan(&folder, 30..=31).await, (vec![Some(30), Some(31)], 4));
-    let expected: Vec<i64> = (0..60).collect();
+    assert_eq!(plan(&folder, 10..=11).await, (vec![Some(10), Some(11)], 4));
+    let expected: Vec<i64> = (0..15).collect();
     assert_eq!(numbers(&read_with_others(&folder).await["rows"]), expected);
 }
 

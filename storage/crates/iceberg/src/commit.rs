@@ -5,19 +5,20 @@ use std::sync::Arc;
 
 use arrow::array::{AsArray, BooleanArray, RecordBatch};
 use arrow::compute::filter_record_batch;
-use futures::future::join_all;
+use futures::future::{join_all, try_join_all};
 use siem_contracts::decisions::{
     ChangeDecision, ChangeFacts, KeyBounds, ManifestFacts, ManifestFate, SearchDecision,
     SearchFacts, SnapshotPlan,
 };
 use siem_contracts::{InterfaceError, Result};
+use uuid::Uuid;
 
 use crate::data_files::{self, NewFile};
 use crate::day::Days;
 use crate::errors::{conflict, permanent, retryable};
+use crate::finished_files::DescribedFile;
 use crate::manifest::{DataFile, ManifestFile, Writing};
 use crate::metadata::{MetadataLogEntry, Snapshot};
-use crate::rows::one_batch;
 use crate::snapshot_files::SnapshotFiles;
 use crate::store::{PlannedFile, Table, TableStore, no_answer, to_u32};
 
@@ -25,9 +26,14 @@ use crate::store::{PlannedFile, Table, TableStore, no_answer, to_u32};
 #[derive(Default)]
 pub struct Change<'a> {
     pub added: Vec<RecordBatch>,
+    /// They are there already, and become part of the table as they are.
+    pub added_files: Vec<DescribedFile>,
     pub replaced: Option<Replaced<'a>>,
     /// Kept with the snapshot, so that a later reader finds them.
     pub notes: BTreeMap<String, String>,
+    /// The table does not list this snapshot any more, nor those before it. Their files stay. The table keeps a snapshot
+    /// until somebody asks for this, and each one makes every later change slower.
+    pub forgotten: Option<i64>,
 }
 
 /// The rows with one of these texts in the column go away.
@@ -59,10 +65,11 @@ impl Leaving {
 /// The files that change with a new snapshot.
 pub(crate) struct Edit {
     pub leaving: Leaving,
-    pub added: Vec<RecordBatch>,
+    pub added: Vec<DataFile>,
     /// What Iceberg calls it.
     pub operation: &'static str,
     pub notes: BTreeMap<String, String>,
+    pub forgotten: Option<i64>,
 }
 
 impl TableStore {
@@ -75,25 +82,45 @@ impl TableStore {
         change: Change<'_>,
     ) -> Result<i64> {
         let mut leaving = Leaving::default();
-        let mut added = change.added;
+        let mut added: Vec<_> = change.added_files.into_iter().map(|it| it.0).collect();
         let mut operation = "append";
-        // The search is not worth its time if the program will refuse the change anyway.
-        if let Some(replaced) = change.replaced
-            && table.head() == base
-        {
-            for (manifest, file, rest) in self.files_with(table, replaced).await? {
-                leaving.insert(manifest, file);
-                added.push(rest);
-                operation = "overwrite";
+        // This is not worth its time if the program will refuse the change anyway.
+        if table.head() == base {
+            let mut rows = change.added;
+            if let Some(replaced) = change.replaced {
+                for (manifest, file, rest) in self.files_with(table, replaced).await? {
+                    leaving.insert(manifest, file);
+                    rows.push(rest);
+                    operation = "overwrite";
+                }
             }
+            added.extend(self.save_rows(table, rows).await?);
         }
         let edit = Edit {
             leaving,
             added,
             operation,
             notes: change.notes,
+            forgotten: change.forgotten,
         };
         self.apply(table, base, edit).await
+    }
+
+    /// Nobody can see them yet.
+    pub(crate) async fn save_rows(
+        &self,
+        table: &Table,
+        rows: Vec<RecordBatch>,
+    ) -> Result<Vec<DataFile>> {
+        let unique_name = |_: &[u8]| Uuid::new_v4().to_string();
+        let files = data_files::write(table.metadata.clone(), rows, unique_name).await?;
+        let saved = files
+            .into_iter()
+            .map(async |NewFile { description, data }| {
+                self.files.write(&description.file_path, &data).await?;
+                Ok(description)
+            });
+        try_join_all(saved).await
     }
 
     /// The position of each file with replaced rows, and its other rows. Opens only files that may have such rows, and of
@@ -170,16 +197,20 @@ impl TableStore {
             sequence_number: to_i64(plan.sequence)?,
         };
         let mut new = SnapshotFiles::new(table, writing);
-        new.add_data(write_rows(table, edit.added).await?)?;
-        for (position, (listed, fate)) in list.iter().zip(&plan.manifests).enumerate() {
-            match fate {
-                ManifestFate::Drop => {}
-                ManifestFate::Keep => new.keep(listed.clone()),
-                ManifestFate::Rewrite => {
-                    let entries = self.entries(table, listed).await?;
-                    new.rewrite(&entries, edit.leaving.of(position))?;
-                }
-            }
+        new.add_data(edit.added)?;
+        let of_fate = |wanted| {
+            let fates = list.iter().zip(&plan.manifests).enumerate();
+            fates.filter_map(move |(position, (listed, fate))| {
+                (*fate == wanted).then_some((position, listed))
+            })
+        };
+        for (_, listed) in of_fate(ManifestFate::Keep) {
+            new.keep(listed.clone());
+        }
+        let rewritten = of_fate(ManifestFate::Rewrite)
+            .map(async |(position, listed)| Ok((position, self.entries(table, listed).await?)));
+        for (position, entries) in try_join_all(rewritten).await? {
+            new.rewrite(&entries, edit.leaving.of(position));
         }
         let (manifest_list, new_list) = new.add_list()?;
         let snapshot = Snapshot {
@@ -192,7 +223,11 @@ impl TableStore {
             schema_id: Some(table.schema().schema_id),
         };
         let left = table.metadata_location.clone();
-        let (metadata, outdated) = table.metadata.with_snapshot(snapshot, left, plan.forgotten);
+        let remembered = match edit.forgotten {
+            Some(last) => &table.metadata.without_snapshots_until(last),
+            None => &*table.metadata,
+        };
+        let (metadata, outdated) = remembered.with_snapshot(snapshot, left, plan.forgotten);
         let metadata = Arc::new(metadata);
         let metadata_location = new.add_metadata(&metadata)?;
 
@@ -263,17 +298,6 @@ impl TableStore {
         });
         join_all(deletions).await;
     }
-}
-
-async fn write_rows(table: &Table, rows: Vec<RecordBatch>) -> Result<Vec<NewFile>> {
-    let metadata = table.metadata.clone();
-    let write = move || {
-        let rows = one_batch(metadata.schema(), rows.into_iter().map(Ok));
-        let rows = rows.map_err(|error| permanent(error.to_string()))?;
-        data_files::write(&metadata, &rows)
-    };
-    let written = tokio::task::spawn_blocking(write).await;
-    written.unwrap_or_else(|error| Err(retryable(format!("the writing stopped: {error}"))))
 }
 
 fn summary(

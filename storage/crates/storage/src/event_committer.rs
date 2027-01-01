@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use futures::future::try_join_all;
 use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message, Queue};
 use siem_contracts::{BatchCommitted, ParsedBatch, Result, SchemaVersion, SnapshotId, TableName};
@@ -8,7 +9,7 @@ use siem_contracts::{BatchCommitted, ParsedBatch, Result, SchemaVersion, Snapsho
 use crate::commit_log::{Changes, CommitLog, NewestState};
 use crate::committer::{Committer, handle};
 use crate::parser_output::{ActiveVersion, replace_older};
-use crate::{CommittedFile, Tables};
+use crate::{CommittedFiles, Stores};
 
 /// Commits the events of each parsed raw object. They replace those of an older parser, and never those
 /// of a newer one.
@@ -26,14 +27,14 @@ pub struct EventCommitter {
 
 impl EventCommitter {
     pub fn new(
-        tables: Arc<dyn Tables>,
+        stores: Stores,
         program: Arc<dyn StageProgram<Committing>>,
         committed: Arc<dyn Queue>,
         stored: Arc<dyn Queue>,
         failures: Arc<dyn Queue>,
     ) -> Self {
         Self {
-            log: CommitLog::new(tables, TableName::Events),
+            log: CommitLog::new(stores, TableName::Events),
             program,
             committed,
             stored,
@@ -59,30 +60,44 @@ impl Committer for EventCommitter {
         batches: &[&ParsedBatch],
         table: &NewestState<'_, ActiveVersion>,
     ) -> Changes<ActiveVersion> {
-        let files = batches.iter().map(|batch| CommittedFile {
-            path: batch.staged_path.clone(),
+        let files = batches.iter().map(|batch| CommittedFiles {
+            files: batch.event_files.clone(),
             row_count: batch.event_count,
         });
         let items = batches.iter().map(|batch| ActiveVersion::from(*batch));
         replace_older(files.collect(), items.collect(), table)
     }
 
-    async fn announce(&self, batch: &ParsedBatch, snapshot_id: &SnapshotId) -> Result<()> {
-        let announcement = BatchCommitted {
-            schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
-            trace_id: batch.trace_id.clone(),
-            table: TableName::Events,
-            raw_object_id: batch.raw_object_id.clone(),
-            snapshot_id: snapshot_id.clone(),
-            event_times: batch.event_times.clone(),
-            is_replay: batch.is_replay.unwrap_or(false),
-        };
-        let message = serde_json::to_string(&announcement).expect("it is valid JSON");
-        self.committed.send(&message).await?;
-        let batch = serde_json::to_string(batch).expect("it is valid JSON");
-        self.stored.send(&batch).await?;
-        self.failures.send(&batch).await
+    async fn announce(&self, stored: &[(&ParsedBatch, &SnapshotId)]) -> Result<Vec<bool>> {
+        let announcements = stored.iter().map(|(batch, snapshot_id)| {
+            to_json(&BatchCommitted {
+                schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
+                trace_id: batch.trace_id.clone(),
+                table: TableName::Events,
+                raw_object_id: batch.raw_object_id.clone(),
+                snapshot_id: (*snapshot_id).clone(),
+                event_times: batch.event_times.clone(),
+                is_replay: batch.is_replay.unwrap_or(false),
+            })
+        });
+        let announcements: Vec<String> = announcements.collect();
+        let batches: Vec<String> = stored.iter().map(|(batch, _)| to_json(batch)).collect();
+        let failed = try_join_all([
+            self.committed.send_batch(&announcements),
+            self.stored.send_batch(&batches),
+            self.failures.send_batch(&batches),
+        ]);
+        let mut heard = vec![true; stored.len()];
+        for failure in failed.await?.iter().flatten() {
+            tracing::warn!(error = %failure.error, "an announcement was not sent");
+            heard[failure.index] = false;
+        }
+        Ok(heard)
     }
+}
+
+fn to_json(message: &impl serde::Serialize) -> String {
+    serde_json::to_string(message).expect("contract records are valid JSON")
 }
 
 #[async_trait]

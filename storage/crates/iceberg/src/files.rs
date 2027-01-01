@@ -38,7 +38,16 @@ impl TableFiles {
         self.blobs.delete(&self.path(address)?).await
     }
 
-    fn path(&self, address: &str) -> Result<BlobPath> {
+    /// Where the files of a table are.
+    pub(crate) fn location(&self, table: &str) -> String {
+        format!("{}tables/siem/{table}", self.root)
+    }
+
+    pub(crate) fn address(&self, path: &BlobPath) -> String {
+        format!("{}{}", self.root, path.as_str())
+    }
+
+    pub(crate) fn path(&self, address: &str) -> Result<BlobPath> {
         let path = address.strip_prefix(&self.root);
         path.and_then(|path| BlobPath::try_from(path).ok())
             .ok_or_else(|| permanent(format!("{address} is not below {}", self.root)))
@@ -65,8 +74,7 @@ impl AsyncFileReader for OpenFile {
         async move {
             let length = range.end - range.start;
             let read = self.blobs.get_range(&self.path, range.start, length).await;
-            let data = read.map_err(gone_meanwhile);
-            let data = data.map_err(|error| ParquetError::External(Box::new(error)))?;
+            let data = read.map_err(|error| ParquetError::External(Box::new(error)))?;
             Ok(Bytes::from(data))
         }
         .boxed()
@@ -86,7 +94,7 @@ impl AsyncFileReader for OpenFile {
 }
 
 /// Later commits can delete an old metadata file between the look at the catalog and the read. The next look finds a newer one.
-fn gone_meanwhile(error: InterfaceError) -> InterfaceError {
+pub fn gone_meanwhile(error: InterfaceError) -> InterfaceError {
     match error.kind {
         ErrorKind::NotFound => InterfaceError::new(ErrorKind::Retryable, error.message),
         _ => error,

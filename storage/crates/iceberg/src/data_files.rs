@@ -1,22 +1,26 @@
 //! Writes rows into Parquet files, and says about each file what helps to skip it.
+//!
+//! Whoever has rows can write the files, at the same time as others and without a look at the table. Only the file itself
+//! says what is in it, so whoever adds it to the table reads its end.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use arrow::array::{AsArray, RecordBatch, UInt32Array};
 use arrow::compute::take_record_batch;
 use arrow::datatypes::TimestampMicrosecondType;
-use parquet::arrow::ArrowWriter;
+use parquet::arrow::{ArrowWriter, parquet_to_arrow_schema};
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::{ColumnChunkMetaData, ParquetMetaData};
 use parquet::file::properties::WriterProperties;
 use serde_bytes::ByteBuf;
 use siem_contracts::Result;
-use uuid::Uuid;
 
 use crate::day::Day;
-use crate::errors::permanent;
+use crate::errors::{permanent, retryable};
 use crate::manifest::{DataFile, Pair};
 use crate::metadata::Metadata;
+use crate::rows::one_batch;
 use crate::schema::{Primitive, Schema, SchemaField, Type};
 
 /// Each thread of a query keeps one group of rows in memory, so a group must be small.
@@ -29,22 +33,39 @@ pub struct NewFile {
     pub data: Vec<u8>,
 }
 
-/// One file for each day.
-pub fn write(table: &Metadata, rows: &RecordBatch) -> Result<Vec<NewFile>> {
-    // Makes the names unique.
-    let name = Uuid::new_v4();
-    let days = split_by_day(table, rows)?;
-    let files = days.into_iter().enumerate().map(|(number, (day, rows))| {
+/// One file for each day. The columns of the rows can have any order. `name` gets the data of a file and says what to call it.
+pub async fn write(
+    table: Arc<Metadata>,
+    rows: Vec<RecordBatch>,
+    name: impl Fn(&[u8]) -> String + Send + 'static,
+) -> Result<Vec<NewFile>> {
+    let write = move || {
+        let rows = one_batch(table.schema(), rows.into_iter().map(Ok));
+        let rows = rows.map_err(|error| permanent(error.to_string()))?;
+        write_days(&table, &rows, name)
+    };
+    // There can be many rows, and they must not hold up other work on this thread.
+    let written = tokio::task::spawn_blocking(write).await;
+    written.unwrap_or_else(|error| Err(retryable(format!("the writing stopped: {error}"))))
+}
+
+fn write_days(
+    table: &Metadata,
+    rows: &RecordBatch,
+    name: impl Fn(&[u8]) -> String,
+) -> Result<Vec<NewFile>> {
+    let files = split_by_day(table, rows)?.into_iter().map(|(day, rows)| {
         let (data, metadata) = to_parquet(&rows)?;
-        let folder = folder_of(table, day);
-        let address = format!(
-            "{}/data/{folder}00000-{number}-{name}.parquet",
-            table.location
-        );
+        let (folder, name) = (folder_of(table, day), name(&data));
+        let address = format!("{}{folder}{name}.parquet", data_folder(table));
         let description = describe(table, address, day, data.len(), &metadata);
         Ok(NewFile { description, data })
     });
     files.collect()
+}
+
+fn data_folder(table: &Metadata) -> String {
+    format!("{}/data/", table.location)
 }
 
 fn folder_of(table: &Metadata, day: Option<Day>) -> String {
@@ -53,6 +74,57 @@ fn folder_of(table: &Metadata, day: Option<Day>) -> String {
     fields
         .first()
         .map_or_else(String::new, |field| format!("{}={name}/", field.name))
+}
+
+/// The same as for a file of [`write`], from what the file says at its end. Refuses a file that the table could not have
+/// written itself.
+pub fn describe_foreign(
+    table: &Metadata,
+    address: &str,
+    bytes: u64,
+    file: &ParquetMetaData,
+) -> Result<DataFile> {
+    let refuse = |why: &str| permanent(format!("{address} does not fit into the table: {why}"));
+    if !address.starts_with(&data_folder(table)) {
+        return Err(refuse("it is in another folder"));
+    }
+    let columns = parquet_to_arrow_schema(file.file_metadata().schema_descr(), None);
+    let columns = columns.map_err(|error| refuse(&error.to_string()))?;
+    if columns.fields != table.schema().arrow().fields {
+        return Err(refuse("it has other columns"));
+    }
+    let day = only_day(table, file).map_err(refuse)?;
+    let bytes = usize::try_from(bytes).expect("an address has 64 bits");
+    Ok(describe(table, address.to_owned(), day, bytes, file))
+}
+
+fn only_day(
+    table: &Metadata,
+    file: &ParquetMetaData,
+) -> std::result::Result<Option<Day>, &'static str> {
+    let Some(partition) = table.partition_spec().fields.first() else {
+        return Ok(None);
+    };
+    let columns = Columns { file };
+    let schema = table.schema();
+    let nulls = columns.null_counts(schema);
+    if nulls
+        .iter()
+        .any(|it| it.key == partition.source_id && it.value > 0)
+    {
+        return Err("a row has no day");
+    }
+    let column = schema.fields.iter().find(|it| it.id == partition.source_id);
+    let bounds = column.and_then(|column| columns.bounds(column));
+    let (first, last) = bounds.ok_or("it does not say of which day it is")?;
+    let day = |bound: &Pair<ByteBuf>| {
+        let time: [u8; 8] = bound.value.as_slice().try_into().ok()?;
+        Some(Day::of_unix_us(i64::from_le_bytes(time)))
+    };
+    match (day(&first), day(&last)) {
+        (Some(first), Some(last)) if first == last => Ok(Some(first)),
+        _ => Err("it has more than one day"),
+    }
 }
 
 fn split_by_day(table: &Metadata, rows: &RecordBatch) -> Result<Vec<(Option<Day>, RecordBatch)>> {

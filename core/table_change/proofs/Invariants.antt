@@ -2,7 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.table_change.crate.given use
-    are_sound-given, facts-read_each_manifest-given, facts-read_each_snapshot-given, fates-given, is_free-given
+    are_sound-given, facts-read_each_manifest-given, facts-read_each_snapshot-given, fates-given, is_free-given,
+    small_ones-given
 use Rattle.table_change.specs as specs
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -31,7 +32,15 @@ are_sound = record {
 
 abbrev pub fates {𝓁} : fates-given {𝓁, _}
 fates = record {
-  loop-manifest = λ now. now.fates ++ specs.fates now.manifest-iterator ≡ specs.fates now.manifests.now;
+  loop-manifest = λ now.
+    now.fates ++ specs.fates now.joins now.manifest-iterator ≡ specs.fates now.joins now.manifests.now;
+}
+
+abbrev pub small_ones {𝓁} : small_ones-given {𝓁, _}
+small_ones = record {
+  loop-manifest = λ now.
+    (now.small + specs.small_ones now.manifest-iterator ≡ specs.small_ones now.manifests.now)
+    × (now.small + length now.manifest-iterator ≤ length now.manifests.now);
 }
 
 abbrev pub facts-read_each_snapshot {𝓁} : facts-read_each_snapshot-given {𝓁, _}

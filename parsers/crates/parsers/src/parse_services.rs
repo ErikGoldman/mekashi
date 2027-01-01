@@ -2,19 +2,18 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use siem_contracts::decisions::{ParseOutput, Parsing, ParsingCall, ParsingReply, Services};
-use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Message};
 use siem_contracts::raw_object::{RawObjectError, RawRecord, decompress};
 use siem_contracts::{
-    BlobPath, EnvelopeHeader, ErrorKind, Id, InterfaceError, InvalidTime, ParsedBatch,
-    RawObjectRef, SchemaVersion, Stage, StageStat, TimeWindow,
+    EnvelopeHeader, FinishedFile, Id, InterfaceError, InvalidTime, ParsedBatch, RawObjectRef,
+    SchemaVersion, Stage, StageStat, TableName, TimeWindow,
 };
 
 use crate::ParseWorker;
 use crate::parsed_object::{ParsedObject, to_parsed_object};
 use crate::record_marker::MarkError;
 use crate::repair::note_unread;
-use crate::staged_files::{StagedFileError, write_events, write_failures};
+use crate::rows::{RowsError, event_rows, failure_rows};
 use crate::worker::{ParserVersion, active_seq};
 
 /// Carries out what the program asks for while it handles one batch. Every step can be repeated.
@@ -29,7 +28,7 @@ pub(crate) struct ParseServices<'a> {
 struct Current {
     reference: Option<RawObjectRef>,
     parsed: Option<ParsedObject>,
-    failures_path: Option<BlobPath>,
+    failure_files: Option<Vec<FinishedFile>>,
     events: Option<ParsedBatch>,
 }
 
@@ -42,7 +41,7 @@ pub(crate) enum ServiceError {
     #[error(transparent)]
     RawObject(#[from] RawObjectError),
     #[error(transparent)]
-    StagedFile(#[from] StagedFileError),
+    Rows(#[from] RowsError),
     #[error(transparent)]
     Mark(#[from] MarkError),
     #[error("parsing stopped: {0}")]
@@ -126,13 +125,12 @@ impl<'a> ParseServices<'a> {
             .await?)
     }
 
-    /// Also when there are none, because those of an older parser must go.
     async fn save_failures(&mut self) -> Result<(), ServiceError> {
         let (reference, parsed) = (self.reference()?, self.parsed()?);
-        let file = write_failures(&parsed.failures)?;
-        let raw_object_id = &reference.raw_object_id;
-        self.current.failures_path =
-            Some(self.stage("parse_failures", raw_object_id, &file).await?);
+        let rows = failure_rows(&parsed.failures)?;
+        let writer = &self.worker.rows;
+        let files = writer.write(TableName::ParseFailures, &reference.raw_object_id, rows);
+        self.current.failure_files = Some(files.await?);
         Ok(())
     }
 
@@ -165,20 +163,22 @@ impl<'a> ParseServices<'a> {
 
     async fn save_events(&mut self) -> Result<(), ServiceError> {
         let (reference, parsed) = (self.reference()?, self.parsed()?);
-        let file = write_events(&parsed.events)?;
-        let raw_object_id = &reference.raw_object_id;
-        let staged_path = self.stage("events", raw_object_id, &file).await?;
-        let failures_path = self.current.failures_path.clone();
+        let failure_files = self.current.failure_files.clone();
+        let failure_files = failure_files.ok_or(ServiceError::Unknown)?;
+        let rows = event_rows(&parsed.events)?;
+        let writer = &self.worker.rows;
+        let files = writer.write(TableName::Events, &reference.raw_object_id, rows);
+        let event_files = files.await?;
         self.current.events = Some(ParsedBatch {
             schema_version: version_1(),
             trace_id: reference.trace_id.clone(),
             source_id: reference.source_id.clone(),
-            raw_object_id: raw_object_id.clone(),
+            raw_object_id: reference.raw_object_id.clone(),
             raw_object_path: reference.path.clone(),
             parser_id: parsed.parser_id.clone(),
             promotion_seq: parsed.promotion_seq,
-            staged_path,
-            failures_path: failures_path.ok_or(ServiceError::Unknown)?,
+            event_files,
+            failure_files,
             event_count: parsed.events.len() as u64,
             failure_count: parsed.failures.len() as u64,
             record_states: parsed.record_states(),
@@ -205,27 +205,6 @@ impl<'a> ParseServices<'a> {
 
     fn parsed(&self) -> Result<&ParsedObject, ServiceError> {
         self.current.parsed.as_ref().ok_or(ServiceError::Unknown)
-    }
-
-    /// The name has the digest of the content, so a file that exists already is this very file.
-    async fn stage(
-        &self,
-        table: &str,
-        raw_object_id: &Id,
-        file: &[u8],
-    ) -> Result<BlobPath, ServiceError> {
-        let digest = sha256(file);
-        let path = format!(
-            "staged/{table}/{}/{}.parquet",
-            raw_object_id.as_str(),
-            digest.as_str()
-        );
-        let path = BlobPath::try_from(path).expect("IDs are safe in a path");
-        match self.worker.blobs.put_new(&path, file).await {
-            Err(error) if error.kind == ErrorKind::Conflict => {}
-            written => written?,
-        }
-        Ok(path)
     }
 }
 

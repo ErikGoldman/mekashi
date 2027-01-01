@@ -7,7 +7,7 @@
 - Portable interfaces in Rust, with a fake of each that passes the shared scenarios.
 - Golden fixtures for three sources. The syslog signal has three entities, as the Storage handoff
   requires.
-- What a parser program gets and returns, and the columns of staged files, in `PARSERS.md`. Storage (H)
+- What a parser program gets and returns, and the columns of finished files, in `PARSERS.md`. Storage (H)
   has not reviewed the columns yet.
 - The raw object format, in `RAW_OBJECTS.md`, with a golden raw object and `RawObjectRef` per source.
 - The messages of every program, in `DECISION_MESSAGES.md`, with known answers.

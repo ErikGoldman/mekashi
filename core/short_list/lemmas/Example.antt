@@ -1,0 +1,58 @@
+-- The rules can be met: the table forgets a commit, and a look still finds what it added.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use subst
+from Rattle.commit_protocol.specs use newest, plan
+from Rattle.short_list.specs use
+    Commit, Committed, Follows, HasNote, IsAllowed, Noted, Step, Version, WasAdded, commits, looked, next, start
+from Rattle.table_commits.specs use added_for, history
+
+abbrev version : Version
+version = record { parser_id = record { now = [ 7 ]; }; promotion_seq = 1; }
+
+abbrev adds : (number raw_file : ℕ) → Commit
+adds number raw_file = (number, [ (raw_file, version) ])
+
+-- The oldest step is first here.
+abbrev first : Step
+first = Committed (adds 1 0) 1
+
+abbrev second : Step
+second = Noted 0 version
+
+-- From now on the table lists only its newest commit.
+abbrev third : Step
+third = Committed (adds 2 1) 1
+
+it_adds : (number raw_file other : ℕ) (it : Version) → added_for other (adds number raw_file).1 ≡ Some it
+    → (raw_file ≡ other) × (version ≡ it)
+it_adds number raw_file other it is = by_file (eqb raw_file other) refl
+  where
+    by_file : (same : Bool) → eqb raw_file other ≡ same → (raw_file ≡ other) × (version ≡ it)
+    by_file true same = (grind (same), grind (same, is))
+    by_file false differs = absurd (grind (differs, is))
+
+pub it_can_forget : Follows [ third, second, first ]
+it_can_forget =
+    next [ second, first ] third
+      (next [ first ] second
+        (next [] first start ((λ raw_file it is. refl), λ raw_file it none. absurd none))
+        (inl refl))
+      ( (λ raw_file it is. let (same, _) = it_adds 2 1 raw_file it is in
+          subst (λ file. ltb (plan (newest (history file (commits [ second, first ]))) it) 2 ≡ true) same refl)
+      , older_is_noted )
+  where
+    older_is_noted : (raw_file : ℕ) (it : Version) → WasAdded raw_file it [ adds 1 0 ]
+        → HasNote raw_file it [ second, first ]
+    older_is_noted raw_file it (inl is) =
+        let (same, one) = it_adds 1 0 raw_file it is in
+        subst (λ file. HasNote file it [ second, first ]) same
+          (subst (λ this. HasNote 0 this [ second, first ]) one (version, refl, omega))
+    older_is_noted raw_file it (inr none) = absurd none
+
+pub and_a_look_still_finds_it : looked 0 [] [ third, second, first ] ≡ Some version
+and_a_look_still_finds_it = refl

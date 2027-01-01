@@ -9,9 +9,9 @@ use std::path::Path;
 
 use local::LocalPlace;
 use serde_json::{Value, json};
-use siem_contracts::{ErrorKind, TableName};
-use storage::{Commit, CommittedFile, IndexUpdate, Tables};
-use support::scenarios::{EVENTS, fill, indexed, items, merge, past, with_items};
+use siem_contracts::{ErrorKind, FinishedFile, TableName};
+use storage::{Commit, CommittedFiles, IndexUpdate, Tables};
+use support::scenarios::{EVENTS, fill, indexed, items, listed, merge, with_items};
 use support::{Place, empty_commit, event, events_commit, field, replacing, repository, sorted};
 
 run_the_scenarios!(LocalPlace::new());
@@ -49,7 +49,7 @@ fn records(file: &str) -> Vec<Value> {
 async fn a_batch_without_rows_is_recorded_too() {
     let place = LocalPlace::new();
     let here = place.open().await;
-    let file = here.stage("a/1", EVENTS, &[]).await;
+    let file = here.write("a", EVENTS, &[]).await;
     let commit = Commit {
         files: vec![file],
         ..empty_commit(EVENTS)
@@ -59,10 +59,7 @@ async fn a_batch_without_rows_is_recorded_too() {
         .await;
     here.commit(with_items(vec![json!("c")], empty_commit(EVENTS)))
         .await;
-    assert_eq!(
-        items(&past(&here.tables, None).await),
-        [json!("a"), json!("c")]
-    );
+    assert_eq!(items(&listed(&here.tables).await), [json!("a"), json!("c")]);
     let seen = place.read_with_others("events").await;
     assert_eq!(field(&seen, "event_id"), ["1"]);
     assert_eq!(seen["history"].as_array().unwrap().len(), 3);
@@ -86,7 +83,7 @@ async fn outdated_metadata_goes_away_and_no_commit_is_forgotten() {
         21
     );
     let numbers: Vec<_> = (0..30).map(|number| json!(number)).collect();
-    assert_eq!(items(&past(&here.tables, None).await), numbers);
+    assert_eq!(items(&listed(&here.tables).await), numbers);
     let seen = place.read_with_others("events").await;
     assert_eq!(seen["history"].as_array().unwrap().len(), 30);
 }
@@ -98,26 +95,20 @@ async fn a_wrong_request_changes_nothing() {
     let head = here
         .commit(events_commit(vec![event("1", "a", 15, "x")]))
         .await;
-    let error = here
-        .tables
-        .commits_after(EVENTS, Some(&"17".try_into().unwrap()))
-        .await;
-    assert_eq!(error.unwrap_err().kind, ErrorKind::Permanent);
-    // The table does not exist.
-    let error = here
-        .tables
-        .commits_after(TableName::Signals, Some(&head))
-        .await;
-    assert_eq!(error.unwrap_err().kind, ErrorKind::Permanent);
-
-    let staged = here.stage("b/1", EVENTS, &[event("2", "b", 15, "x")]).await;
-    let missing = CommittedFile {
-        path: "staged/b/missing".try_into().unwrap(),
-        row_count: 1,
+    let good = here.write("b", EVENTS, &[event("2", "b", 15, "x")]).await;
+    let with = |file: FinishedFile| CommittedFiles {
+        files: vec![file],
+        ..good.clone()
     };
-    let miscounted = CommittedFile {
+    let missing = with(FinishedFile {
+        path: "tables/siem/events/data/missing.parquet"
+            .try_into()
+            .unwrap(),
+        ..good.files[0].clone()
+    });
+    let miscounted = CommittedFiles {
         row_count: 2,
-        ..staged.clone()
+        ..good.clone()
     };
     for (wrong, kind) in [
         (missing, ErrorKind::NotFound),
@@ -125,7 +116,7 @@ async fn a_wrong_request_changes_nothing() {
     ] {
         let commit = Commit {
             base: Some(head.clone()),
-            files: vec![staged.clone(), wrong],
+            files: vec![good.clone(), wrong],
             ..empty_commit(EVENTS)
         };
         assert_eq!(here.tables.commit(&commit).await.unwrap_err().kind, kind);

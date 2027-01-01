@@ -5,8 +5,8 @@ from RattleGenerated.Prelude use
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
 from native.List use get_elem?
 from Rattle.committing.specs use
-    Batch, Item, Message, OwnVersion, can_add, destinations, have_same_key, is_addable, item_in, item_of,
-    shares_key, stored_at
+    Batch, Item, Message, OwnVersion, are_in_table, can_add, destinations, have_same_key, is_addable, item_in, item_of,
+    is_in_table, shares_key, stored_at
 from Rattle.messages.specs use are_equal
 
 pub item_found : (messages : List Message) (index : ℕ) (message : Message)
@@ -58,6 +58,12 @@ can_add_one_more batch (first ∷ adds) last can addable apart =
     grind (can, apart, shares_more batch first adds last
       , same_key_both_ways (item_of batch.messages first) (item_of batch.messages last)
       , can_add_one_more batch adds last (grind (can)) addable (grind (apart)))
+
+pub one_more_in_table : (batch : Batch) (those : List ℕ) (last : ℕ) → are_in_table batch those ≡ true
+    → is_in_table batch last ≡ true → are_in_table batch (those ++ [ last ]) ≡ true
+one_more_in_table batch [] last _ there = grind (there)
+one_more_in_table batch (_ ∷ rest) last before there =
+    grind (before, one_more_in_table batch rest last (grind (before)) there)
 
 pub one_destination_each : (batch : Batch) (index : ℕ) (messages : List Message)
     → length (destinations batch index messages) ≡ length messages

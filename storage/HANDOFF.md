@@ -19,19 +19,17 @@
 
 ## Known limits
 
-- **The list of stored batches grows forever.** A committer reads the whole history when it starts and
-  keeps it in memory. Before old snapshots are removed, the list must be saved somewhere else.
-- **Each commit gets slower than the one before**, because Iceberg writes the whole list of snapshots again, about 0.6 KB for each.
-  Without the time of the disk a commit took 1 ms in a new table, 8 ms after 1,000 commits and 20 ms after 5,000.
-  On a disk it took 30 to 60 ms up to 5,000 commits, because every file is forced to the disk, and 44 to 138 ms after
-  10,000, when the list had 6 MB. A busy disk made it up to 160 ms. `make load-test-tables` measures this.
-- **A search for the files of a few days still reads the whole list of commits and of manifests**, but opens only the
-  manifests of these days. For 2 of 1,095 days with 4 files each it read 2.6 MB in 24 ms, and for all days 22 MB in 0.9 s.
+- **The notes about older commits never go away.** There is one for each raw file in each table, and one for each single row such
+  as a signal. At 12 MB for a raw file, 1 PB a day makes about 80 million of each kind a day.
+- **One copy of `store` publishes everything.** On this machine it adds 1,000 files in 0.1 s. On AWS the calls take longer, which nobody
+  has measured. If it is 1 s for 1,000 files, which is an estimate, 1 PB a day needs raw files of at least 12 MB.
+- **Each raw file makes a table file of its own**, at least one for each day. Merges put them together later. One merge runs at a time, at most 64 MB
+  every 10 seconds, and the value index takes 100 files every 10 seconds. A large volume needs larger files from the start.
+- **A search for the files of a few days reads the whole list of manifests**, but opens only the
+  manifests of these days. A small table has few manifests, and each can have all days. For 2 of 1,095 days with 4 files each it read 2.4 MB in
+  12 ms, and for all days 2.7 MB in 70 ms.
   A second search on the same snapshot took under 1 ms.
-- **Files that were merged stay on the disk**, because older snapshots name them. Removing old snapshots needs another
-  place for the list of stored batches.
-- **A merge gives way to every commit.** If commits come faster than a merge takes, the files of that table stay small.
-  Each table needs one quiet moment of about a second.
+- **Files that were merged or replaced stay on the disk.** Nothing deletes them yet, although the table does not list the old snapshots any more.
 - **After a crash, files stay that no table names.** Nothing removes them yet.
 - **Counts can be a little too high.** After a crash a log can be in two raw files, and each is counted.
   A replay counts its parse failures again. Events themselves are not doubled.
@@ -54,5 +52,5 @@
 | Missing | Waits for |
 | --- | --- |
 | Athena, BigQuery and their SQL translation | Test accounts (B) |
-| The removal of old snapshots | A place for the list of stored batches |
+| The removal of files that no snapshot needs | A rule for how long a reader may still use one |
 | The other tables | The stages that write them |

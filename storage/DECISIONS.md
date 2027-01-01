@@ -1,7 +1,14 @@
 # Storage: decisions
 
-- **The table itself says what it contains.** Each snapshot lists its batches, and a committer reads that
-  list before it decides. There is no second record that a crash could leave behind.
+- **The table itself says what its newest commits brought.** Each snapshot lists its batches, and a committer reads that
+  list before it decides. The table lists only 5 commits, because every commit writes the whole list again. What an older one
+  brought is in notes in the key-value store, which are written before the commit leaves the list. V47 proves that a crash
+  between the two does no harm. The notes have no end, so there is one for each raw file, about 200 bytes.
+- **Whoever has the rows writes the files, and Storage only adds them.** Many parse workers can write at once, but a table takes one
+  commit at a time. So the committer reads only the end of each file, which says how many rows it has and of which day.
+  Adding 1,000 files takes about 0.1 s on this machine, however many the table has.
+- **A finished file is checked before it comes into the table**: its folder, columns, day and number of rows. A wrong or missing one is refused,
+  and the others go in.
 - **A commit names the snapshot that it is based on.** If anything else was committed since, it fails and
   the messages are tried again. So two committers, or one that everybody thought was dead, cannot store a
   batch twice. V26 and V40 in `core/PROPERTIES.md` prove it.
@@ -14,7 +21,7 @@
   stopped before it said so. Later stages must accept repeated announcements.
 - **A message is finished only after its events are stored and announced.** `core/PROPERTIES.md` has the
   proof that this order loses nothing, and the chaos test checks that the committer keeps to it.
-- **One bad file does not hold back the others.** If a commit can never work, each batch is tried alone.
+- **One bad file does not hold back the others.** If a commit can never work, each half of its batches is tried alone, and so on.
 - **`BatchCommitted` is sent only for `events`.** The other tables' messages do not name a raw object.
 - **The failures of a raw file are committed after its events.** The committer of the events sends the `ParsedBatch` on to
   that of the failures. So both tables end with the result of the same parser, which is proved.
@@ -47,8 +54,10 @@
   `moto` ignores it, so our stand-in adds the check as AWS documents it, and a test lets eight swaps meet after all of them have
   looked at the table. Whether AWS does what it documents must be tried in a test account.
 - **DuckDB reads S3 itself**, and a query can still reach only the files of the tables, although the connection has credentials.
-- **Outdated lists of snapshots are deleted, but no snapshot is.** Each commit writes the whole list into a new file, so 1,500 commits
-  left 800 MB. The newest file has everything that the proofs of the committers rest on. Tables from before this setting keep them.
+- **Outdated lists of snapshots are deleted, and the list itself stays short.** The value index and the list of outdated copies keep
+  their newest 20 snapshots. The data files of a snapshot that is not listed any more stay for now.
+- **A merge tries again if others change the table meanwhile**, as long as the table still has all files that it merged. A file never
+  changes, so the merged one is still right. Before, a table that always changes would never have got larger files.
 
 ## Our own Iceberg library
 
@@ -68,7 +77,7 @@
   have it for other libraries.
 - **A replacement is one snapshot.** PyIceberg made two, one that deletes and one that adds.
 - **A commit writes only what the format demands**: its rows, the manifests that lose a file, the list of manifests and the metadata file.
-  The metadata file must have every snapshot, and Iceberg has no other place for them. What was read before stays in memory,
+  The metadata file has every snapshot until a commit says that the oldest may go. What was read before stays in memory,
   because no file but the pointer ever changes.
 - **Every file is safe on the disk before the swap.** PyIceberg did not wait for the disk, so a power failure could leave a pointer
   to an empty file. The wait is most of the time of a save in a short table.

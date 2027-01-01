@@ -30,8 +30,8 @@ storage_at file kind snapshot version =
 -- The step of the newest effect for message `index`, which asks for the events of raw file `file`. `seen` gives each
 -- look of the run the snapshot that it saw.
 abbrev pub storage_step : (index file : ℕ) → (seen : ℕ → ℕ) → Version → List Effect → Option Step
-storage_step index file seen version (Announced which ∷ run) =
-    cond (eqb which index) (Some (AtStorage file (step_of 3 seen run version))) None
+storage_step index file seen version (Announced heard ∷ run) =
+    cond (is_among index heard) (Some (AtStorage file (step_of 3 seen run version))) None
 storage_step _ _ _ _ _ = None
 
 -- ---- Later stages remember what they heard
@@ -77,10 +77,10 @@ heard_in_the_world (AtStorage other step ∷ world) file snapshot version (inr b
 run_was_heard : (index file : ℕ) (seen : ℕ → ℕ) (version : Version) (run : List Effect) (world : List Step)
     → IsWithin (storage_step index file seen version) run world → WasAnnounced index run
     → contains (announced_in (at_storage file world)) version ≡ true
-run_was_heard index file seen version run world within (later, earlier, run_is) =
+run_was_heard index file seen version run world within (heard, later, earlier, has, run_is) =
     heard_in_the_world world file (seen (looks earlier)) version
-      (is_in_the_world (storage_step index file seen version) run world within later earlier (Announced index)
-        (AtStorage file (step_of 3 seen earlier version)) run_is grind)
+      (is_in_the_world (storage_step index file seen version) run world within later earlier (Announced heard)
+        (AtStorage file (step_of 3 seen earlier version)) run_is (grind (has)))
 
 -- ---- Each step is allowed
 

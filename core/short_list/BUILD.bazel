@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# It has no code. It says when a table may forget its older commits.
+rattle_library(
+    name = "short_list",
+    deps = [
+        "//commit_trace:commit_protocol",
+        "//commits",
+        "//messages",
+        "//table_commits",
+        "@rattle//library/std",
+    ],
+)

@@ -4,10 +4,10 @@
 //! a confirmation may have happened or not, so nothing may count on it. The `requires` of each function
 //! says what must be known before.
 
-use crate::calls::{ANNOUNCE, COMMIT, ITEM, LOAD, LOOK, REFUSED, TABLE};
+use crate::calls::{ANNOUNCE, ANNOUNCED, COMMIT, ITEM, LOAD, LOOK, REFUSED, TABLE};
 use commits::{Version, read_version};
 use messages::{split_text, split_u8, split_u32};
-use stages::{UNUSABLE, answer_destinations, begin_call, carry_out, exchange, receive_attempts};
+use stages::{UNUSABLE, answer_destinations, begin_call, exchange, receive_attempts};
 
 /// Messages of the queue, and what is known so far. A message is named by its place in the batch.
 #[derive(Drop)]
@@ -189,20 +189,50 @@ pub fn commit(batch: &Batch, adds: &[u32]) -> bool
     }
 }
 
-/// Tells later stages that the rows of a message are in the table.
+/// Tells later stages that the rows of these messages are in the table. Returns those of which they heard.
 #[partial]
 #[unconfined]
-pub fn announce(batch: &mut Batch, message: u32) -> bool
-    requires { specs.is_in_table batch.old message ≡ true }
-    ensures { batch.new ≡ specs.after_announcing result message batch.old }
+pub fn announce(batch: &mut Batch, messages: &[u32]) -> Vec<u32>
+    requires { (specs.are_in_table batch.old messages.now ≡ true) × (length messages.now < 2 ^ 32) }
+    ensures {
+        (batch.new ≡ specs.after_announcing result batch.old) × (specs.are_in_table batch.old result ≡ true)
+    }
 {
     let mut call = begin_call(batch.request_id, ANNOUNCE);
-    call.extend_from_slice(&message.to_le_bytes());
-    let is_done = carry_out(&call);
-    if is_done {
-        batch.announced.push(message);
+    call.extend_from_slice(&(messages.len() as u32).to_le_bytes());
+    for &message in messages {
+        call.extend_from_slice(&message.to_le_bytes());
     }
-    is_done
+    let heard = match exchange(&call) {
+        Some(reply) => confirmed(batch, messages, &reply),
+        None => Vec::new(),
+    };
+    batch.announced.extend_from_slice(&heard);
+    heard
+}
+
+/// The reply has their number, and then a 1 for each message that later stages heard of, and a 0 for each other one.
+fn confirmed(batch: &Batch, messages: &[u32], reply: &[u8]) -> Vec<u32>
+    requires { specs.are_in_table batch.now messages.now ≡ true }
+    ensures { specs.are_in_table batch.now result ≡ true }
+{
+    let mut confirmed = Vec::new();
+    let Some((ANNOUNCED, bytes)) = split_u8(reply) else {
+        return confirmed;
+    };
+    let Some((_, mut answers)) = split_u32(bytes) else {
+        return confirmed;
+    };
+    for &message in messages {
+        let Some((answer, rest)) = split_u8(answers) else {
+            return confirmed;
+        };
+        if answer == 1 {
+            confirmed.push(message);
+        }
+        answers = rest;
+    }
+    confirmed
 }
 
 /// Tells the queue what to do with each message. False if the service is gone.

@@ -183,6 +183,17 @@ data "aws_iam_policy_document" "program" {
     content {
       actions   = [statement.key]
       resources = [for folder in statement.value : "${aws_s3_bucket.data.arn}/${folder}/*"]
+
+      # No file ever changes, so nobody may replace one.
+      dynamic "condition" {
+        for_each = statement.key == "s3:PutObject" ? [1] : []
+
+        content {
+          test     = "Null"
+          variable = "s3:if-none-match"
+          values   = ["false"]
+        }
+      }
     }
   }
 

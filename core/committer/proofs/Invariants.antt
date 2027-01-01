@@ -2,7 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.committing.crate.given use
-    destinations-given, newest_of_each_key-given, outside-receive_batch-given, shares_key-given
+    destinations-given, messages_in_table-given, newest_of_each_key-given, outside-confirmed-given,
+    outside-receive_batch-given, shares_key-given
 use Rattle.committing.specs as specs
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
@@ -28,6 +29,18 @@ shares_key = record {
 abbrev pub newest_of_each_key {𝓁} : newest_of_each_key-given {𝓁, _}
 newest_of_each_key = record {
   loop-message = λ now. (specs.can_add now.batch.now now.adds ≡ true) × (length now.adds ≤ now.message);
+}
+
+abbrev pub messages_in_table {𝓁} : messages_in_table-given {𝓁, _}
+messages_in_table = record {
+  loop-message = λ now. (specs.are_in_table now.batch.now now.there ≡ true) × (length now.there ≤ now.message);
+}
+
+abbrev pub outside-confirmed {𝓁} : outside-confirmed-given {𝓁, _}
+outside-confirmed = record {
+  loop-message = λ now.
+    (specs.are_in_table now.batch.now now.confirmed ≡ true)
+    × (specs.are_in_table now.batch.now now.message-iterator ≡ true);
 }
 
 abbrev pub destinations {𝓁} : destinations-given {𝓁, _}

@@ -1,18 +1,22 @@
 //! Measures what a long history costs, in tables on this machine: make load-test-tables
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use iceberg_tables::{Day, Days, TableFiles, TablePlace, TablePrograms, TableStore};
+use futures::future::join_all;
+use iceberg_tables::{
+    Day, Days, Schema, TableFiles, TablePlace, TablePrograms, TableStore, rows_from_json,
+};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{BlobPage, BlobStore};
 use siem_contracts::{BlobPath, Result, SnapshotId, SystemClock, TableName, Timestamp};
-use storage::{Commit, IcebergTables, Tables};
+use storage::{Commit, CommittedFiles, IcebergTables, RowWriter, Tables, definition};
 use tempfile::TempDir;
 
-const SAVES: [u64; 7] = [1, 250, 500, 1_000, 2_000, 5_000, 10_000];
+const SAVES: [u64; 4] = [1, 100, 500, 1_000];
 /// How often each is measured. The median counts.
 const REPETITIONS: u64 = 5;
 
@@ -21,10 +25,16 @@ const COMMITS_OF_A_DAY: i64 = 4;
 
 const DAY_MS: i64 = 86_400_000;
 
+/// As many as the committers leave.
+const LISTED_COMMITS: usize = 5;
+const FILES_OF_A_COMMIT: usize = 1_000;
+const COMMITS_OF_FILES: usize = 25;
+
 #[tokio::main]
 async fn main() {
     measure_saves(false).await;
     measure_saves(true).await;
+    measure_finished_files().await;
     measure_searches().await;
 }
 
@@ -33,25 +43,22 @@ async fn measure_saves(with_rows: bool) {
     let folder = TempDir::new().unwrap();
     let (tables, _) = open(&folder);
     println!("\nsaves with rows: {with_rows}\n saves  this one  metadata file");
-    let mut head = None;
+    let mut listed = Listed::default();
     let mut saves = 0;
     for goal in SAVES {
         while saves + 1 < goal {
-            head = Some(save(&tables, head, saves, with_rows).await);
+            save(&tables, &mut listed, saves, with_rows).await;
             saves += 1;
             if with_rows && saves % 10 == 0 {
                 tables.merge_small_files().await.unwrap();
-                head = tables
-                    .commits_after(TableName::Events, head.as_ref())
-                    .await
-                    .unwrap()
-                    .head;
+                let past = tables.listed_commits(TableName::Events).await;
+                listed.head = past.unwrap().head;
             }
         }
         let mut times = Vec::new();
         for _ in 0..REPETITIONS {
             let started = Instant::now();
-            head = Some(save(&tables, head, saves, with_rows).await);
+            save(&tables, &mut listed, saves, with_rows).await;
             times.push(started.elapsed());
             saves += 1;
         }
@@ -63,35 +70,99 @@ async fn measure_saves(with_rows: bool) {
     }
     let (fresh, _) = open(&folder);
     let started = Instant::now();
-    fresh.commits_after(TableName::Events, None).await.unwrap();
+    fresh.listed_commits(TableName::Events).await.unwrap();
     println!(
-        "a new process reads the whole history in {}",
+        "a new process reads what the table lists in {}",
         in_ms(started.elapsed())
     );
 }
 
-async fn save(
-    tables: &IcebergTables,
-    base: Option<SnapshotId>,
-    number: u64,
-    with_rows: bool,
-) -> SnapshotId {
+/// A table lists only its newest commits, as it does for the committers.
+#[derive(Default)]
+struct Listed {
+    head: Option<SnapshotId>,
+    commits: VecDeque<SnapshotId>,
+}
+
+impl Listed {
+    async fn commit(&mut self, tables: &IcebergTables, commit: Commit) {
+        let is_full = self.commits.len() == LISTED_COMMITS;
+        let commit = Commit {
+            base: self.head.take(),
+            forgotten: is_full.then(|| self.commits.pop_front()).flatten(),
+            ..commit
+        };
+        let landed = tables.commit(&commit).await.unwrap();
+        self.commits.push_back(landed.clone());
+        self.head = Some(landed);
+    }
+}
+
+fn empty_commit() -> Commit {
+    Commit {
+        table: TableName::Events,
+        base: None,
+        files: Vec::new(),
+        rows: Vec::new(),
+        replaced_raw_objects: Vec::new(),
+        items: Vec::new(),
+        forgotten: None,
+    }
+}
+
+fn item(raw_object_id: &str) -> Value {
+    json!({ "raw_object_id": raw_object_id, "promotion_seq": 1, "parser_id": "p" })
+}
+
+async fn save(tables: &IcebergTables, listed: &mut Listed, number: u64, with_rows: bool) {
     let raw_object_id = format!("{number:032x}");
     let rows = match with_rows {
         true => vec![event(&raw_object_id, 0)],
         false => Vec::new(),
     };
     let commit = Commit {
-        table: TableName::Events,
-        base,
-        files: Vec::new(),
         rows,
-        replaced_raw_objects: Vec::new(),
-        items: vec![
-            json!({ "raw_object_id": raw_object_id, "promotion_seq": 1, "announced": false }),
-        ],
+        items: vec![item(&raw_object_id)],
+        ..empty_commit()
     };
-    tables.commit(&commit).await.unwrap()
+    listed.commit(tables, commit).await;
+}
+
+/// The files are there already, as if many had written them at the same time.
+async fn measure_finished_files() {
+    let folder = TempDir::new().unwrap();
+    let (tables, _) = open(&folder);
+    let writer = RowWriter {
+        files: local_adapters::tables_in(folder.path()).unwrap().files,
+    };
+    let schema = Schema::new(&definition(TableName::Events).columns);
+    let mut listed = Listed::default();
+    println!("\ncommits of {FILES_OF_A_COMMIT} finished files\n files  this one");
+    for number in 1..=COMMITS_OF_FILES {
+        let written = (0..FILES_OF_A_COMMIT).map(async |file| {
+            let id = format!("{number}-{file}");
+            let rows = rows_from_json(&schema, &[event(&id, 0)]).unwrap();
+            let files = writer.write(TableName::Events, &id, rows).await.unwrap();
+            let committed = CommittedFiles {
+                files,
+                row_count: 1,
+            };
+            (committed, item(&id))
+        });
+        let (files, items) = join_all(written).await.into_iter().unzip();
+        let commit = Commit {
+            files,
+            items,
+            ..empty_commit()
+        };
+        let started = Instant::now();
+        listed.commit(&tables, commit).await;
+        println!(
+            "{:6}  {:>8}",
+            number * FILES_OF_A_COMMIT,
+            in_ms(started.elapsed())
+        );
+    }
 }
 
 /// A process that starts now looks for the files of two days in a table with years of events.
@@ -102,12 +173,9 @@ async fn measure_searches() {
     for number in 0..i64::from(DAYS) * COMMITS_OF_A_DAY {
         let time = number * DAY_MS / COMMITS_OF_A_DAY;
         let commit = Commit {
-            table: TableName::Events,
             base: head,
-            files: Vec::new(),
             rows: vec![event(&number.to_string(), time)],
-            replaced_raw_objects: Vec::new(),
-            items: Vec::new(),
+            ..empty_commit()
         };
         head = Some(tables.commit(&commit).await.unwrap());
     }
@@ -141,7 +209,9 @@ fn event(id: &str, unix_ms: i64) -> Value {
         "schema_version": 1, "trace_id": "t", "event_id": id, "record_id": id, "position": 0,
         "raw_object_id": id, "source_id": "syslog", "parser_id": "p", "promotion_seq": 1,
         "event_time": Timestamp::from_unix_ms(unix_ms).unwrap(), "ocsf": "{}", "unmapped": "{}",
+        "received_at": Timestamp::from_unix_ms(unix_ms).unwrap(),
         "entities": [{ "type": "ip", "value": id }],
+        "indexed_values": [{ "type": "ip", "value": id }],
     })
 }
 
@@ -199,7 +269,6 @@ fn open(folder: &TempDir) -> (IcebergTables, Arc<Mutex<Read>>) {
             root: place.files.root,
         },
     };
-    let staged = place.files.blobs.clone();
     let programs = built_programs();
     let limit = Duration::from_secs(30);
     let programs = TablePrograms {
@@ -208,7 +277,7 @@ fn open(folder: &TempDir) -> (IcebergTables, Arc<Mutex<Read>>) {
         merge: Arc::new(ProgramClient::of_decision(&programs, limit)),
     };
     let store = TableStore::new(place, programs, Arc::new(SystemClock));
-    (IcebergTables::new(store, staged), read)
+    (IcebergTables::new(store), read)
 }
 
 fn newest_metadata_bytes(folder: &TempDir) -> u64 {

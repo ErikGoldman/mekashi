@@ -10,3 +10,4 @@ pub const ANNOUNCE: u8 = 3;
 pub const ITEM: u8 = 3;
 pub const TABLE: u8 = 4;
 pub const REFUSED: u8 = 5;
+pub const ANNOUNCED: u8 = 6;

@@ -7,7 +7,7 @@ use siem_contracts::interfaces::{
     SendFailure,
 };
 use siem_contracts::{BlobPath, RawObjectStatus, Result, SnapshotId, TableName, Timestamp};
-use storage::{Commit, PastCommits, Tables};
+use storage::{Commit, ListedCommits, Tables};
 
 use super::{Journal, Note};
 use crate::record_ids_in;
@@ -20,12 +20,8 @@ pub struct Recorded<T> {
 
 #[async_trait]
 impl<T: Tables> Tables for Recorded<T> {
-    async fn commits_after(
-        &self,
-        table: TableName,
-        snapshot_id: Option<&SnapshotId>,
-    ) -> Result<PastCommits> {
-        self.inner.commits_after(table, snapshot_id).await
+    async fn listed_commits(&self, table: TableName) -> Result<ListedCommits> {
+        self.inner.listed_commits(table).await
     }
 
     async fn commit(&self, commit: &Commit) -> Result<SnapshotId> {

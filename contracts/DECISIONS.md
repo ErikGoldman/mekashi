@@ -80,7 +80,7 @@ passes. The spec's own come first, because gates 2 to 4 depend on them.
 
 | Record | Reason |
 | --- | --- |
-| `failures_path` in `ParsedBatch` | One message names both files of a raw file. The spec writes failures apart from the batch, and then the two tables can end with the results of different parsers |
+| `event_files` and `failure_files` in `ParsedBatch` | One message names all files of a raw file. They are finished files of the tables, so that whoever changes a table does not read the rows. The spec writes failures apart from the batch, and then the two tables can end with the results of different parsers |
 | `ParserTest`, and versions of `ActiveParser` | A parser must pass every older test, and people must be able to go back. Neither had a record |
 | `CostLogEntry` | `cost_log` is written by E, stored by H and read by L. Its `cost_id` names one payment, so that a repeated message adds no second row |
 | `SettingChange` and the setting records | L writes them, and F, G, J and E read them |

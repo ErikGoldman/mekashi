@@ -76,6 +76,10 @@ is_version _ _ = false
 abbrev pub is_in_table : Batch → (index : ℕ) → Bool
 is_in_table batch index = is_version (stored_at batch.table index) (item_of batch.messages index)
 
+abbrev pub are_in_table : Batch → List ℕ → Bool
+are_in_table _ [] = true
+are_in_table batch (index ∷ rest) = is_in_table batch index && are_in_table batch rest
+
 -- ---- What a step changes
 
 abbrev pub Receives : Option Batch → Type 0
@@ -94,12 +98,12 @@ abbrev pub Looks : Batch → (is_done : Bool) → Batch → Type 0
 Looks batch true after = after ≡ after_looking after.table batch
 Looks batch false after = after ≡ batch
 
-abbrev pub after_announcing : (is_done : Bool) → (index : ℕ) → Batch → Batch
-after_announcing is_done index batch = record {
+abbrev pub after_announcing : (heard : List ℕ) → Batch → Batch
+after_announcing heard batch = record {
   request_id = batch.request_id;
   messages = batch.messages;
   table = batch.table;
-  announced = cond is_done (batch.announced ++ [ index ]) batch.announced;
+  announced = batch.announced ++ heard;
 }
 
 -- ---- What the queue does with a message

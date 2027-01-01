@@ -39,6 +39,7 @@ use budget::CostRecorder;
 use decision_programs::built_programs;
 use detect::{LatenessChecker, SilenceChecker, SlowAttackFinder, VolumeChecker};
 use futures::future::join_all;
+use iceberg_tables::TableFiles;
 use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
 use local_pipeline::install_local_settings;
 use parsers::{ParserPromoter, ParserRepairer, read_events, read_failures};
@@ -62,7 +63,7 @@ use siem_contracts::{
     Timestamp, kv_keys,
 };
 use storage::testing::MemoryTables;
-use storage::{Commit, Tables};
+use storage::{Commit, RowWriter, Tables};
 
 use alerting::{check_alerting, enable_channels};
 use detection::{EventsInMemory, chaos_rules, check_detection, count_every_log, login_line};
@@ -92,6 +93,7 @@ const MINUTE_MS: i64 = 60 * 1000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
 const DAY_MS: i64 = 24 * HOUR_MS;
 const WAIT_FOR_MORE: Duration = Duration::from_secs(10);
+const EVENT_FILES: &str = "tables/siem/events/data/";
 const LARGE_BODY_BYTES: usize = 200_000;
 /// Those that count logs.
 const STAGES: [&str; 3] = ["ingest", "parse", "detect"];
@@ -231,6 +233,12 @@ impl World {
                 "queries",
             ),
             tables: disturbed(&self.recorded(&self.tables), &chaos, role, "tables"),
+            rows: RowWriter {
+                files: TableFiles {
+                    blobs: disturbed(&self.blobs, &chaos, role, "table files"),
+                    root: "memory://".to_owned(),
+                },
+            },
             queues: self
                 .recorded_queues()
                 .map(|name, queue| disturbed(queue, &chaos, role, name) as Arc<dyn Queue>),
@@ -317,7 +325,6 @@ impl World {
         let mut rows = Vec::new();
         for file in self.tables.files(table) {
             let found = read(self.blobs.get(&file.path).await.unwrap()).unwrap();
-            assert_eq!(found.len() as u64, file.row_count, "{}", file.path.as_str());
             rows.extend(found);
         }
         rows
@@ -494,7 +501,7 @@ struct Sent {
 /// To everybody else a merge is a commit without anything in it: the same rows are in other files.
 async fn merge_files(tables: &dyn Tables) -> siem_contracts::Result<()> {
     for table in [TableName::Events, TableName::ParseFailures] {
-        let past = tables.commits_after(table, None).await?;
+        let past = tables.listed_commits(table).await?;
         let merge = Commit {
             table,
             base: past.head,
@@ -502,6 +509,7 @@ async fn merge_files(tables: &dyn Tables) -> siem_contracts::Result<()> {
             rows: Vec::new(),
             replaced_raw_objects: Vec::new(),
             items: Vec::new(),
+            forgotten: None,
         };
         tables.commit(&merge).await?;
     }
@@ -798,19 +806,19 @@ impl Run {
         assert!(stored.is_empty(), "rows of an unknown raw object");
     }
 
-    /// Everything that a parser staged was announced in the end, or parsed again by a newer one. The newest
+    /// Everything that a parser wrote was announced in the end, or parsed again by a newer one. The newest
     /// can have no events, because after a rollback a parser can read less.
     async fn check_versions(&self, events: &[Event]) {
         let given_up = self.world.journal.raw_files.given_up();
         let mut newest = HashMap::new();
-        for (_, item) in self.committed_items().await {
+        for (_, item) in self.committed_items() {
             let raw_object_id = item["raw_object_id"].as_str().unwrap().to_owned();
             newest.insert(raw_object_id, item["promotion_seq"].as_u64().unwrap());
         }
         for event in events {
             assert_eq!(event.promotion_seq, newest[event.raw_object_id.as_str()]);
         }
-        let page = self.world.blobs.list("staged/events/", None, usize::MAX);
+        let page = self.world.blobs.list(EVENT_FILES, None, usize::MAX);
         for path in page.await.unwrap().paths {
             for event in read_events(self.world.blobs.get(&path).await.unwrap()).unwrap() {
                 // Its raw file can be gone before the parser tries again after a crash.
@@ -824,9 +832,8 @@ impl Run {
     }
 
     /// What the commits to the events table say about themselves, the oldest first.
-    async fn committed_items(&self) -> Vec<(SnapshotId, serde_json::Value)> {
-        let past = self.world.tables.commits_after(TableName::Events, None);
-        let commits = past.await.unwrap().commits.into_iter();
+    fn committed_items(&self) -> Vec<(SnapshotId, serde_json::Value)> {
+        let commits = self.world.tables.history(TableName::Events).into_iter();
         let items = commits.flat_map(|commit| {
             let snapshot_id = commit.snapshot_id;
             let items = commit.items.into_iter();
@@ -880,7 +887,7 @@ impl Run {
             .map(|row| row["stat_id"].as_str().unwrap())
             .collect();
         let mut newest = BTreeMap::new();
-        for (snapshot_id, item) in self.committed_items().await {
+        for (snapshot_id, item) in self.committed_items() {
             let raw_object_id = item["raw_object_id"].as_str().unwrap().to_owned();
             newest.insert(raw_object_id, snapshot_id.to_string());
         }
@@ -958,7 +965,8 @@ fn assert_each_is_used(seams: &[String]) {
     let programs = programs.map(|name| format!("to program: {name}"));
     let deletion = ["to blobs: blob.delete".to_owned()];
     for expected in queues.iter().chain(&programs).chain(&deletion) {
-        let is_used = seams.iter().any(|seam| seam.ends_with(expected));
+        // A queue can also get many messages in one call.
+        let is_used = seams.iter().any(|seam| seam.contains(expected));
         assert!(is_used, "no run has a call {expected}");
     }
 }

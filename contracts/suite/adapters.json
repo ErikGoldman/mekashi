@@ -49,7 +49,7 @@
       {"op": "blob.put_new", "args": {"path": "tmp/a/1", "data": "x"}},
       {"op": "blob.list", "args": {"prefix": "raw/a/", "limit": 1}, "returns": ["raw/a/1", "raw/a/2"]},
       {"op": "blob.list", "args": {"prefix": "raw/", "limit": 3}, "returns": ["raw/a/1", "raw/a/2", "raw/ab/9", "raw/b/3"]},
-      {"op": "blob.list", "args": {"prefix": "staged/", "limit": 3}, "returns": []}
+      {"op": "blob.list", "args": {"prefix": "tables/", "limit": 3}, "returns": []}
     ]
   },
   {

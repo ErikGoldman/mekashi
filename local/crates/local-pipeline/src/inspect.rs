@@ -8,7 +8,7 @@ use console::{channels, who_has};
 use detect::{slow_attacks, volume_changes, watched_senders};
 use local_adapters::{LocalQueue, QueueCounts, StoredMessage};
 use model_gateway::{assignments, models};
-use parsers::{StagedFileError, read_events, read_failures};
+use parsers::{RowsError, read_events, read_failures};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -17,9 +17,9 @@ use siem_contracts::interfaces::{BlobStore, Kv, KvKey, KvRecord};
 use siem_contracts::raw_object::{RawRecord, decompress};
 use siem_contracts::testing::unpack;
 use siem_contracts::{
-    Alert, AlertChannel, BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, GroupModelResult, Id,
-    InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus, Result, Signal,
-    Stage, StageStat, kv_keys,
+    Alert, AlertChannel, BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, FinishedFile,
+    GroupModelResult, Id, InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus,
+    Result, Signal, Stage, StageStat, kv_keys,
 };
 
 use crate::LocalPipeline;
@@ -355,25 +355,28 @@ impl Inspector {
     async fn parse_results(&self, reference: &RawObjectRef) -> Result<ParseResults> {
         let batches = self.parsed_batches().await?;
         let batch = batches.get(&reference.raw_object_id);
-        let events_path = batch.map(|it| &it.staged_path);
-        let failures_path = batch.map(|it| &it.failures_path);
+        let events = batch.map_or(&[][..], |it| &it.event_files);
+        let failures = batch.map_or(&[][..], |it| &it.failure_files);
         Ok(ParseResults {
-            events: self.staged(events_path, read_events).await?,
-            failures: self.staged(failures_path, read_failures).await?,
+            events: self.finished(events, read_events).await?,
+            failures: self.finished(failures, read_failures).await?,
             made_by: batch.map(|it| it.promotion_seq),
         })
     }
 
-    async fn staged<T>(
+    async fn finished<T>(
         &self,
-        path: Option<&BlobPath>,
-        read: fn(Vec<u8>) -> std::result::Result<Vec<T>, StagedFileError>,
+        files: &[FinishedFile],
+        read: fn(Vec<u8>) -> std::result::Result<Vec<T>, RowsError>,
     ) -> Result<Vec<T>> {
-        let Some(path) = path else {
-            return Ok(Vec::new());
-        };
-        read(self.pipeline.blobs.get(path).await?)
-            .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))
+        let mut rows = Vec::new();
+        for file in files {
+            let file = self.pipeline.rows.files.blobs.get(&file.path).await?;
+            let of_file = read(file)
+                .map_err(|error| InterfaceError::new(ErrorKind::Permanent, error.to_string()))?;
+            rows.extend(of_file);
+        }
+        Ok(rows)
     }
 
     async fn parsed_batches(&self) -> Result<HashMap<Id, ParsedBatch>> {

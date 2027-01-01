@@ -11,11 +11,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
 use iceberg_tables::{Days, TablePlace, TablePrograms, TableStore, rows_from_json};
-use parquet::arrow::ArrowWriter;
 use serde_json::{Value, json};
-use siem_contracts::interfaces::BlobStore;
-use siem_contracts::{BlobPath, SnapshotId, SystemClock, TableName};
-use storage::{Commit, CommittedFile, IcebergTables, Tables, definition};
+use siem_contracts::{SnapshotId, SystemClock, TableName};
+use storage::{Commit, CommittedFiles, IcebergTables, RowWriter, Tables, definition};
 use tokio::process::Command;
 
 const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -25,19 +23,17 @@ const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
 pub trait Place: Sync {
     async fn tables(&self) -> TablePlace;
 
-    /// For the staged files.
-    fn blobs(&self) -> Arc<dyn BlobStore>;
-
     /// Tells `iceberg-checker` where the tables are.
     fn show_to(&self, checker: &mut Command);
 
     /// Knows nothing of what others did here before.
     async fn open(&self) -> TestTables {
-        let store = TableStore::new(self.tables().await, programs(), Arc::new(SystemClock));
-        let blobs = self.blobs();
+        let place = self.tables().await;
+        let files = place.files.clone();
+        let store = TableStore::new(place, programs(), Arc::new(SystemClock));
         TestTables {
-            tables: Arc::new(IcebergTables::new(store, blobs.clone())),
-            blobs,
+            tables: Arc::new(IcebergTables::new(store)),
+            rows: RowWriter { files },
         }
     }
 
@@ -90,12 +86,12 @@ pub fn programs() -> TablePrograms {
 
 pub struct TestTables {
     pub tables: Arc<IcebergTables>,
-    blobs: Arc<dyn BlobStore>,
+    rows: RowWriter,
 }
 
 impl TestTables {
     pub async fn head(&self, table: TableName) -> Option<SnapshotId> {
-        self.tables.commits_after(table, None).await.unwrap().head
+        self.tables.listed_commits(table).await.unwrap().head
     }
 
     /// On top of what is there.
@@ -107,19 +103,14 @@ impl TestTables {
             .unwrap()
     }
 
-    /// Writes a file as a stage does.
-    pub async fn stage(&self, name: &str, table: TableName, rows: &[Value]) -> CommittedFile {
+    /// Writes files as a stage does.
+    pub async fn write(&self, name: &str, table: TableName, rows: &[Value]) -> CommittedFiles {
         let schema = iceberg_tables::Schema::new(&definition(table).columns);
         let rows = rows_from_json(&schema, rows).unwrap();
-        let mut file = Vec::new();
-        let mut writer = ArrowWriter::try_new(&mut file, rows.schema(), None).unwrap();
-        writer.write(&rows).unwrap();
-        writer.close().unwrap();
-        let path = BlobPath::try_from(format!("staged/{name}")).unwrap();
-        self.blobs.put_new(&path, &file).await.unwrap();
-        CommittedFile {
-            path,
-            row_count: rows.num_rows() as u64,
+        let row_count = rows.num_rows() as u64;
+        CommittedFiles {
+            files: self.rows.write(table, name, rows).await.unwrap(),
+            row_count,
         }
     }
 
@@ -137,6 +128,7 @@ pub fn empty_commit(table: TableName) -> Commit {
         rows: Vec::new(),
         replaced_raw_objects: Vec::new(),
         items: Vec::new(),
+        forgotten: None,
     }
 }
 

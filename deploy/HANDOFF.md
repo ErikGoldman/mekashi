@@ -39,13 +39,13 @@ It has never run on AWS itself, and nobody has built the container yet, because 
 | --- | --- |
 | The console with a sign-in | Nobody can add an alert channel or a model on AWS, or look at a case. Alerts become dead letters after 20 tries. A person must decide how people sign in |
 | A first run in a test account | See below |
-| More than one copy of `store` and `detect` | They are the limit under load: a table takes one commit at a time, and counting rules read their window again and again |
+| More than one copy of `store` | A table takes one commit at a time, so one copy adds what all parse workers wrote. How much it can add on AWS is not measured |
 | Google Cloud | Nothing exists |
 
 ## What the stand-in cannot show
 
 - Whether AWS accepts all of it. It checks which queue, table, file and secret a role may use, but no conditions. So nothing tests
-  that `receive` can only look up sources.
+  that `receive` can only look up sources, or that nobody can replace a file.
 - The rights that only an alert channel or a model needs: the secrets, and most of what `think` does.
 - Whether a container starts, passes its health check, and reaches the registry.
 - Whether the alarms fire.

@@ -612,6 +612,16 @@ export interface ExpectedSender {
   is_retired: boolean;
 }
 /**
+ * A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
+ */
+export interface FinishedFile {
+  /**
+   * Below the root of the storage of the tables.
+   */
+  path: BlobPath;
+  bytes: number;
+}
+/**
  * Fields copied into entities. A source's list replaces the global list.
  */
 export interface GroupFieldsSetting {
@@ -776,7 +786,7 @@ export interface ParseFailure {
   state: ParseFailureState;
 }
 /**
- * What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
+ * What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
  */
 export interface ParsedBatch {
   schema_version: SchemaVersion;
@@ -790,10 +800,10 @@ export interface ParsedBatch {
    */
   promotion_seq: number;
   /**
-   * The events.
+   * One for each day, so none if there are no events.
    */
-  staged_path: BlobPath;
-  failures_path: BlobPath;
+  event_files: FinishedFile[];
+  failure_files: FinishedFile[];
   event_count: number;
   failure_count: number;
   /**

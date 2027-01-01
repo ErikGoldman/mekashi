@@ -219,8 +219,8 @@ pub enum CommittingCall {
     /// Puts the rows of these messages into the table in one step, in place of those that their keys have.
     /// It must fail if the table has changed since the last look.
     Commit { messages: Vec<u32> } = committing::COMMIT,
-    /// Tells later stages that the rows of a message are in the table.
-    Announce { message: u32 } = committing::ANNOUNCE,
+    /// Tells later stages that the rows of these messages are in the table.
+    Announce { messages: Vec<u32> } = committing::ANNOUNCE,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
@@ -242,6 +242,8 @@ pub enum CommittingReply {
     Table(Vec<Option<ParserVersion>>) = committing::TABLE,
     /// For `Commit`: it can never work, maybe because of only one of the messages.
     Refused = committing::REFUSED,
+    /// For `Announce`: whether later stages heard of each of these messages.
+    Announced(Vec<bool>) = committing::ANNOUNCED,
 }
 
 /// V27. Turns matches of the detection rules into signals and alerts. If the program fails, every message is

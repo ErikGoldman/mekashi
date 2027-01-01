@@ -682,7 +682,7 @@ async fn what_the_new_parser_cannot_read_during_the_repair_still_waits() {
 async fn a_raw_file_that_was_read_by_an_outdated_parser_is_read_again() {
     let mut repair = Repair::new().await;
     let stores = Arc::get_mut(&mut repair.stores).unwrap();
-    stores.worker.blobs = Arc::new(PromotesMeanwhile {
+    stores.worker.rows.files.blobs = Arc::new(PromotesMeanwhile {
         inner: stores.blobs.clone(),
         kv: stores.kv.clone(),
         is_done: AtomicBool::new(false),

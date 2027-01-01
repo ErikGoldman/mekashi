@@ -43,7 +43,7 @@ class AutomaticFrom(StrEnum):
 type BlobPath = Annotated[
     str,
     Field(
-        pattern='^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$'
+        pattern='^(inbox|raw|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$'
     ),
 ]
 """
@@ -161,6 +161,18 @@ type FieldPath = Annotated[str, Field(pattern='^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+
 """
 Dotted path into the event's ocsf object, such as src_endpoint.ip. A path starting with unmapped. reads the unmapped object.
 """
+
+
+class FinishedFile(ContractModel):
+    """
+    A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
+    """
+
+    path: BlobPath
+    """
+    Below the root of the storage of the tables.
+    """
+    bytes: Annotated[int, Field(ge=0)]
 
 
 class GroupField(ContractModel):
@@ -1321,7 +1333,7 @@ class ModelRequest(ContractModel):
 
 class ParsedBatch(ContractModel):
     """
-    What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
+    What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
     """
 
     schema_version: SchemaVersion
@@ -1334,11 +1346,11 @@ class ParsedBatch(ContractModel):
     """
     Increases with every parser promotion or rollback. The highest value wins.
     """
-    staged_path: BlobPath
+    event_files: list[FinishedFile]
     """
-    The events.
+    One for each day, so none if there are no events.
     """
-    failures_path: BlobPath
+    failure_files: list[FinishedFile]
     event_count: Annotated[int, Field(ge=0)]
     failure_count: Annotated[int, Field(ge=0)]
     record_states: RecordStates

@@ -6,16 +6,18 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use parsers::{CompiledParsers, ParseWorker, RecordMarker, read_events, read_failures};
+use iceberg_tables::TableFiles;
+use parsers::{CompiledParsers, ParseWorker, RecordMarker, RowsError, read_events, read_failures};
 use serde::de::DeserializeOwned;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
 use siem_contracts::raw_object::{RawRecord, compress};
 use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, pack};
 use siem_contracts::{
-    ActiveParser, EnvelopeHeader, Event, IndexTypesSetting, ParseFailure, ParsedBatch,
-    RawObjectRef, RawObjectStatus, StageStat, Timestamp, kv_keys,
+    ActiveParser, EnvelopeHeader, Event, FinishedFile, IndexTypesSetting, ParseFailure,
+    ParsedBatch, RawObjectRef, RawObjectStatus, StageStat, Timestamp, kv_keys,
 };
+use storage::RowWriter;
 
 use crate::sandbox::sandbox;
 
@@ -99,6 +101,12 @@ impl Stores {
             worker: ParseWorker {
                 kv: kv.clone(),
                 blobs: blobs.clone(),
+                rows: RowWriter {
+                    files: TableFiles {
+                        blobs: blobs.clone(),
+                        root: "memory://".to_owned(),
+                    },
+                },
                 parsed: parsed.clone(),
                 stats: stats.clone(),
                 marker: RecordMarker {
@@ -211,14 +219,12 @@ impl Stores {
         let mut events = Vec::new();
         let mut failures = Vec::new();
         for batch in &batches {
-            let file = self.read(&batch.staged_path).await;
-            let in_file = read_events(file).unwrap();
-            assert_eq!(in_file.len() as u64, batch.event_count);
-            events.extend(in_file);
-            let file = self.read(&batch.failures_path).await;
-            let in_file = read_failures(file).unwrap();
-            assert_eq!(in_file.len() as u64, batch.failure_count);
-            failures.extend(in_file);
+            let of_batch = self.read(&batch.event_files, read_events).await;
+            assert_eq!(of_batch.len() as u64, batch.event_count);
+            events.extend(of_batch);
+            let of_batch = self.read(&batch.failure_files, read_failures).await;
+            assert_eq!(of_batch.len() as u64, batch.failure_count);
+            failures.extend(of_batch);
         }
         Output {
             batches,
@@ -228,12 +234,22 @@ impl Stores {
         }
     }
 
-    async fn read(&self, path: &siem_contracts::BlobPath) -> Vec<u8> {
-        loop {
-            if let Ok(file) = self.blobs.get(path).await {
-                return file;
-            }
+    async fn read<T>(
+        &self,
+        files: &[FinishedFile],
+        read: fn(Vec<u8>) -> Result<Vec<T>, RowsError>,
+    ) -> Vec<T> {
+        let mut rows = Vec::new();
+        for file in files {
+            let data = loop {
+                if let Ok(data) = self.blobs.get(&file.path).await {
+                    break data;
+                }
+            };
+            assert_eq!(data.len() as u64, file.bytes);
+            rows.extend(read(data).unwrap());
         }
+        rows
     }
 }
 

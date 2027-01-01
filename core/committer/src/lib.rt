@@ -30,24 +30,15 @@ pub fn run() {
     }
 }
 
-/// All in one commit, because each one takes long. One message that can never be committed, for example
-/// because its file is damaged, must not hold back the others. That can also be an older version with the
-/// same key, which the first commit leaves out.
+/// Looks once more at the end, because only a look tells what the table has now.
 #[partial]
 #[unconfined]
 fn commit_all(batch: &mut Batch) {
-    if !asks_for_rows(batch) || !look(batch) {
-        return;
+    if asks_for_rows(batch) {
+        let count = batch.messages().len() as u32;
+        commit_some(batch, 0, count);
+        look(batch);
     }
-    let adds = newest_of_each_key(batch);
-    if adds.len() == 0 {
-        return;
-    }
-    let is_refused = commit(batch, &adds);
-    if is_refused && batch.messages().len() > 1 {
-        commit_one_by_one(batch);
-    }
-    look(batch);
 }
 
 fn asks_for_rows(batch: &Batch) -> bool {
@@ -59,13 +50,24 @@ fn asks_for_rows(batch: &Batch) -> bool {
     false
 }
 
+/// All in one commit, because each one takes long. One message that can never be committed, for example
+/// because its file is damaged, must not hold back the others. So each half is tried alone then, until that
+/// message is on its own.
 #[partial]
 #[unconfined]
-fn commit_one_by_one(batch: &mut Batch) {
-    for message in 0..batch.messages().len() as u32 {
-        if look(batch) && is_addable(batch, message) {
-            commit(batch, &[message]);
-        }
+fn commit_some(batch: &mut Batch, start: u32, end: u32) {
+    if !look(batch) {
+        return;
+    }
+    let adds = newest_of_each_key(batch, start, end);
+    if adds.len() == 0 {
+        return;
+    }
+    let is_refused = commit(batch, &adds);
+    if is_refused && start < end && end - start > 1 {
+        let middle = start + (end - start) / 2;
+        commit_some(batch, start, middle);
+        commit_some(batch, middle, end);
     }
 }
 
@@ -74,20 +76,35 @@ fn commit_one_by_one(batch: &mut Batch) {
 #[partial]
 #[unconfined]
 fn announce_all(batch: &mut Batch) {
-    for message in 0..batch.messages().len() as u32 {
-        if is_in_table(batch, message) {
-            announce(batch, message);
-        }
+    let there = messages_in_table(batch);
+    if there.len() > 0 {
+        announce(batch, &there);
     }
 }
 
-/// The messages to commit. A batch can have a key several times, and only its newest version is worth it.
-fn newest_of_each_key(batch: &Batch) -> Vec<u32>
+fn messages_in_table(batch: &Batch) -> Vec<u32>
+    ensures { (specs.are_in_table batch.now result ≡ true) × (length result < 2 ^ 32) }
+{
+    let mut there = Vec::new();
+    for message in 0..batch.messages().len() as u32 {
+        if is_in_table(batch, message) {
+            there.push(message);
+        }
+    }
+    there
+}
+
+/// The messages to commit, of those from `start` to right before `end`. They can have a key several times, and only its
+/// newest version is worth it.
+fn newest_of_each_key(batch: &Batch, start: u32, end: u32) -> Vec<u32>
     ensures { (specs.can_add batch.now result ≡ true) × (length result < 2 ^ 32) }
 {
     let mut adds = Vec::new();
-    for message in 0..batch.messages().len() as u32 {
-        if is_addable(batch, message) && !is_outdone(batch, message) && !shares_key(batch, message, &adds) {
+    for message in start..end {
+        if is_addable(batch, message)
+            && !is_outdone(batch, message, start, end)
+            && !shares_key(batch, message, &adds)
+        {
             adds.push(message);
         }
     }
@@ -104,13 +121,13 @@ fn is_addable(batch: &Batch, message: u32) -> bool
     }
 }
 
-/// Whether another message has a newer version for the same key.
-fn is_outdone(batch: &Batch, message: u32) -> bool {
+/// Whether another of these messages has a newer version for the same key.
+fn is_outdone(batch: &Batch, message: u32, start: u32, end: u32) -> bool {
     let Some(item) = item(batch, message) else {
         return false;
     };
-    for other in batch.messages() {
-        if let Content::Loaded(other) = &other.content {
+    for index in start..end {
+        if let Some(other) = self::item(batch, index) {
             if other.version.promotion_seq > item.version.promotion_seq && are_equal(&other.key, &item.key) {
                 return true;
             }

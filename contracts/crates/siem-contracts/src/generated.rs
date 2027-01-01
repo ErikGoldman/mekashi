@@ -280,14 +280,14 @@ impl ::std::convert::TryFrom<&str> for BlobPath {
         static PATTERN: ::std::sync::LazyLock<::regress::Regex> =
             ::std::sync::LazyLock::new(|| {
                 ::regress::Regex::with_flags(
-                    "^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$",
+                    "^(inbox|raw|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$",
                     "u",
                 )
                 .unwrap()
             });
         if PATTERN.find(value).is_none() {
             return Err(
-                "doesn't match pattern \"^(inbox|raw|staged|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$\""
+                "doesn't match pattern \"^(inbox|raw|tables|reports|tmp)/[A-Za-z0-9_=.-]+(/[A-Za-z0-9_=.-]+)*$\""
                     .into(),
             );
         }
@@ -943,6 +943,15 @@ impl<'de> ::serde::Deserialize<'de> for FieldPath {
             })
     }
 }
+///A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct FinishedFile {
+    pub bytes: u64,
+    ///Below the root of the storage of the tables.
+    pub path: BlobPath,
+}
 ///`GroupField`
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
@@ -1515,12 +1524,14 @@ impl ::std::str::FromStr for ParseFailureState {
         }
     }
 }
-///What one version of a parser made of one raw object, staged for commit to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
+///What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct ParsedBatch {
     pub event_count: u64,
+    ///One for each day, so none if there are no events.
+    pub event_files: ::std::vec::Vec<FinishedFile>,
     ///From the first event to right after the last one. Absent if there are no events.
     #[serde(
         default,
@@ -1529,7 +1540,7 @@ pub struct ParsedBatch {
     )]
     pub event_times: ::std::option::Option<TimeWindow>,
     pub failure_count: u64,
-    pub failures_path: BlobPath,
+    pub failure_files: ::std::vec::Vec<FinishedFile>,
     ///True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
     #[serde(
         default,
@@ -1546,8 +1557,6 @@ pub struct ParsedBatch {
     pub record_states: RecordStates,
     pub schema_version: SchemaVersion,
     pub source_id: SourceId,
-    ///The events.
-    pub staged_path: BlobPath,
     pub trace_id: TraceId,
 }
 ///Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.

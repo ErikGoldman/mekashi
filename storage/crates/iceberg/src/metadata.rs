@@ -1,5 +1,5 @@
-//! The metadata file of a table. Each change writes a new one, and it has every snapshot of the table, because the
-//! format has no other place for them.
+//! The metadata file of a table. Each change writes a new one. It lists the snapshots of the table, because the format has
+//! no other place for them, so somebody has to let the oldest go.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -174,6 +174,17 @@ impl Metadata {
                 self.location
             ))),
         }
+    }
+
+    /// The same table without the snapshot `last` and all before it. Nothing happens if it is gone already.
+    pub fn without_snapshots_until(&self, last: i64) -> Self {
+        let mut next = self.clone();
+        if let Some(position) = next.snapshots.iter().position(|it| it.snapshot_id == last) {
+            next.snapshots.drain(..=position);
+        }
+        let is_listed = |id| next.snapshots.iter().any(|it| it.snapshot_id == id);
+        next.snapshot_log.retain(|it| is_listed(it.snapshot_id));
+        next
     }
 
     /// The same table with one more snapshot. `left` is the metadata file that the table has now. Returns also the

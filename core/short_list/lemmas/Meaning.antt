@@ -1,0 +1,317 @@
+-- A look at the list and the notes gives what the table had at one moment, from the look at the list on.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use lengths
+from std.List use append-nil
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.commit_protocol.specs use newest, plan, seen_at
+from Rattle.short_list.specs use
+    Commit, Committed, Follows, HasNote, IsAllowed, Noted, Step, Version, WasAdded, commits, count_listed, looked, next,
+    note, or_newer, start, version_in
+from Rattle.table_commits.specs use added_for, history, or_as_before
+
+-- ---- What a table has for a raw file
+
+last_of : (past : List (Option Version)) (last : Option Version) → newest (past ++ [ last ]) ≡ last
+last_of [] last = refl
+last_of (first ∷ []) last = refl
+last_of (first ∷ (second ∷ rest)) last = grind (last_of (second ∷ rest) last, lengths)
+
+same_as_history : (raw_file : ℕ) (all : List Commit) → version_in raw_file all ≡ newest (history raw_file all)
+same_as_history raw_file [] = refl
+same_as_history raw_file (commit ∷ older) =
+    ap (or_as_before (added_for raw_file commit.1)) (same_as_history raw_file older)
+    ∙ sym (last_of (history raw_file older) _)
+
+in_two_parts : (raw_file : ℕ) (count : ℕ) (all : List Commit)
+    → version_in raw_file all ≡ or_as_before (version_in raw_file (take count all)) (version_in raw_file (drop count all))
+in_two_parts raw_file zero all = grind
+in_two_parts raw_file (suc count) [] = refl
+in_two_parts raw_file (suc count) (commit ∷ older) =
+    by_added (added_for raw_file commit.1) refl (in_two_parts raw_file count older)
+  where
+    by_added : (added : Option Version) → added_for raw_file commit.1 ≡ added
+        → version_in raw_file older
+          ≡ or_as_before (version_in raw_file (take count older)) (version_in raw_file (drop count older))
+        → version_in raw_file (commit ∷ older)
+          ≡ or_as_before (version_in raw_file (take (suc count) (commit ∷ older)))
+              (version_in raw_file (drop (suc count) (commit ∷ older)))
+    by_added None is before = grind (is, before)
+    by_added (Some _) is before = grind (is)
+
+was_added : (raw_file : ℕ) (all : List Commit) (version : Version) → version_in raw_file all ≡ Some version
+    → WasAdded raw_file version all
+was_added raw_file [] version none = absurd (grind (none))
+was_added raw_file (commit ∷ older) version is = by_added (added_for raw_file commit.1) refl (was_added raw_file older version)
+  where
+    by_added : (added : Option Version) → added_for raw_file commit.1 ≡ added
+        → (version_in raw_file older ≡ Some version → WasAdded raw_file version older)
+        → WasAdded raw_file version (commit ∷ older)
+    by_added None none before = inr (before (grind (none, is)))
+    by_added (Some it) some _ = inl (grind (some, is))
+
+-- ---- What always holds
+
+-- The table has this version or a newer one. Two of one number are the same.
+abbrev IsAtMost : Version → Option Version → Type 0
+IsAtMost _ None = ⊥
+IsAtMost version (Some now) =
+    (version.promotion_seq < now.promotion_seq) ⊎ (version ≡ now)
+
+abbrev NeverGoesBack : (past : List Step) → Type 0
+NeverGoesBack past = (raw_file : ℕ) (version : Version) → WasAdded raw_file version (commits past)
+    → IsAtMost version (version_in raw_file (commits past))
+
+never_goes_back : (past : List Step) → Follows past → NeverGoesBack past
+never_goes_back _ start raw_file version none = absurd none
+never_goes_back _ (next past (Noted _ _) before _) raw_file version added = never_goes_back past before raw_file version added
+never_goes_back _ (next past (Committed commit listed) before (is_newer, _)) raw_file version added =
+    by_added (added_for raw_file commit.1) refl added (never_goes_back past before raw_file version)
+  where
+    all : List Commit
+    all = commit ∷ commits past
+    than_before : (now : Version) → added_for raw_file commit.1 ≡ Some now → (was : Option Version)
+        → version_in raw_file (commits past) ≡ was → IsAtMost version was → IsAtMost version (Some now)
+    than_before now is None _ wrong = absurd wrong
+    than_before now is (Some was) was_is at_most =
+        let more : was.promotion_seq < now.promotion_seq
+          = grind (is_newer raw_file now is, same_as_history raw_file (commits past), was_is) in
+        elim at_most [ inl less ↦ inl (omega (less, more)) | inr same ↦ inl (grind (same, more)) ]
+    by_added : (new : Option Version) → added_for raw_file commit.1 ≡ new → WasAdded raw_file version all
+        → (WasAdded raw_file version (commits past) → IsAtMost version (version_in raw_file (commits past)))
+        → IsAtMost version (version_in raw_file all)
+    by_added None none (inl it) _ = absurd (grind (none, it))
+    by_added None none (inr older) earlier =
+        subst (IsAtMost version) (sym (ap (λ it. or_as_before it (version_in raw_file (commits past))) none))
+          (earlier older)
+    by_added (Some now) is (inl it) _ =
+        subst (IsAtMost version) (sym (ap (λ it. or_as_before it (version_in raw_file (commits past))) is))
+          (inr (grind (is, it)))
+    by_added (Some now) is (inr older) earlier =
+        subst (IsAtMost version) (sym (ap (λ it. or_as_before it (version_in raw_file (commits past))) is))
+          (than_before now is _ refl (earlier older))
+
+-- A note says only what the table had.
+abbrev IsTrue : (raw_file : ℕ) → List Commit → (noted : Option Version) → Type 0
+IsTrue _ _ None = ⊤
+IsTrue raw_file all (Some noted) = WasAdded raw_file noted all
+
+notes_are_true : (past : List Step) → Follows past → (raw_file : ℕ) → IsTrue raw_file (commits past) (note raw_file past)
+notes_are_true _ start raw_file = tt
+notes_are_true _ (next past (Committed commit listed) before _) raw_file =
+    by_note (note raw_file past) (notes_are_true past before raw_file)
+  where
+    by_note : (noted : Option Version) → IsTrue raw_file (commits past) noted
+        → IsTrue raw_file (commit ∷ commits past) noted
+    by_note None _ = tt
+    by_note (Some _) was = inr was
+notes_are_true _ (next past (Noted other version) before added) raw_file =
+    by_file (eqb other raw_file) refl (note raw_file past) refl (notes_are_true past before raw_file)
+  where
+    after : Option Version
+    after = note raw_file (Noted other version ∷ past)
+    by_age : (noted : Version) → eqb other raw_file ≡ true → note raw_file past ≡ Some noted → (is_older : Bool)
+        → ltb noted.promotion_seq version.promotion_seq ≡ is_older → WasAdded raw_file noted (commits past)
+        → IsTrue raw_file (commits past) after
+    by_age noted is noted_is true older _ =
+        let same : other ≡ raw_file = grind (is) in
+        let new : Some version ≡ after = grind (is, noted_is, older) in
+        subst (IsTrue raw_file (commits past)) new (subst (λ it. WasAdded it version (commits past)) same added)
+    by_age noted is noted_is false newer was =
+        let old : Some noted ≡ after = grind (is, noted_is, newer) in subst (IsTrue raw_file (commits past)) old was
+    by_file : (is_it : Bool) → eqb other raw_file ≡ is_it → (noted : Option Version) → note raw_file past ≡ noted
+        → IsTrue raw_file (commits past) noted → IsTrue raw_file (commits past) after
+    by_file false is noted noted_is was =
+        let old : noted ≡ after = grind (is, noted_is) in subst (IsTrue raw_file (commits past)) old was
+    by_file true is None noted_is _ =
+        let same : other ≡ raw_file = grind (is) in
+        let new : Some version ≡ after = grind (is, noted_is) in
+        subst (IsTrue raw_file (commits past)) new (subst (λ it. WasAdded it version (commits past)) same added)
+    by_file true is (Some noted) noted_is was = by_age noted is noted_is _ refl was
+
+note_grows : (step : Step) (past : List Step) (raw_file : ℕ) (version : Version) → HasNote raw_file version past
+    → HasNote raw_file version (step ∷ past)
+note_grows (Committed _ _) past raw_file version has = has
+note_grows (Noted other new) past raw_file version (noted, is, less) = by_file (eqb other raw_file) refl
+  where
+    by_file : (is_it : Bool) → eqb other raw_file ≡ is_it → HasNote raw_file version (Noted other new ∷ past)
+    by_file false differs = (noted, grind (differs, is), less)
+    by_file true same = (or_newer (Some noted) new, grind (same, is), grind (less))
+
+older_ones_have_notes : (past : List Step) → Follows past → (raw_file : ℕ) (version : Version)
+    → WasAdded raw_file version (drop (count_listed past) (commits past)) → HasNote raw_file version past
+older_ones_have_notes _ start raw_file version none = absurd none
+older_ones_have_notes _ (next past (Committed commit listed) before (_, noted)) raw_file version added =
+    noted raw_file version added
+older_ones_have_notes _ (next past (Noted other new) before _) raw_file version added =
+    note_grows (Noted other new) past raw_file version (older_ones_have_notes past before raw_file version added)
+
+-- ---- A look
+
+-- If the list has nothing, the note says what the table has.
+note_is_right : (past : List Step) → Follows past → (raw_file : ℕ)
+    → version_in raw_file (take (count_listed past) (commits past)) ≡ None
+    → note raw_file past ≡ version_in raw_file (commits past)
+note_is_right past so raw_file nothing =
+    by_table (version_in raw_file (commits past)) refl (note raw_file past) refl (notes_are_true past so raw_file)
+  where
+    older : List Commit
+    older = drop (count_listed past) (commits past)
+    unlisted : version_in raw_file (commits past) ≡ version_in raw_file older
+    unlisted = grind (in_two_parts raw_file (count_listed past) (commits past), nothing)
+    both : (now noted : Version) → version_in raw_file (commits past) ≡ Some now → note raw_file past ≡ Some noted
+        → HasNote raw_file now past → IsAtMost noted (Some now) → noted ≡ now
+    both now noted now_is noted_is (found, found_is, less) (inl fewer) =
+        absurd (grind (less, fewer, found_is, noted_is))
+    both now noted _ _ _ (inr same) = same
+    by_table : (now : Option Version) → version_in raw_file (commits past) ≡ now → (noted : Option Version)
+        → note raw_file past ≡ noted → IsTrue raw_file (commits past) noted
+        → note raw_file past ≡ version_in raw_file (commits past)
+    by_table None now_is None noted_is _ = noted_is ∙ sym now_is
+    by_table None now_is (Some noted) noted_is was =
+        absurd (subst (IsAtMost noted) now_is (never_goes_back past so raw_file noted was))
+    by_table (Some now) now_is noted noted_is was =
+        let has = older_ones_have_notes past so raw_file now (was_added raw_file older now (sym unlisted ∙ now_is)) in
+        by_note noted noted_is was has
+      where
+        by_note : (noted : Option Version) → note raw_file past ≡ noted → IsTrue raw_file (commits past) noted
+            → HasNote raw_file now past → note raw_file past ≡ version_in raw_file (commits past)
+        by_note None noted_is _ (found, found_is, _) = absurd (grind (found_is, noted_is))
+        by_note (Some noted) noted_is was has =
+            noted_is
+            ∙ ap Some (both now noted now_is noted_is has
+                (subst (IsAtMost noted) now_is (never_goes_back past so raw_file noted was)))
+            ∙ sym now_is
+
+-- The table had this for the raw file after some of the later steps.
+abbrev pub WasThere : (raw_file : ℕ) → (later past : List Step) → Option Version → Type 0
+WasThere raw_file later past version =
+    (after before : List Step) × (later ≡ after ++ before)
+    × (version ≡ newest (history raw_file (commits (before ++ past))))
+
+-- With nothing else in between, a look gives exactly what the table has.
+pub a_look_gives_what_the_table_has : (raw_file : ℕ) (past : List Step) → Follows past
+    → looked raw_file [] past ≡ newest (history raw_file (commits past))
+a_look_gives_what_the_table_has raw_file past so = by_list (version_in raw_file listed) refl
+  where
+    listed : List Commit
+    listed = take (count_listed past) (commits past)
+    by_list : (found : Option Version) → version_in raw_file listed ≡ found
+        → looked raw_file [] past ≡ newest (history raw_file (commits past))
+    by_list None nothing =
+        grind (nothing) ∙ note_is_right past so raw_file nothing ∙ same_as_history raw_file (commits past)
+    by_list (Some version) is =
+        grind (is, in_two_parts raw_file (count_listed past) (commits past)) ∙ same_as_history raw_file (commits past)
+
+so_far : (later past : List Step) → Follows (later ++ past) → Follows past
+so_far [] past so = so
+so_far (step ∷ later) past (next _ _ before _) = so_far later past before
+
+notes_grow : (later past : List Step) (raw_file : ℕ) (version : Version) → HasNote raw_file version past
+    → HasNote raw_file version (later ++ past)
+notes_grow [] past raw_file version has = has
+notes_grow (step ∷ later) past raw_file version has =
+    note_grows step (later ++ past) raw_file version (notes_grow later past raw_file version has)
+
+-- What the table has was there before, or it came with one of the later steps. Right after that, it was the newest.
+when_it_came : (raw_file : ℕ) (version : Version) (later past : List Step)
+    → WasAdded raw_file version (commits (later ++ past))
+    → WasAdded raw_file version (commits past) ⊎ WasThere raw_file later past (Some version)
+when_it_came raw_file version [] past added = inl added
+when_it_came raw_file version (Noted other new ∷ later) past added =
+    elim (when_it_came raw_file version later past added)
+      [ inl was ↦ inl was
+      | inr (after, before, parts, is) ↦ inr (Noted other new ∷ after, before, ap (λ all. Noted other new ∷ all) parts, is) ]
+when_it_came raw_file version (Committed commit listed ∷ later) past (inl now) =
+    inr ( [], Committed commit listed ∷ later, refl
+        , sym (ap (λ it. or_as_before it (version_in raw_file (commits (later ++ past)))) now)
+          ∙ same_as_history raw_file (commit ∷ commits (later ++ past)) )
+when_it_came raw_file version (Committed commit listed ∷ later) past (inr older) =
+    elim (when_it_came raw_file version later past older)
+      [ inl was ↦ inl was
+      | inr (after, before, parts, is) ↦
+          inr (Committed commit listed ∷ after, before, ap (λ all. Committed commit listed ∷ all) parts, is) ]
+
+one_step_later : (raw_file : ℕ) (step : Step) (later past : List Step) (version : Option Version)
+    → WasThere raw_file later past version → WasThere raw_file (step ∷ later) past version
+one_step_later raw_file step later past version (after, before, parts, is) =
+    (step ∷ after, before, ap (λ all. step ∷ all) parts, is)
+
+note_was_there : (raw_file : ℕ) (later past : List Step) → Follows (later ++ past)
+    → version_in raw_file (take (count_listed past) (commits past)) ≡ None
+    → WasThere raw_file later past (note raw_file (later ++ past))
+note_was_there raw_file [] past so nothing =
+    ([], [], refl, note_is_right past so raw_file nothing ∙ same_as_history raw_file (commits past))
+note_was_there raw_file (Committed commit listed ∷ later) past (next _ _ before _) nothing =
+    one_step_later raw_file (Committed commit listed) later past (note raw_file (later ++ past))
+      (note_was_there raw_file later past before nothing)
+note_was_there raw_file (Noted other new ∷ later) past (next _ _ before added) nothing =
+    by_file (eqb other raw_file) refl (note raw_file (later ++ past)) refl
+      (one_step_later raw_file (Noted other new) later past (note raw_file (later ++ past))
+        (note_was_there raw_file later past before nothing))
+  where
+    all : List Step
+    all = Noted other new ∷ later
+    now : Option Version
+    now = note raw_file (all ++ past)
+    -- What the table had at the look is not newer than the last note, so it is not the new one.
+    is_no_news : (was : Option Version) → version_in raw_file (commits past) ≡ was → IsAtMost new was
+        → (noted : Option Version) → note raw_file (later ++ past) ≡ noted
+        → ((it : Version) → noted ≡ Some it → it.promotion_seq < new.promotion_seq) → ⊥
+    is_no_news None _ wrong _ _ _ = wrong
+    is_no_news (Some was) was_is at_most noted noted_is is_older =
+        let right = note_is_right past (so_far later past before) raw_file nothing in
+        let (it, it_is, less) =
+          notes_grow later past raw_file was (was, right ∙ was_is, omega) in
+        let older = is_older it (sym noted_is ∙ it_is) in
+        elim at_most [ inl fewer ↦ absurd (omega (less, older, fewer)) | inr same ↦ absurd (grind (less, older, same)) ]
+    is_new : other ≡ raw_file → (noted : Option Version) → note raw_file (later ++ past) ≡ noted
+        → ((it : Version) → noted ≡ Some it → it.promotion_seq < new.promotion_seq) → WasThere raw_file all past (Some new)
+    is_new same noted noted_is is_older =
+        elim (when_it_came raw_file new later past (subst (λ it. WasAdded it new (commits (later ++ past))) same added))
+          [ inl was ↦ absurd (is_no_news (version_in raw_file (commits past)) refl
+              (never_goes_back past (so_far later past before) raw_file new was) noted noted_is is_older)
+          | inr there ↦ one_step_later raw_file (Noted other new) later past (Some new) there ]
+    by_file : (is_it : Bool) → eqb other raw_file ≡ is_it → (noted : Option Version)
+        → note raw_file (later ++ past) ≡ noted → WasThere raw_file all past (note raw_file (later ++ past))
+        → WasThere raw_file all past now
+    by_file false is _ _ there =
+        let same : note raw_file (later ++ past) ≡ now = grind (is) in subst (WasThere raw_file all past) same there
+    by_file true is None noted_is _ =
+        let is_now : Some new ≡ now = grind (is, noted_is) in
+        subst (WasThere raw_file all past) is_now
+          (is_new (grind (is)) None noted_is (λ it wrong. absurd (grind (wrong))))
+    by_file true is (Some noted) noted_is there = by_age (ltb noted.promotion_seq new.promotion_seq) refl
+      where
+        by_age : (is_older : Bool) → ltb noted.promotion_seq new.promotion_seq ≡ is_older → WasThere raw_file all past now
+        by_age true older =
+            let is_now : Some new ≡ now = grind (is, noted_is, older) in
+            subst (WasThere raw_file all past) is_now
+              (is_new (grind (is)) (Some noted) noted_is (λ it same. grind (older, same)))
+        by_age false newer =
+            let same : note raw_file (later ++ past) ≡ now = grind (is, noted_is, newer) in
+            subst (WasThere raw_file all past) same there
+
+-- Others may commit, note and shorten the list between the look at the list and the look at the note. The two together
+-- still give what the table had at one moment, and never something older than when the look began. `committer_seam`
+-- assumes that of every look.
+pub a_look_gives_what_the_table_had : (raw_file : ℕ) (later past : List Step) → Follows (later ++ past)
+    → WasThere raw_file later past (looked raw_file later past)
+a_look_gives_what_the_table_had raw_file later past so =
+    by_list (version_in raw_file listed) refl (note_was_there raw_file later past so)
+  where
+    listed : List Commit
+    listed = take (count_listed past) (commits past)
+    by_list : (found : Option Version) → version_in raw_file listed ≡ found
+        → (version_in raw_file listed ≡ None → WasThere raw_file later past (note raw_file (later ++ past)))
+        → WasThere raw_file later past (looked raw_file later past)
+    by_list None nothing noted =
+        let same : note raw_file (later ++ past) ≡ looked raw_file later past = grind (nothing) in
+        subst (WasThere raw_file later past) same (noted nothing)
+    by_list (Some version) is _ =
+        let same : looked raw_file [] past ≡ looked raw_file later past = grind (is) in
+        (later, [], sym (append-nil later), sym same ∙ a_look_gives_what_the_table_has raw_file past (so_far later past so))

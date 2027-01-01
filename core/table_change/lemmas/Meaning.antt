@@ -13,7 +13,8 @@ from std.List use Perm, append-nil, append_assoc, map, reverse
 use std.List.Perm
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.file_merging.specs use Row, SameRows, count, without
-from Rattle.table_change.specs use Facts, Manifest, answer, are_sound, fate, fates, forgotten, is_free, is_other, largest
+from Rattle.table_change.specs use Facts, Manifest, answer, are_sound, fate, fates, forgotten, is_free, is_other, is_small,
+    join_now, largest
 
 -- ---- Files
 
@@ -56,29 +57,30 @@ nobody_leaves [] _ = refl
 nobody_leaves ((rows, true) ∷ rest) none = absurd (omega none)
 nobody_leaves ((rows, false) ∷ rest) none = ap (λ it. (rows, false) ∷ it) (nobody_leaves rest (omega none))
 
-one_is_right : (it : Manifest) (files : List File) → it.live ≡ length files → it.leaving ≡ how_many_leave files
-    → carried_out (fate it) files ≡ that_stay files
-one_is_right it [] live leaving = grind (live)
-one_is_right it (file ∷ rest) live leaving = by_leaving (eqb it.leaving 0) refl
+one_is_right : (joins : Bool) (it : Manifest) (files : List File) → it.live ≡ length files → it.leaving ≡ how_many_leave files
+    → carried_out (fate joins it) files ≡ that_stay files
+one_is_right joins it [] live leaving = grind (live)
+one_is_right joins it (file ∷ rest) live leaving = by_fate _ refl
   where
     files : List File
     files = file ∷ rest
-    by_leaving : (is_none : Bool) → eqb it.leaving 0 ≡ is_none → carried_out (fate it) files ≡ that_stay files
-    by_leaving true is =
-        let kept : fate it ≡ 1 = grind (is, live, lengths) in
+    by_fate : (is_kept : Bool) → (eqb it.leaving 0 && not (joins && is_small it)) ≡ is_kept
+        → carried_out (fate joins it) files ≡ that_stay files
+    by_fate true is =
+        let kept : fate joins it ≡ 1 = grind (is, live, lengths) in
         ap (λ which. carried_out which files) kept ∙ sym (nobody_leaves files (grind (is, leaving)))
-    by_leaving false is =
-        let written_again : fate it ≡ 2 = grind (is, live, lengths) in
+    by_fate false is =
+        let written_again : fate joins it ≡ 2 = grind (is, live, lengths) in
         ap (λ which. carried_out which files) written_again
 
--- The table keeps exactly the files that nobody took out.
-pub only_the_right_files_leave : (facts : List Manifest) (manifests : List (List File)) → Describes facts manifests
-    → all_carried_out (fates facts) manifests ≡ all_that_stay manifests
-only_the_right_files_leave [] [] _ = refl
-only_the_right_files_leave [] (_ ∷ _) wrong = absurd wrong
-only_the_right_files_leave (_ ∷ _) [] wrong = absurd wrong
-only_the_right_files_leave (it ∷ facts) (files ∷ rest) (live, leaving, others) =
-    grind (one_is_right it files live leaving, only_the_right_files_leave facts rest others)
+-- The table keeps exactly the files that nobody took out, also if small manifests are joined.
+pub only_the_right_files_leave : (joins : Bool) (facts : List Manifest) (manifests : List (List File)) → Describes facts manifests
+    → all_carried_out (fates joins facts) manifests ≡ all_that_stay manifests
+only_the_right_files_leave _ [] [] _ = refl
+only_the_right_files_leave _ [] (_ ∷ _) wrong = absurd wrong
+only_the_right_files_leave _ (_ ∷ _) [] wrong = absurd wrong
+only_the_right_files_leave joins (it ∷ facts) (files ∷ rest) (live, leaving, others) =
+    grind (one_is_right joins it files live leaving, only_the_right_files_leave joins facts rest others)
 
 -- ---- Rows
 
@@ -138,13 +140,13 @@ each_row_stays_or_leaves goes is_meant ((rows, false) ∷ rest) (untouched, othe
 pub a_change_gives_the_right_rows : (goes : Row → Bool) (facts : List Manifest) (manifests : List (List File))
     (new : List Row) (added : List Row) → Describes facts manifests → TakesOutAll goes (all_files manifests)
     → SameRows added (left_of goes (rows_that_leave (all_files manifests)) ++ new)
-    → SameRows (rows_in (all_carried_out (fates facts) manifests) ++ added)
+    → SameRows (rows_in (all_carried_out (fates (join_now facts) facts) manifests) ++ added)
         (left_of goes (rows_in (all_files manifests)) ++ new)
 a_change_gives_the_right_rows goes facts manifests new added describes takes same is_meant =
     let files = all_files manifests in
     let stay = that_stay files in
     let gone = left_of goes (rows_that_leave files) in
-    ap (λ it. count is_meant (rows_in it ++ added)) (only_the_right_files_leave facts manifests describes ∙ all_stay_together manifests)
+    ap (λ it. count is_meant (rows_in it ++ added)) (only_the_right_files_leave (join_now facts) facts manifests describes ∙ all_stay_together manifests)
     ∙ count_both is_meant (rows_in stay) added
     ∙ omega (same is_meant, count_both is_meant gone new, each_row_stays_or_leaves goes is_meant files takes,
         count_both is_meant (left_of goes (rows_in files)) new)
@@ -158,7 +160,7 @@ pub a_commit_replaces_a_raw_file : (raw_file : ℕ) (facts : List Manifest) (man
     (new added : List Row) → Describes facts manifests
     → TakesOutAll (λ row. eqb row.raw_file raw_file) (all_files manifests)
     → SameRows added (without raw_file (rows_that_leave (all_files manifests)) ++ new)
-    → SameRows (rows_in (all_carried_out (fates facts) manifests) ++ added)
+    → SameRows (rows_in (all_carried_out (fates (join_now facts) facts) manifests) ++ added)
         (without raw_file (rows_in (all_files manifests)) ++ new)
 a_commit_replaces_a_raw_file raw_file facts manifests new added describes takes same is_meant =
     let goes : Row → Bool = λ row. eqb row.raw_file raw_file in
@@ -179,7 +181,7 @@ takes_nothing_out (file ∷ rest) = ((λ _. nothing_goes file.0), takes_nothing_
 -- And a merge does what `Merged` says, if the new file has the rows of those that it stands for.
 pub a_merge_changes_no_row : (facts : List Manifest) (manifests : List (List File)) (added : List Row)
     → Describes facts manifests → SameRows added (rows_that_leave (all_files manifests))
-    → SameRows (rows_in (all_carried_out (fates facts) manifests) ++ added) (rows_in (all_files manifests))
+    → SameRows (rows_in (all_carried_out (fates (join_now facts) facts) manifests) ++ added) (rows_in (all_files manifests))
 a_merge_changes_no_row facts manifests added describes same is_meant =
     let files = all_files manifests in
     a_change_gives_the_right_rows (λ _. false) facts manifests [] added describes (takes_nothing_out files)

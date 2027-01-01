@@ -1,0 +1,5 @@
+//! A table lists only its newest commits, and what the older ones added is noted elsewhere. `specs/Lib.antt` says what each
+//! may do, and `lemmas/Meaning.antt` proves that a look at both still gives what the table has. There is no code here.
+
+#![targets("x86_64-linux")]
+#![total]

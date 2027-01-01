@@ -10,6 +10,9 @@ use aws_sdk_sqs::types::{
     DeleteMessageBatchRequestEntry, MessageSystemAttributeName, QueueAttributeName,
     SendMessageBatchRequestEntry,
 };
+use futures::StreamExt;
+use futures::future::join_all;
+use futures::stream;
 use siem_contracts::interfaces::{
     AmountOfWork, Handler, MAX_MESSAGE_BYTES, Message, Queue, SendFailure, Work,
 };
@@ -23,6 +26,8 @@ mod body;
 
 /// The most messages in one call of SQS.
 const MAX_CALL_MESSAGES: usize = 10;
+/// More at the same time are not faster.
+const CALLS_AT_ONCE: usize = 20;
 /// The most bytes in one call of SQS, for all its messages together.
 const MAX_CALL_BYTES: usize = 1024 * 1024;
 /// SQS allows no longer lease and no longer wait for a retry.
@@ -113,13 +118,16 @@ impl SqsQueue {
     /// Asks again as long as SQS has more, because it returns few messages at a time.
     async fn receive(&self, max_batch: usize) -> Result<Vec<Received>> {
         let mut batch = self.receive_some(max_batch, self.settings.wait).await?;
-        let mut last = batch.len();
-        while last == MAX_CALL_MESSAGES && batch.len() < max_batch {
+        let mut has_more = batch.len() == MAX_CALL_MESSAGES;
+        while has_more && batch.len() < max_batch {
+            let wanted = max_batch - batch.len();
+            let calls = wanted.div_ceil(MAX_CALL_MESSAGES).min(CALLS_AT_ONCE);
+            let calls = (0..calls)
+                .map(|call| self.receive_some(wanted - call * MAX_CALL_MESSAGES, Duration::ZERO));
             // What came already must not wait. The next delivery reports an error that stays.
-            let more = self.receive_some(max_batch - batch.len(), Duration::ZERO);
-            let more = more.await.unwrap_or_default();
-            last = more.len();
-            batch.extend(more);
+            let answers: Vec<_> = join_all(calls).await.into_iter().flatten().collect();
+            has_more = answers.iter().any(|some| some.len() == MAX_CALL_MESSAGES);
+            batch.extend(answers.into_iter().flatten());
         }
         let mut seen = HashSet::new();
         // SQS can deliver two copies of a message together. The other copy comes back when its lease ends.
@@ -167,10 +175,8 @@ impl SqsQueue {
         messages: &[&Received],
         time: impl Fn(&Message) -> Duration,
     ) -> Result<()> {
-        for messages in messages.chunks(MAX_CALL_MESSAGES) {
-            self.hide_some(messages, &time).await?;
-        }
-        Ok(())
+        let calls = messages.chunks(MAX_CALL_MESSAGES);
+        all_done(calls.map(|some| self.hide_some(some, &time))).await
     }
 
     async fn hide_some(
@@ -198,10 +204,8 @@ impl SqsQueue {
     }
 
     async fn delete(&self, messages: &[&Received]) -> Result<()> {
-        for messages in messages.chunks(MAX_CALL_MESSAGES) {
-            self.delete_some(messages).await?;
-        }
-        Ok(())
+        let calls = messages.chunks(MAX_CALL_MESSAGES);
+        all_done(calls.map(|some| self.delete_some(some))).await
     }
 
     async fn delete_some(&self, messages: &[&Received]) -> Result<()> {
@@ -289,6 +293,7 @@ impl Queue for SqsQueue {
 
     async fn send_batch(&self, bodies: &[String]) -> Result<Vec<SendFailure>> {
         let mut failures = Vec::new();
+        let mut calls = Vec::new();
         let mut together = Vec::new();
         let mut bytes = 0;
         for (index, body) in bodies.iter().enumerate() {
@@ -298,18 +303,32 @@ impl Queue for SqsQueue {
             }
             let body = WireBody::encode(body);
             if together.len() == MAX_CALL_MESSAGES || bytes + body.size() > MAX_CALL_BYTES {
-                failures.extend(self.send_together(&together).await);
-                together.clear();
+                calls.push(std::mem::take(&mut together));
                 bytes = 0;
             }
             bytes += body.size();
             together.push((index, body));
         }
         if !together.is_empty() {
-            failures.extend(self.send_together(&together).await);
+            calls.push(together);
+        }
+        for some in calls.chunks(CALLS_AT_ONCE) {
+            let answers = join_all(some.iter().map(|bodies| self.send_together(bodies))).await;
+            failures.extend(answers.into_iter().flatten());
         }
         Ok(failures)
     }
+}
+
+/// Makes every call even if one fails.
+async fn all_done(calls: impl Iterator<Item = impl Future<Output = Result<()>>>) -> Result<()> {
+    let calls: Vec<_> = calls.collect();
+    let mut results = Vec::with_capacity(calls.len());
+    let mut calls = stream::iter(calls).buffer_unordered(CALLS_AT_ONCE);
+    while let Some(result) = calls.next().await {
+        results.push(result);
+    }
+    results.into_iter().collect()
 }
 
 async fn find_url(client: &Client, name: &str) -> Result<String> {
