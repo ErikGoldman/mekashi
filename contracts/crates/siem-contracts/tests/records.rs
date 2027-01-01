@@ -70,6 +70,8 @@ fn round_trip_named(name: &str, value: &Value) -> serde_json::Result<Value> {
             SpendingLimitSetting,
             StageStat,
             TaskAssignment,
+            TidiedFiles,
+            TidyTask,
             Verdict,
         ]
     )

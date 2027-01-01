@@ -542,6 +542,7 @@ function showStages({ queues, is_paused, totals, event_count, signal_count, aler
     { name: "To parse", number: unfinished("parse"), note: `raw files${paused}` },
     { name: "Events", number: event_count, note: `${plural(unparsed, "request")} could not be parsed` },
     { name: "To store", number: unfinished("parsed", "stored", "failures", "stats", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows"), note: `files, signals, cases and counts${paused}` },
+    { name: "To tidy", number: unfinished("tidy_tasks", "tidied"), note: `merges and index entries${paused}` },
     { name: "To check", number: unfinished("committed"), note: `stored batches, by the rules${paused}` },
     { name: "Signals", number: signal_count, note: "something looks wrong" },
     { name: "Alerts", number: alert_count, note: `${unfinished("alerts")} still to send${paused}` },
@@ -1261,7 +1262,7 @@ async function showTables() {
 }
 byId("merge").onclick = () => guarded(async () => {
   const { merged } = await api("/api/tables/merge", { method: "POST" });
-  byId("merged").textContent = merged === 0 ? "There was nothing to merge" : `${plural(merged, "file")} merged`;
+  byId("merged").textContent = merged === 0 ? "There was nothing to merge" : `${plural(merged, "file")} will be merged`;
   await showTables();
 });
 byId("check-volumes").onclick = async () => {

@@ -18,6 +18,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = "3.2.0"
 serde_json = "1.0.157"
 siem-contracts = { path = "../../../contracts/crates/siem-contracts" }
+table-rows = { path = "../../../storage/crates/table-rows" }
 thiserror = "2.0.27"
 tracing = "0.1.45"
 uuid = { version = "1.26.1", features = ["v4"] }
@@ -25,4 +26,6 @@ uuid = { version = "1.26.1", features = ["v4"] }
 [dev-dependencies]
 decision-programs = { path = "../../../core/crates/decision-programs" }
 detect = { path = ".", features = ["testing"] }
+iceberg-tables = { path = "../../../storage/crates/iceberg" }
+storage = { path = "../../../storage/crates/storage" }
 tokio = { version = "1.55.1", features = ["macros", "rt"] }

@@ -107,12 +107,12 @@ fn only_day(
     };
     let columns = Columns { file };
     let schema = table.schema();
-    let nulls = columns.null_counts(schema);
-    if nulls
-        .iter()
-        .any(|it| it.key == partition.source_id && it.value > 0)
-    {
-        return Err("a row has no day");
+    let nulls = columns.null_counts(schema).into_iter();
+    let without_day = nulls.filter(|it| it.key == partition.source_id);
+    match without_day.map(|it| it.value).sum::<i64>() {
+        0 => {}
+        rows if rows == file.file_metadata().num_rows() => return Ok(None),
+        _ => return Err("a row has no day"),
     }
     let column = schema.fields.iter().find(|it| it.id == partition.source_id);
     let bounds = column.and_then(|column| columns.bounds(column));

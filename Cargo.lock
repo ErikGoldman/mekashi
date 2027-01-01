@@ -1967,10 +1967,13 @@ dependencies = [
  "decision-programs",
  "detect",
  "futures",
+ "iceberg-tables",
  "serde",
  "serde-saphyr",
  "serde_json",
  "siem-contracts",
+ "storage",
+ "table-rows",
  "thiserror 2.0.27",
  "tokio",
  "tracing",
@@ -3057,6 +3060,7 @@ dependencies = [
  "base64 0.23.1",
  "decision-programs",
  "flate2",
+ "futures",
  "serde",
  "serde_json",
  "siem-contracts",
@@ -3658,6 +3662,7 @@ dependencies = [
  "siem-contracts",
  "sign-in",
  "storage",
+ "table-rows",
  "tempfile",
  "thiserror 2.0.27",
  "tikv-jemallocator",
@@ -4183,20 +4188,18 @@ checksum = "487f2ccd1e17ce8c1bfab3a65c89525af41cfad4c8659021a1e9a2aacd73b89b"
 name = "parsers"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "async-trait",
  "base64 0.23.1",
- "bytes",
  "decision-programs",
  "iceberg-tables",
  "libc",
- "parquet",
  "rustix",
  "seccompiler",
  "serde",
  "serde_json",
  "siem-contracts",
  "storage",
+ "table-rows",
  "thiserror 2.0.27",
  "tokio",
  "tracing",
@@ -5927,6 +5930,19 @@ checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
  "libc",
+]
+
+[[package]]
+name = "table-rows"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "bytes",
+ "parquet",
+ "serde",
+ "serde_json",
+ "siem-contracts",
+ "thiserror 2.0.27",
 ]
 
 [[package]]

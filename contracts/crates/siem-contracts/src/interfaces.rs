@@ -76,6 +76,13 @@ pub struct Disposition {
 }
 
 impl Disposition {
+    /// For a handler that takes its batch in parts.
+    pub fn append(&mut self, part: Self) {
+        self.succeeded.extend(part.succeeded);
+        self.retry.extend(part.retry);
+        self.dead_letter.extend(part.dead_letter);
+    }
+
     /// An adapter retries the whole batch if this is false, so a faulty handler loses nothing.
     pub fn lists_each_once(&self, batch: &[Message]) -> bool {
         let listed = [&self.succeeded, &self.retry, &self.dead_letter];

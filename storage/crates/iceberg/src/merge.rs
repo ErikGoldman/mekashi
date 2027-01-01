@@ -1,16 +1,21 @@
-use std::collections::{BTreeMap, HashSet};
+//! Puts files in the place of others: many small ones become one, with the very same rows. Somebody chooses them, somebody
+//! else writes the new file, and only the swap at the end changes the table. So many merges can be written at once.
 
-use futures::future::try_join_all;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use siem_contracts::decisions::{MergeCandidate, MergeDecision, MergeFacts};
-use siem_contracts::{ErrorKind, InterfaceError, Result};
+use siem_contracts::{ErrorKind, Result};
 
 use crate::commit::{Edit, Leaving};
 use crate::day::Days;
-use crate::errors::permanent;
+use crate::errors::{permanent, retryable};
+use crate::finished_files::DescribedFile;
 use crate::store::{PlannedFile, Table, TableStore, no_answer, to_u32};
 
-/// How often a merge tries to get in between the changes of others.
-const MOST_SWAPS: usize = 10;
+/// How often a swap tries to get in between the changes of others.
+const MOST_TRIES: usize = 10;
+/// So that the names of the files of one merge fit into a message.
+const MOST_FILES: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
 pub struct MergeLimits {
@@ -21,100 +26,181 @@ pub struct MergeLimits {
     pub least_files: u32,
 }
 
-struct Candidate {
-    file: PlannedFile,
-    manifest: usize,
-    position: usize,
+/// Files that take the place of others. Each of the two lists can be empty.
+#[derive(Debug)]
+pub struct FileSwap {
+    /// The new ones must have as many rows as the old ones.
+    pub keeps_rows: bool,
+    /// Their addresses.
+    pub replaced: Vec<String>,
+    pub added: Vec<DescribedFile>,
+}
+
+/// What became of a [`FileSwap`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Swapped {
+    Done,
+    /// Somebody else took one of the old files out of the table meanwhile, or the new ones are there already.
+    TooLate,
+    /// Rows would be lost or there twice.
+    OtherRows,
 }
 
 impl TableStore {
-    /// Makes one file of many small ones in one partition, with the very same rows. Returns how many it replaced. That is
-    /// 0 if there are too few, or if somebody else took one of them out of the table meanwhile.
-    pub async fn merge_small_files(&self, table: &Table, limits: MergeLimits) -> Result<usize> {
-        let chosen = self.small_neighbours(table, limits).await?;
-        if chosen.is_empty() {
-            return Ok(0);
-        }
-        let rows = try_join_all(chosen.iter().map(|file| self.all_rows(table, file))).await?;
-        let merged = self.save_rows(table, rows).await?;
-        let mut table = table.clone();
-        for _ in 0..MOST_SWAPS {
-            let Some(leaving) = self.positions_of(&table, &chosen).await? else {
-                return Ok(0);
-            };
-            let edit = Edit {
-                leaving,
-                added: merged.clone(),
-                operation: "replace",
-                notes: BTreeMap::new(),
-                forgotten: None,
-            };
-            match self.apply(&table, table.head(), edit).await {
-                Ok(_) => return Ok(chosen.len()),
-                Err(error) if error.kind == ErrorKind::Conflict => {}
-                Err(error) => return Err(error),
-            }
-            // No file ever changes, so the merged one is right as long as the table has all of the others.
-            table = self.find(&table.name).await?.ok_or_else(|| gone(&table))?;
-        }
-        Ok(0)
-    }
-
-    /// None if the table does not have all of them.
-    async fn positions_of(&self, table: &Table, files: &[PlannedFile]) -> Result<Option<Leaving>> {
-        let wanted: HashSet<&str> = files.iter().map(|file| file.address.as_str()).collect();
-        let mut leaving = Leaving::default();
-        let mut found = 0;
-        for candidate in self.candidates(table).await? {
-            if wanted.contains(candidate.file.address.as_str()) {
-                leaving.insert(candidate.manifest, candidate.position);
-                found += 1;
-            }
-        }
-        Ok((found == files.len()).then_some(leaving))
-    }
-
-    /// The proved program `merge_choice` chooses among the files.
-    async fn small_neighbours(
+    /// Groups of small files of one partition, each of which should become one file. No file is in two of them. Leaves out
+    /// those that are not `free`.
+    pub async fn choose_merges(
         &self,
         table: &Table,
         limits: MergeLimits,
-    ) -> Result<Vec<PlannedFile>> {
-        let mut candidates = self.candidates(table).await?;
-        candidates.sort_by_key(|it| (it.file.day, it.file.bytes));
-        let mut days: Vec<_> = candidates.iter().map(|it| it.file.day).collect();
+        is_free: impl Fn(&PlannedFile) -> bool,
+    ) -> Result<Vec<Vec<PlannedFile>>> {
+        let mut files = self.files(table, &Days::All).await?;
+        files.retain(|file| file.bytes < limits.small_bytes && is_free(file));
+        files.sort_by_key(|file| (file.day, file.bytes));
+        let mut merges = Vec::new();
+        let mut rest = &files[..];
+        while !rest.is_empty() {
+            let some = &rest[..rest.len().min(MOST_FILES)];
+            let chosen = self.choose_merge(some, limits).await?;
+            rest = &rest[chosen.as_ref().map_or(some.len(), |range| range.end)..];
+            merges.extend(chosen.map(|range| some[range].to_vec()));
+        }
+        Ok(merges)
+    }
+
+    /// The proved program `merge_choice` chooses among the files, of which those of one day are together.
+    async fn choose_merge(
+        &self,
+        files: &[PlannedFile],
+        limits: MergeLimits,
+    ) -> Result<Option<std::ops::Range<usize>>> {
+        let mut days: Vec<_> = files.iter().map(|file| file.day).collect();
         days.dedup();
-        let files = candidates.iter().map(|it| MergeCandidate {
-            partition: to_u32(days.partition_point(|day| *day < it.file.day)),
-            bytes: it.file.bytes,
+        let candidates = files.iter().map(|file| MergeCandidate {
+            partition: to_u32(days.partition_point(|day| *day < file.day)),
+            bytes: file.bytes,
         });
         let facts = MergeFacts {
             small_bytes: limits.small_bytes,
             most_bytes: limits.most_bytes,
             least_files: limits.least_files,
-            files: files.collect(),
+            files: candidates.collect(),
         };
         let chosen = self.programs.merge.ask(&facts).await.map_err(no_answer)?;
         let MergeDecision { start, count } = chosen;
-        let chosen = candidates.into_iter().skip(start as usize);
-        Ok(chosen.take(count as usize).map(|it| it.file).collect())
+        let (start, end) = (start as usize, start as usize + count as usize);
+        if end > files.len() {
+            return Err(retryable("the choice was about other files"));
+        }
+        Ok((count > 0).then_some(start..end))
     }
 
-    /// All files of the table.
-    async fn candidates(&self, table: &Table) -> Result<Vec<Candidate>> {
+    /// Does all of them in one commit, which is the same as one after the other. Leaves out those that cannot happen any
+    /// more, and says so.
+    ///
+    /// The table lists at most `most_snapshots` afterwards, if that is given.
+    pub async fn swap_files(
+        &self,
+        name: &str,
+        swaps: &[FileSwap],
+        most_snapshots: Option<usize>,
+    ) -> Result<Vec<Swapped>> {
+        for _ in 0..MOST_TRIES {
+            let table = self.find(name).await?;
+            let table = table.ok_or_else(|| permanent(format!("there is no table {name}")))?;
+            let (results, leaving) = self.check_swaps(&table, swaps).await?;
+            let happening = swaps.iter().zip(&results);
+            let happening = happening.filter(|(_, result)| **result == Swapped::Done);
+            let added: Vec<_> = happening
+                .flat_map(|(swap, _)| swap.added.iter().map(|file| file.0.clone()))
+                .collect();
+            if added.is_empty() && leaving.is_empty() {
+                return Ok(results);
+            }
+            let edit = Edit {
+                operation: match (added.is_empty(), leaving.is_empty()) {
+                    (_, true) => "append",
+                    (true, false) => "delete",
+                    (false, false) => "replace",
+                },
+                leaving,
+                added,
+                notes: BTreeMap::new(),
+                forgotten: most_snapshots.and_then(|most| table.snapshot_before_the_newest(most)),
+            };
+            match self.apply(&table, table.head(), edit).await {
+                Ok(_) => return Ok(results),
+                // No file ever changes, so the new ones are right as long as the table has all of the old ones.
+                Err(error) if error.kind == ErrorKind::Conflict => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(retryable(format!("{name} changes all the time")))
+    }
+
+    /// Which of them can happen together, and where the files are that leave then.
+    async fn check_swaps(
+        &self,
+        table: &Table,
+        swaps: &[FileSwap],
+    ) -> Result<(Vec<Swapped>, Leaving)> {
         let manifests = self.open_manifests(table, &Days::All).await?;
-        let files = manifests.iter().flat_map(|manifest| {
-            let entries = manifest.entries.iter().enumerate();
-            entries.map(|(position, entry)| Candidate {
-                file: PlannedFile::from(&entry.data_file),
-                manifest: manifest.position,
-                position,
-            })
-        });
-        Ok(files.collect())
+        let mut present = HashMap::new();
+        for manifest in &manifests {
+            for (position, entry) in manifest.entries.iter().enumerate() {
+                let file = PresentFile {
+                    manifest: manifest.position,
+                    position,
+                    rows: entry.data_file.record_count,
+                };
+                present.insert(entry.data_file.file_path.as_str(), file);
+            }
+        }
+        let mut leaving = Leaving::default();
+        let mut results = Vec::with_capacity(swaps.len());
+        let mut added = HashSet::new();
+        for swap in swaps {
+            let result = swap.check(&present, &added);
+            if result == Swapped::Done {
+                for old in &swap.replaced {
+                    let old = present.remove(old.as_str()).expect("it was just checked");
+                    leaving.insert(old.manifest, old.position);
+                }
+                added.extend(swap.added_addresses());
+            }
+            results.push(result);
+        }
+        Ok((results, leaving))
     }
 }
 
-fn gone(table: &Table) -> InterfaceError {
-    permanent(format!("the table {} is gone", table.name))
+struct PresentFile {
+    manifest: usize,
+    position: usize,
+    rows: i64,
+}
+
+impl FileSwap {
+    fn added_addresses(&self) -> impl Iterator<Item = &str> {
+        self.added.iter().map(|file| file.0.file_path.as_str())
+    }
+
+    /// `added` has the files that come into the table in the same commit.
+    fn check(&self, present: &HashMap<&str, PresentFile>, added: &HashSet<&str>) -> Swapped {
+        let is_there = |address: &str| present.contains_key(address) || added.contains(address);
+        if self.added_addresses().any(is_there) {
+            return Swapped::TooLate;
+        }
+        let old = self.replaced.iter().map(|it| present.get(it.as_str()));
+        let Some(old) = old.collect::<Option<Vec<_>>>() else {
+            return Swapped::TooLate;
+        };
+        let old_rows: i64 = old.iter().map(|file| file.rows).sum();
+        let new_rows: i64 = self.added.iter().map(|file| file.0.record_count).sum();
+        match self.keeps_rows && old_rows != new_rows {
+            true => Swapped::OtherRows,
+            false => Swapped::Done,
+        }
+    }
 }

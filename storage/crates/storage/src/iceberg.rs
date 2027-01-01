@@ -1,15 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeMap;
 
-use arrow::array::{AsArray, RecordBatch};
 use async_trait::async_trait;
 use futures::future::try_join_all;
 use iceberg_tables::{
-    Change, Days, DescribedFile, MergeLimits, PlannedFile, Replaced, Snapshot, Table, TableStore,
-    rows_from_json,
+    Change, Days, DescribedFile, FileSwap, MergeLimits, PlannedFile, Replaced, Snapshot, Swapped,
+    Table, TableFiles, TableStore, rows_from_json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName, Timestamp};
+use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName, TidiedFiles};
 
 use crate::definitions::{self, definition};
 use crate::{Commit, CommittedFiles, ListedCommits, PastCommit, Tables};
@@ -23,17 +22,10 @@ const MERGE_LIMITS: MergeLimits = MergeLimits {
     // Fewer are not worth it. A row is written again each time that its file is merged.
     least_files: 10,
 };
-const INDEXED_FILES_PER_COMMIT: usize = 100;
 /// Of each file only its end is read.
-const FILES_DESCRIBED_AT_ONCE: usize = 100;
+const FILES_DESCRIBED_AT_ONCE: usize = 500;
 /// Of a table whose snapshots nobody asks for.
 const LISTED_SNAPSHOTS: usize = 20;
-
-/// How many files became fewer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MergeReport {
-    pub merged: u64,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TableSize {
@@ -49,13 +41,6 @@ pub(crate) type CopiesOfEvent = (String, Vec<Copy>);
 pub(crate) struct Copy {
     raw_object_id: String,
     promotion_seq: u64,
-}
-
-/// How many files came into the value index and left it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IndexUpdate {
-    pub added: u64,
-    pub removed: u64,
 }
 
 /// The tables as Iceberg tables. Calls can overlap, also those of other processes.
@@ -91,63 +76,24 @@ impl IcebergTables {
         Ok(sizes)
     }
 
-    /// Makes one file of many small ones, for one day in each table. Something must call it again and again.
-    ///
-    /// A merge writes the very rows that it read. `core/file_merging` proves that nobody can notice, and shows why it
-    /// must keep even the copies that `events_current` hides: the other copy can go away when its raw file is read again.
-    pub async fn merge_small_files(&self) -> Result<MergeReport> {
-        let mut merged = 0;
-        // One after the other, because all rows of a merge are in memory at once.
-        for table in definitions::ALL {
-            if let Some(table) = self.store.find(definition(table).name).await? {
-                merged += self.store.merge_small_files(&table, MERGE_LIMITS).await? as u64;
+    /// Groups of small files that should become one file each. Leaves out those that are not `free`.
+    pub(crate) async fn choose_merges(
+        &self,
+        table: TableName,
+        is_free: impl Fn(&PlannedFile) -> bool,
+    ) -> Result<Vec<Vec<PlannedFile>>> {
+        match self.store.find(definition(table).name).await? {
+            Some(table) => {
+                self.store
+                    .choose_merges(&table, MERGE_LIMITS, is_free)
+                    .await
             }
+            None => Ok(Vec::new()),
         }
-        Ok(MergeReport { merged })
     }
 
-    /// Adds some of the files that the value index lacks, and takes out those that the events are no longer in. Something
-    /// must call it again and again.
-    ///
-    /// A file never changes, and a commit that replaces rows writes new files. So what the index says about a file stays
-    /// true, and it can lag behind.
-    pub async fn update_value_index(&self) -> Result<IndexUpdate> {
-        let current = self.files(TableName::Events, &Days::All).await?;
-        let index = self
-            .store
-            .find_or_create(&definition(TableName::ValueIndex))
-            .await?;
-        let indexed = self.indexed_files(&index).await?;
-        let paths: HashSet<&str> = current.iter().map(path_for_duckdb).collect();
-        let gone: Vec<String> = indexed
-            .iter()
-            .filter(|path| !paths.contains(path.as_str()))
-            .cloned()
-            .collect();
-        let missing = current
-            .iter()
-            .filter(|file| !indexed.contains(path_for_duckdb(file)));
-        let missing: Vec<_> = missing.take(INDEXED_FILES_PER_COMMIT).collect();
-        let update = IndexUpdate {
-            added: missing.len() as u64,
-            removed: gone.len() as u64,
-        };
-        if missing.is_empty() && gone.is_empty() {
-            return Ok(update);
-        }
-        let rows = missing.into_iter().map(|file| self.index_row(file));
-        let rows = try_join_all(rows).await?;
-        let change = Change {
-            added: vec![rows_from_json(index.schema(), &rows)?],
-            replaced: Some(Replaced {
-                column: "data_file",
-                texts: &gone,
-            }),
-            forgotten: index.snapshot_before_the_newest(LISTED_SNAPSHOTS),
-            ..Change::default()
-        };
-        self.store.commit(&index, index.head(), change).await?;
-        Ok(update)
+    pub(crate) fn table_files(&self) -> &TableFiles {
+        &self.store.files
     }
 
     /// Writes anew which copies of some events are outdated. The list is one table, so a query sees all of a change or
@@ -183,34 +129,25 @@ impl IcebergTables {
         Ok(())
     }
 
-    async fn indexed_files(&self, index: &Table) -> Result<HashSet<String>> {
-        let files = self.store.files(index, &Days::All).await?;
-        let read = files
-            .iter()
-            .map(|file| self.store.read(file, &["data_file"]));
-        let batches = try_join_all(read).await?;
-        let paths = batches.iter().flatten().flat_map(|batch| {
-            let paths = batch.column(0).as_string::<i32>().iter().flatten();
-            paths.map(str::to_owned)
-        });
-        Ok(paths.collect())
-    }
-
-    async fn index_row(&self, file: &PlannedFile) -> Result<Value> {
-        let batches = self.store.read(file, &["indexed_values"]).await?;
-        let values: BTreeSet<_> = batches.iter().flat_map(values_in).collect();
-        let values = values
-            .into_iter()
-            .map(|(type_, value)| json!({ "type": type_, "value": value }));
-        let day = file
-            .day
-            .ok_or_else(|| permanent(format!("{} has no day", file.address)))?;
-        let day =
-            Timestamp::from_unix_ms(day.start()).map_err(|error| permanent(error.to_string()))?;
-        Ok(json!({
-            "data_file": path_for_duckdb(file),
-            "day": day,
-            "indexed_values": values.collect::<Vec<_>>(),
+    /// None if the table cannot have the new files. Then the old ones stay.
+    async fn swap(&self, table: &Table, files: &TidiedFiles) -> Result<Option<FileSwap>> {
+        let described = files.added.iter().map(|it| self.store.describe(table, it));
+        let added = match try_join_all(described).await {
+            Ok(added) => added,
+            Err(error) if matches!(error.kind, ErrorKind::Permanent | ErrorKind::NotFound) => {
+                tracing::error!(%error, "alarm: a tidied file does not fit into its table");
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let replaced = files.replaced.iter();
+        Ok(Some(FileSwap {
+            // The index says something about other rows, so it may lose its own.
+            keeps_rows: files.table != TableName::ValueIndex,
+            replaced: replaced
+                .map(|file| self.store.files.address(&file.path))
+                .collect(),
+            added,
         }))
     }
 
@@ -241,18 +178,6 @@ impl IcebergTables {
         }
         Ok(described)
     }
-}
-
-fn values_in(batch: &RecordBatch) -> Vec<(&str, &str)> {
-    let values = batch.column(0).as_list::<i32>().values().as_struct();
-    let field = |name| {
-        let column = values.column_by_name(name);
-        column.expect("a value has it").as_string::<i32>()
-    };
-    let pairs = field("type").iter().zip(field("value").iter());
-    pairs
-        .filter_map(|(type_, value)| type_.zip(value))
-        .collect()
 }
 
 /// DuckDB takes a path for a file of this machine, and the value index has it too.
@@ -303,6 +228,28 @@ impl Tables for IcebergTables {
         };
         let base = commit.base.as_ref().map(to_number).transpose()?;
         self.store.commit(&table, base, change).await.map(to_id)
+    }
+
+    async fn swap_files(&self, table: TableName, files: &[TidiedFiles]) -> Result<()> {
+        let definition = definition(table);
+        let found = self.store.find_or_create(&definition).await?;
+        let mut swaps = Vec::new();
+        for some in files.chunks(FILES_DESCRIBED_AT_ONCE) {
+            let some = some.iter().map(|files| self.swap(&found, files));
+            swaps.extend(try_join_all(some).await?.into_iter().flatten());
+        }
+        // The other tables are trimmed by the committers, which must note what a commit had first.
+        let has_no_committer = matches!(table, TableName::ValueIndex | TableName::OutdatedCopies);
+        let most_snapshots = has_no_committer.then_some(LISTED_SNAPSHOTS);
+        let swapped = self
+            .store
+            .swap_files(definition.name, &swaps, most_snapshots);
+        for (result, swap) in swapped.await?.into_iter().zip(&swaps) {
+            if result == Swapped::OtherRows {
+                tracing::error!(%table, ?swap, "alarm: a merge has other rows than its files");
+            }
+        }
+        Ok(())
     }
 }
 

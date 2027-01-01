@@ -4,8 +4,7 @@ use async_trait::async_trait;
 use siem_contracts::decisions::{Detecting, DetectingCall, DetectingReply, Services};
 use siem_contracts::interfaces::{KvKey, Message, Queue};
 use siem_contracts::{
-    BatchCommitted, Event, Id, InterfaceError, Sha256, Signal, Stage, StageStat, TimeWindow,
-    Timestamp,
+    BatchCommitted, Id, InterfaceError, Sha256, Signal, Stage, StageStat, TimeWindow,
 };
 
 use crate::Detector;
@@ -17,7 +16,6 @@ use crate::signals::{alert, entity_rows, signal, version_1};
 /// Carries out what the program asks for while it handles one batch. Every step can be repeated.
 pub(crate) struct DetectServices<'a> {
     detector: &'a Detector,
-    messages: &'a [Message],
     look: Look<'a>,
     current: Option<Current>,
 }
@@ -38,7 +36,7 @@ enum ServiceError {
     Look(#[from] LookError),
     #[error(transparent)]
     Interface(#[from] InterfaceError),
-    #[error("the program asked for a message, a candidate or an event that does not exist")]
+    #[error("the program asked for a candidate or an event that does not exist")]
     Unknown,
 }
 
@@ -70,7 +68,6 @@ impl<'a> DetectServices<'a> {
     pub fn new(detector: &'a Detector, messages: &'a [Message]) -> Self {
         Self {
             detector,
-            messages,
             look: Look::new(detector, messages),
             current: None,
         }
@@ -78,14 +75,8 @@ impl<'a> DetectServices<'a> {
 
     async fn load(&mut self, index: u32) -> Result<DetectingReply, ServiceError> {
         self.current = None;
-        let message = self.messages.get(index as usize);
-        let named = self
-            .look
-            .named(message.ok_or(ServiceError::Unknown)?)
-            .await?;
-        let trace_id = &named.committed.trace_id;
-        let windows = self.look.windows(trace_id).await?;
-        let candidates = find_candidates(windows, &named.events, trace_id).await?;
+        let named = self.look.named(index as usize).await?;
+        let candidates = find_candidates(self.look.groups().await?, &named.events);
         let questions = candidates.iter().map(Candidate::question).collect();
         self.current = Some(Current {
             named,
@@ -124,10 +115,7 @@ impl<'a> DetectServices<'a> {
     /// The program asks for it only when everybody knows of all matches.
     async fn count(&self) -> Result<(), ServiceError> {
         let current = self.current()?;
-        let counter = GroupCounter {
-            detector: self.detector,
-            trace_id: &current.named.committed.trace_id,
-        };
+        let counter = GroupCounter(self.detector);
         counter.note_that_all_know(current.known_groups()).await?;
         match current.stat() {
             Some(stat) => send(&*self.detector.stats, &stat).await,
@@ -171,7 +159,7 @@ impl Current {
             stat_id: Id::try_from(id).expect("an ID, a hyphen and a number"),
             stage: Stage::Detect,
             source_id: events.first()?.source_id.clone(),
-            window: window_with_all(events)?,
+            window: TimeWindow::around(events.iter().map(|event| &event.event_time)).ok()??,
             records_in: events.len() as u64,
             records_out: self.found.len() as u64,
             failures: 0,
@@ -179,15 +167,6 @@ impl Current {
             bytes: 0,
         })
     }
-}
-
-fn window_with_all(events: &[Event]) -> Option<TimeWindow> {
-    let times = || events.iter().map(|event| &event.event_time);
-    let last = times().max()?.unix_ms().ok()?;
-    Some(TimeWindow {
-        start: times().min()?.clone(),
-        end: Timestamp::from_unix_ms(last + 1).ok()?,
-    })
 }
 
 async fn send(queue: &dyn Queue, record: &impl serde::Serialize) -> Result<(), ServiceError> {

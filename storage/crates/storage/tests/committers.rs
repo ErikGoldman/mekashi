@@ -14,7 +14,7 @@ use siem_contracts::{
     BatchCommitted, ErrorKind, InterfaceError, StageStat, SystemClock, TableName, Timestamp,
 };
 use storage::testing::MemoryTables;
-use storage::{AppendCommitter, EventCommitter, FailureCommitter, Stores, Tables};
+use storage::{AppendCommitter, EventCommitter, FailureCommitter, Stores, TableTurns, Tables};
 
 struct Storage {
     tables: Arc<Faulty<MemoryTables>>,
@@ -38,6 +38,7 @@ impl Storage {
         let stores = Stores {
             tables: tables.clone(),
             kv: kv.clone(),
+            turns: TableTurns::default(),
         };
         Self {
             events: event_committer(stores, &queues, &built_programs()),
@@ -56,6 +57,7 @@ impl Storage {
         Stores {
             tables: self.tables.clone(),
             kv: self.kv.clone(),
+            turns: TableTurns::default(),
         }
     }
 
@@ -611,6 +613,7 @@ impl Storage {
         let stores = Stores {
             tables: self.tables.clone(),
             kv: Arc::new(kv),
+            turns: TableTurns::default(),
         };
         event_committer(stores, &self.queues, &built_programs())
     }

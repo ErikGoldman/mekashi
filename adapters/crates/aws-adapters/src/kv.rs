@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use aws_sdk_dynamodb::Client;
 use aws_sdk_dynamodb::config::retry::RetryConfig;
 use aws_sdk_dynamodb::types::{AttributeValue, KeysAndAttributes, ReturnValue};
+use futures::{StreamExt, stream};
 use siem_contracts::interfaces::{
     Clock, GroupCounts, Kv, KvKey, KvPage, KvRecord, RunningCounts, require_small_value,
 };
@@ -17,6 +18,7 @@ use crate::{page_size, permanent};
 const MAX_PAGE: i32 = 1_000;
 /// DynamoDB takes no more keys in one read.
 const KEYS_PER_READ: usize = 100;
+const READS_AT_ONCE: usize = 20;
 
 const PARTITION: &str = "partition";
 const SORT: &str = "sort";
@@ -148,9 +150,14 @@ impl Kv for DynamoKv {
         }
         // DynamoDB refuses a read that names a key twice.
         let distinct: Vec<&KvKey> = keys.iter().collect::<HashSet<_>>().into_iter().collect();
+        let reads = distinct
+            .chunks(KEYS_PER_READ)
+            .map(|keys| self.read_all(keys));
+        let reads: Vec<_> = reads.collect();
+        let mut reads = stream::iter(reads).buffer_unordered(READS_AT_ONCE);
         let mut found = HashMap::new();
-        for keys in distinct.chunks(KEYS_PER_READ) {
-            for item in self.read_all(keys).await? {
+        while let Some(items) = reads.next().await {
+            for item in items? {
                 if let Some(record) = self.live_record(&item)? {
                     found.insert(record.key.clone(), record);
                 }

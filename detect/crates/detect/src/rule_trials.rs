@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,12 +8,12 @@ use siem_contracts::decisions::{
     StageProgram,
 };
 use siem_contracts::interfaces::Clock;
-use siem_contracts::{Event, InterfaceError, TimeWindow};
+use siem_contracts::{Event, InterfaceError, Sha256, TimeWindow};
 
 use crate::candidates::{Candidate, candidates_among};
 use crate::findings::{earlier, new_trace_id};
 use crate::sigma::{NotImported, read_sigma_rule};
-use crate::{EventFilter, Rule, StoredEvents};
+use crate::{Rule, StoredEvents};
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_EXAMPLES: usize = 5;
@@ -61,12 +62,7 @@ impl RuleTrials {
         };
         let events = self
             .events
-            .in_window(
-                &rule.source_id,
-                &window,
-                &EventFilter::everything(),
-                &new_trace_id(),
-            )
+            .in_window(&rule.source_id, &window, &new_trace_id())
             .await?;
         let mut examples = self.completing_events(&rule, &events).await?;
         let matches = examples.len();
@@ -88,12 +84,15 @@ impl RuleTrials {
     ) -> Result<Vec<Event>, ProgramFailure> {
         let mut services = TrialServices {
             candidates: candidates_among(rule, events),
-            completing: Vec::new(),
+            completing: HashSet::new(),
         };
         let one_message = BatchStart { attempts: vec![1] };
         let plan = self.program.run(&one_message, &mut services).await?;
         match plan.destinations[..] {
-            [Destination::Succeeded] => Ok(services.completing),
+            [Destination::Succeeded] => {
+                let is_completing = |event: &&Event| services.completing.contains(&event.event_id);
+                Ok(events.iter().filter(is_completing).cloned().collect())
+            }
             _ => Err(ProgramFailure::BadReply),
         }
     }
@@ -101,7 +100,7 @@ impl RuleTrials {
 
 struct TrialServices {
     candidates: Vec<Candidate>,
-    completing: Vec<Event>,
+    completing: HashSet<Sha256>,
 }
 
 #[async_trait]
@@ -114,8 +113,8 @@ impl Services<Detecting> for TrialServices {
             }
             DetectingCall::Store { candidate, last } => {
                 let candidate = &self.candidates[candidate as usize];
-                let (_, event) = &candidate.events[last as usize];
-                self.completing.push(event.clone());
+                let event = &candidate.events[last as usize];
+                self.completing.insert(event.event_id.clone());
                 DetectingReply::Done
             }
             DetectingCall::Alert { .. } | DetectingCall::Score { .. } | DetectingCall::Count => {

@@ -17,7 +17,7 @@ locals {
   services = {
     # Faces the internet.
     receive = {
-      stages = [], jobs = [], checks = {}, count = 2, most = null, cpu = 256, memory = 512
+      stages = [], jobs = [], checks = {}, count = 2, most = null, cpu = 256, memory = 1024
       takes  = [], sends = ["accepted"]
       reads  = [], writes = ["inbox"], deletes = [], tables = "none", secrets = []
     }
@@ -25,7 +25,7 @@ locals {
       budget = "ingest"
       stages = ["batcher", "record-marker"], jobs = []
       checks = { "1 hour" = ["sweep-raw-files", "sweep-inbox"] }
-      most   = local.many, cpu = 512, memory = 2048
+      most   = local.many, cpu = 1024, memory = 2048
       takes  = ["accepted", "stored"], sends = ["parse", "stats"]
       reads  = ["inbox", "raw"], writes = ["raw"], deletes = ["inbox", "raw"], tables = "none", secrets = []
     }
@@ -41,15 +41,22 @@ locals {
       budget = "store"
       stages = [
         "event-committer", "failure-committer", "signal-committer", "entity-committer", "review-committer",
-        "case-committer", "cost-committer", "stat-committer",
+        "case-committer", "cost-committer", "stat-committer", "tidy-committer",
       ]
       jobs   = ["tidy-tables"]
       checks = { "1 hour" = ["list-outdated-copies"] }
       # A table can have only one commit at a time.
-      most  = 1, cpu = 1024, memory = 4096
-      takes = ["parsed", "failures", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows", "stats"]
-      sends = ["committed", "stored", "failures"]
+      most  = 1, cpu = 2048, memory = 4096
+      takes = ["parsed", "failures", "signal_rows", "entity_rows", "group_reviews", "case_history", "cost_rows", "stats", "tidied"]
+      sends = ["committed", "stored", "failures", "tidy_tasks", "tidied"]
       reads = [], writes = [], deletes = [], tables = "write", secrets = []
+    }
+    # Writes merged files and the index for the one that changes the tables. Before that, nobody sees them.
+    tidy = {
+      budget = "store"
+      stages = ["tidy-worker"], jobs = [], checks = {}, most = local.many, cpu = 1024, memory = 4096
+      takes  = ["tidy_tasks"], sends = ["tidied"]
+      reads  = ["tables"], writes = ["tables/siem/*/data"], deletes = [], tables = "none", secrets = []
     }
     detect = {
       budget = "detect"

@@ -38,8 +38,19 @@
 - **It is split by day, like the events.** Somebody who is in the logs of every day is in every file, so only the days make a
   question about them cheap. With 10 million events in 30 days, the newest logs of such a person took 0.94 s without a range of
   time and 0.10 s for the last day.
-- **The index is written after the events, by a process of its own.** No commit waits for it. A file that is not in it
+- **The index is written after the events, by others.** No commit waits for it. A file that is not in it
   yet is read, which the proved program `core/query_route` decides.
+- **Merges and the index are work for any number of workers.** A planner looks at the tables every 10 seconds and only says what
+  is to be done: `merge_choice` chooses the merges, and files of events without an entry need one. The tidy workers read and write
+  the files, which takes long and changes no table. The tidy committer puts up to 1,000 results into the tables at once, which is quick.
+  Snowflake divides the merging of its small files in a similar way.
+- **All of this work can be done twice, late or not at all.** A swap happens only if the table still has all old files and not
+  yet the new ones, and a merge only if it has as many rows as its files. The planner remembers for an hour what it has given
+  away. That only saves work, so it is in memory and two planners do no harm.
+- **The index forgets slowly.** A file never changes, so what the index says about one stays true, also when the file is gone.
+  The planner takes a file of the index out once more than half of its entries are about files that are gone. What it said about the others
+  is missing until the next plan, and meanwhile queries read those.
+- **Those who change a table in one process take turns.** Otherwise a slow commit would always lose to quick ones.
 - **A query about an entity sees only its events, whether files are skipped or not.** Otherwise the result would depend
   on how far the index is. There is one exception to know: if a record is in two raw files, and only the older parser
   found the entity, the older event is shown.
@@ -56,7 +67,7 @@
 - **DuckDB reads S3 itself**, and a query can still reach only the files of the tables, although the connection has credentials.
 - **Outdated lists of snapshots are deleted, and the list itself stays short.** The value index and the list of outdated copies keep
   their newest 20 snapshots. The data files of a snapshot that is not listed any more stay for now.
-- **A merge tries again if others change the table meanwhile**, as long as the table still has all files that it merged. A file never
+- **A swap tries again if others change the table meanwhile**, as long as the table still has all files that were merged. A file never
   changes, so the merged one is still right. Before, a table that always changes would never have got larger files.
 
 ## Our own Iceberg library

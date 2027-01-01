@@ -22,6 +22,11 @@
 - **A sent record is counted once per raw object.** If a retry puts it in two, it is counted twice, so
   a trend can be slightly high after an outage. Refused requests are not counted.
 - **There is no ingest cap and no `429`**, because budgets only alert.
+- **A `503` with `Retry-After` means that this endpoint has no memory left** for another body. It counts the bytes that it holds, and reads and
+  decompresses a body in small steps, so that many large bodies at once cannot end the process. The sender tries again, and
+  AWS starts more endpoints when they are busy.
+- **The batcher sorts the messages of a batch by source, and takes at most 64 MB of bodies at once.** So few sources share a raw file, the raw
+  files are large, and its memory has a limit. An envelope says how large a stored body is.
 
 - **The order of the steps is proved to lose nothing.** `core/PROPERTIES.md` says which step needs which, and
   the chaos test checks that Ingest keeps to it.

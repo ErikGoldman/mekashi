@@ -11,12 +11,14 @@ mod endpoint;
 mod http;
 mod inbox;
 mod raw_sweeper;
+mod upload_memory;
 
 pub use batcher::Batcher;
 pub use endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
 pub use http::router;
 pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS, load as load_inbox_body};
 pub use raw_sweeper::RawSweeper;
+pub use upload_memory::UploadMemory;
 
 /// How many objects a sweeper deleted, and how many it could not check or delete. It tries those
 /// again on its next run.

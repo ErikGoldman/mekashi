@@ -3,10 +3,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use siem_contracts::batch::run_stage;
 use siem_contracts::decisions::{DecisionProgram, Detecting, LookCheck, StageProgram};
-use siem_contracts::interfaces::{Clock, Disposition, Handler, Message, Queue, RunningCounts};
+use siem_contracts::interfaces::{
+    BlobStore, Clock, Disposition, Handler, Kv, Message, Queue, RunningCounts,
+};
 
+use crate::RuleBook;
 use crate::detect_services::DetectServices;
-use crate::{RuleBook, StoredEvents};
 
 /// Applies the rules to each raw object whose events are in the table.
 ///
@@ -14,13 +16,17 @@ use crate::{RuleBook, StoredEvents};
 /// does anything else, and finishes a message only when everybody knows of its signals.
 /// [`DetectServices`] carries the steps out.
 ///
-/// Several detectors can work at the same time. If a rule counts events, they add up what they find, and read the events
-/// of a group only if it can have a match that nobody knows yet.
+/// Several detectors can work at the same time. If a rule counts events, each detector writes down what it finds of a group
+/// and adds it to the counts of the others. It reads the notes of all only if the group can have a match that nobody knows
+/// yet. So it never searches the table, and the work grows with the new events alone.
 pub struct Detector {
-    pub events: Arc<dyn StoredEvents>,
+    /// Where the files of the tables are.
+    pub table_files: Arc<dyn BlobStore>,
     pub rules: RuleBook,
     /// How many events each group has.
     pub counts: Arc<dyn RunningCounts>,
+    /// The events themselves, by group.
+    pub notes: Arc<dyn Kv>,
     /// Receives an [`Alert`](siem_contracts::Alert) for each mandatory alert. Read by the Console.
     pub alerts: Arc<dyn Queue>,
     /// Receives each [`Signal`](siem_contracts::Signal). Read by Scoring.

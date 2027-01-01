@@ -12,6 +12,7 @@ use siem_contracts::{
 use uuid::Uuid;
 
 use crate::inbox;
+use crate::upload_memory::UploadMemory;
 
 /// Largest request body. Several of them still fit in one raw object.
 pub const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -22,6 +23,8 @@ pub struct Endpoint {
     /// Read by the [`Batcher`](crate::Batcher).
     pub queue: Arc<dyn Queue>,
     pub clock: Arc<dyn Clock>,
+    /// For the bodies that arrive at the same time.
+    pub memory: UploadMemory,
 }
 
 pub struct Submission {
@@ -42,10 +45,15 @@ pub enum Rejection {
     EmptyBody,
     #[error("the body is larger than {MAX_BODY_BYTES} bytes, counted after decompression")]
     BodyTooLarge,
+    /// Nobody is there any more to read this.
+    #[error("the connection ended before the body did")]
+    Interrupted,
     #[error("only gzip is supported as a content encoding")]
     UnsupportedEncoding,
     #[error("the body is not valid gzip")]
     DamagedEncoding,
+    #[error("too many requests arrive at once")]
+    Busy,
     /// The data may or may not be stored. The sender keeps it and tries again.
     #[error("the request could not be stored")]
     NotStored(#[from] InterfaceError),
@@ -100,7 +108,10 @@ impl Endpoint {
         if message.len() >= MAX_MESSAGE_BYTES {
             let path = inbox::path(&envelope.received_at, &envelope.record_id);
             inbox::store(&*self.blobs, &path, &submission.body).await?;
-            envelope.body = EnvelopeBody::Stored { path };
+            envelope.body = EnvelopeBody::Stored {
+                path,
+                bytes: submission.body.len() as u64,
+            };
             message = to_json(&envelope);
         }
         self.queue.send(&message).await?;

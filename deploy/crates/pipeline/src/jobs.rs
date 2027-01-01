@@ -9,7 +9,7 @@ use parsers::{ParserRepairer, UNREAD_LOGS};
 use score::{GroupReviewer, REVIEW_REQUESTS};
 use serde::Deserialize;
 use siem_contracts::Result;
-use storage::{DuckDbEngine, IcebergTables};
+use storage::{DuckDbEngine, IcebergTables, TidyPlanner};
 
 use crate::Seams;
 
@@ -110,7 +110,7 @@ pub struct Jobs {
     pub parser_repairer: ParserRepairer,
     pub raw_sweeper: RawSweeper,
     pub inbox_sweeper: InboxSweeper,
-    pub tables: Arc<IcebergTables>,
+    pub tidy_planner: TidyPlanner,
     pub query_engine: Arc<DuckDbEngine>,
 }
 
@@ -126,7 +126,7 @@ impl Jobs {
             parser_repairer: seams.parser_repairer(),
             raw_sweeper: seams.raw_sweeper(),
             inbox_sweeper: seams.inbox_sweeper(),
-            tables,
+            tidy_planner: seams.tidy_planner(tables),
             query_engine,
         }
     }
@@ -155,11 +155,7 @@ impl Jobs {
                 done(job, self.parser_repairer.promoter.apply_settings().await).is_some()
             }
             Job::RepairParsers => done(job, self.parser_repairer.repair_waiting().await).is_some(),
-            Job::TidyTables => {
-                // Merges first, so that the index has the new files soon.
-                let merged = done(job, self.tables.merge_small_files().await).is_some();
-                done(job, self.tables.update_value_index().await).is_some() && merged
-            }
+            Job::TidyTables => done(job, self.tidy_planner.plan().await).is_some(),
             Job::ListOutdatedCopies => {
                 done(job, self.query_engine.list_outdated_copies().await).is_some()
             }

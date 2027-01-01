@@ -97,7 +97,8 @@ fn an_object_that_expands_too_far_is_refused() {
 #[test]
 fn a_body_under_inbox_must_be_loaded_first() {
     let mut envelope = envelopes("syslog").remove(0);
-    envelope.body = serde_json::from_value(json!({"kind": "stored", "path": "inbox/a"})).unwrap();
+    let stored = json!({"kind": "stored", "path": "inbox/a", "bytes": 1});
+    envelope.body = serde_json::from_value(stored).unwrap();
     assert!(matches!(
         RawRecord::from_envelope(envelope.clone()),
         Err(RawObjectError::BodyNotLoaded(_))

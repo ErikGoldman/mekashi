@@ -12,8 +12,12 @@ use iceberg_tables::{
 };
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{BlobPage, BlobStore};
+use siem_contracts::testing::{MemoryKv, MemoryQueue};
 use siem_contracts::{BlobPath, Result, SnapshotId, SystemClock, TableName, Timestamp};
-use storage::{Commit, CommittedFiles, IcebergTables, RowWriter, Tables, definition};
+use storage::{
+    Commit, CommittedFiles, IcebergTables, RowWriter, Stores, TableTurns, Tables, TidyCommitter,
+    TidyPlanner, TidyWorker, definition,
+};
 use tempfile::TempDir;
 
 const SAVES: [u64; 4] = [1, 100, 500, 1_000];
@@ -42,6 +46,8 @@ async fn main() {
 async fn measure_saves(with_rows: bool) {
     let folder = TempDir::new().unwrap();
     let (tables, _) = open(&folder);
+    let tables = Arc::new(tables);
+    let tidying = Tidying::of(&tables, &folder);
     println!("\nsaves with rows: {with_rows}\n saves  this one  metadata file");
     let mut listed = Listed::default();
     let mut saves = 0;
@@ -50,7 +56,7 @@ async fn measure_saves(with_rows: bool) {
             save(&tables, &mut listed, saves, with_rows).await;
             saves += 1;
             if with_rows && saves % 10 == 0 {
-                tables.merge_small_files().await.unwrap();
+                tidying.tidy().await;
                 let past = tables.listed_commits(TableName::Events).await;
                 listed.head = past.unwrap().head;
             }
@@ -75,6 +81,44 @@ async fn measure_saves(with_rows: bool) {
         "a new process reads what the table lists in {}",
         in_ms(started.elapsed())
     );
+}
+
+/// All that merges the files, in this process.
+struct Tidying {
+    planner: TidyPlanner,
+    worker: TidyWorker,
+    committer: TidyCommitter,
+    tasks: Arc<MemoryQueue>,
+    tidied: Arc<MemoryQueue>,
+}
+
+impl Tidying {
+    fn of(tables: &Arc<IcebergTables>, folder: &TempDir) -> Self {
+        let (tasks, tidied) = (Arc::<MemoryQueue>::default(), Arc::<MemoryQueue>::default());
+        let clock = Arc::new(SystemClock);
+        let files = local_adapters::tables_in(folder.path()).unwrap().files;
+        let stores = Stores {
+            tables: tables.clone(),
+            kv: Arc::new(MemoryKv::new(clock.clone())),
+            turns: TableTurns::default(),
+        };
+        Self {
+            planner: TidyPlanner::new(tables.clone(), tasks.clone(), tidied.clone(), clock),
+            worker: TidyWorker {
+                files,
+                tidied: tidied.clone(),
+            },
+            committer: TidyCommitter { stores },
+            tasks,
+            tidied,
+        }
+    }
+
+    async fn tidy(&self) {
+        self.planner.plan().await.unwrap();
+        self.tasks.deliver(&self.worker, 1_000).await.unwrap();
+        self.tidied.deliver(&self.committer, 1_000).await.unwrap();
+    }
 }
 
 /// A table lists only its newest commits, as it does for the committers.

@@ -58,7 +58,7 @@ variable "dollars_per_gigabyte_hour" {
 }
 
 variable "dollars_per_million_database_changes" {
-  description = "What a million changes in DynamoDB cost in this region, paid per request. The running counts of the detector are such changes."
+  description = "What a million changes in DynamoDB cost in this region, paid per request. The running counts and the notes of the detector are such changes."
   type        = number
   default     = 0.625
 }

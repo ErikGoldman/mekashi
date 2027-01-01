@@ -14,7 +14,6 @@ mod promotion;
 mod proposals;
 mod record_marker;
 mod repair;
-mod rows;
 mod runtime;
 mod sandbox;
 mod starter;
@@ -38,7 +37,6 @@ pub use proposals::{
 };
 pub use record_marker::RecordMarker;
 pub use repair::{Cause, ParserRepairer, RepairReport, UNREAD_LOGS, UnreadLogs, unread_logs_of};
-pub use rows::{RowsError, event_rows, read_events, read_failures};
 pub use runtime::{MAX_EVENTS_PER_RECORD, ParsedEvent, Parser, TIME_LIMIT};
 pub use sandbox::{
     RecordResult, Sandbox, SandboxError, SandboxLimits, SandboxedParser, run_in_sandbox,

@@ -96,8 +96,8 @@ passes. The spec's own come first, because gates 2 to 4 depend on them.
 `StageStat.skipped` was added for invariant I6, and `StageStat.stat_id` so that a retry is not counted
 twice. `value_index` has no row schema because only Storage
 reads and writes it. `QueryRequest.having` names the values that a query is about, and `window` its range of time, because Storage cannot find
-them out from the statement. `event_times` in `ParsedBatch` and `BatchCommitted` says when the events of a raw file happened, so
-that the detector reads only their days.
+them out from the statement. `BatchCommitted` names the files with the new events, so
+that the detector needs no query.
 
 ## Changes of settings
 

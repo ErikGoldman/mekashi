@@ -92,7 +92,7 @@ impl RawRecord {
     pub fn from_envelope(envelope: Envelope) -> Result<Self, RawObjectError> {
         let body = match &envelope.body {
             EnvelopeBody::Inline { base64 } => STANDARD.decode(base64)?,
-            EnvelopeBody::Stored { path } => {
+            EnvelopeBody::Stored { path, .. } => {
                 return Err(RawObjectError::BodyNotLoaded(path.clone()));
             }
         };

@@ -1,17 +1,19 @@
 use std::sync::Arc;
 
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use futures::StreamExt;
 use serde_json::json;
-use siem_contracts::NonEmptyText;
+use siem_contracts::{Id, NonEmptyText};
 
 use crate::content_encoding;
 use crate::endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
+use crate::upload_memory::Reserved;
 
 const RETRY_AFTER_SECONDS: &str = "5";
 
@@ -29,29 +31,7 @@ async fn receive(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let credential = text(&headers, AUTHORIZATION.as_str())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    let source_id = match endpoint.authenticate(&source_id, credential).await {
-        Ok(source_id) => source_id,
-        Err(rejection) => return rejection.into_response(),
-    };
-    let Ok(body) = to_bytes(body, MAX_BODY_BYTES).await else {
-        return Rejection::BodyTooLarge.into_response();
-    };
-    let encoding = headers
-        .get(CONTENT_ENCODING)
-        .map(|value| value.to_str().unwrap_or("unreadable"));
-    let body = match content_encoding::decode(encoding, body.into()) {
-        Ok(body) => body,
-        Err(rejection) => return rejection.into_response(),
-    };
-    let submission = Submission {
-        content_type: content_type(&headers),
-        idempotency_key: text(&headers, "idempotency-key").map(str::to_owned),
-        body,
-    };
-    match endpoint.accept(source_id, submission).await {
+    match store(&endpoint, &source_id, &headers, body).await {
         Ok(record_id) => (
             StatusCode::ACCEPTED,
             Json(json!({ "record_id": record_id })),
@@ -59,6 +39,44 @@ async fn receive(
             .into_response(),
         Err(rejection) => rejection.into_response(),
     }
+}
+
+async fn store(
+    endpoint: &Endpoint,
+    source_id: &str,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Id, Rejection> {
+    let credential = text(headers, AUTHORIZATION.as_str())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    let source_id = endpoint.authenticate(source_id, credential).await?;
+    let mut memory = endpoint.memory.reserve_nothing();
+    let body = read(body, &mut memory).await?;
+    let encoding = headers
+        .get(CONTENT_ENCODING)
+        .map(|value| value.to_str().unwrap_or("unreadable"));
+    let body = content_encoding::decode(encoding, body, &mut memory)?;
+    let submission = Submission {
+        content_type: content_type(headers),
+        idempotency_key: text(headers, "idempotency-key").map(str::to_owned),
+        body,
+    };
+    endpoint.accept(source_id, submission).await
+}
+
+async fn read(body: Body, memory: &mut Reserved) -> Result<Vec<u8>, Rejection> {
+    let mut chunks = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|_| Rejection::Interrupted)?;
+        if bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(Rejection::BodyTooLarge);
+        }
+        memory.grow(chunk.len())?;
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -82,10 +100,11 @@ impl IntoResponse for Rejection {
         let status = match &self {
             Rejection::Unauthorized => StatusCode::UNAUTHORIZED,
             Rejection::Disabled => StatusCode::FORBIDDEN,
-            Rejection::EmptyBody => StatusCode::BAD_REQUEST,
+            Rejection::EmptyBody | Rejection::Interrupted => StatusCode::BAD_REQUEST,
             Rejection::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Rejection::UnsupportedEncoding => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Rejection::DamagedEncoding => StatusCode::BAD_REQUEST,
+            Rejection::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Rejection::NotStored(error) => {
                 tracing::error!(%error, "a request could not be stored");
                 StatusCode::SERVICE_UNAVAILABLE

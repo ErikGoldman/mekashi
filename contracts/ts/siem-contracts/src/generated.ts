@@ -214,6 +214,10 @@ export type SettingName =
   | "index_fields"
   | "event_times"
   | "spending_limit";
+/**
+ * merge: one file with the same rows takes the place of these. index_values: the value index learns what is in these files of events.
+ */
+export type TidyKind = "merge" | "index_values";
 
 /**
  * The parser that a source uses now. Written by the promotion flow, and read by the parser runtime. contracts/PARSERS.md describes the program.
@@ -328,17 +332,20 @@ export interface BatchCommitted {
   raw_object_id: Id;
   snapshot_id: SnapshotId;
   /**
-   * The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.
+   * The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
    */
-  event_times?: TimeWindow;
+  event_files: FinishedFile[];
   is_replay: boolean;
 }
 /**
- * Includes start, excludes end.
+ * A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
  */
-export interface TimeWindow {
-  start: Timestamp;
-  end: Timestamp;
+export interface FinishedFile {
+  /**
+   * Below the root of the storage of the tables.
+   */
+  path: BlobPath;
+  bytes: number;
 }
 export interface TotalBudget {
   kind: "total";
@@ -480,6 +487,10 @@ export interface InlineBody {
 export interface StoredBody {
   kind: "stored";
   path: BlobPath;
+  /**
+   * Of the body as it was posted, so that a reader knows how much memory it takes.
+   */
+  bytes: number;
 }
 /**
  * An Envelope without its body. A raw object stores it beside the original body bytes.
@@ -610,16 +621,6 @@ export interface ExpectedSender {
    * Nobody expects its logs any more.
    */
   is_retired: boolean;
-}
-/**
- * A data file of a table that is where the table has its files. Nobody can see its rows before it is added.
- */
-export interface FinishedFile {
-  /**
-   * Below the root of the storage of the tables.
-   */
-  path: BlobPath;
-  bytes: number;
 }
 /**
  * Fields copied into entities. A source's list replaces the global list.
@@ -811,10 +812,6 @@ export interface ParsedBatch {
    */
   record_states: RecordStates;
   /**
-   * From the first event to right after the last one. Absent if there are no events.
-   */
-  event_times?: TimeWindow;
-  /**
    * True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
    */
   is_replay?: boolean;
@@ -902,6 +899,13 @@ export interface QueryEvidence {
    * The query saw only events of this time. Absent if it saw all.
    */
   window?: TimeWindow;
+}
+/**
+ * Includes start, excludes end.
+ */
+export interface TimeWindow {
+  start: Timestamp;
+  end: Timestamp;
 }
 /**
  * Rows in result order. Each row has one value per column.
@@ -1182,6 +1186,27 @@ export interface TaskAssignment {
 export interface PreviousAssignment {
   primary: NonEmptyText;
   fallback?: NonEmptyText;
+}
+/**
+ * Files that are ready to take the place of others. Written and read by Storage.
+ */
+export interface TidiedFiles {
+  schema_version: SchemaVersion;
+  table: TableName;
+  replaced: FinishedFile[];
+  added: FinishedFile[];
+}
+/**
+ * Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.
+ */
+export interface TidyTask {
+  schema_version: SchemaVersion;
+  kind: TidyKind;
+  /**
+   * The one that the files are in.
+   */
+  table: TableName;
+  files: FinishedFile[];
 }
 /**
  * A person's judgment of a case. Written by Console, and applied by Scoring.

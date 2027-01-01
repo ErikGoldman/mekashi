@@ -29,6 +29,7 @@ score = { path = "../../../score/crates/score" }
 # "testing" can unpack a raw file for the page.
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 storage = { path = "../../../storage/crates/storage" }
+table-rows = { path = "../../../storage/crates/table-rows" }
 sign-in = { path = "../../../console/crates/sign-in" }
 thiserror = "2.0.27"
 tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread", "net", "time"] }

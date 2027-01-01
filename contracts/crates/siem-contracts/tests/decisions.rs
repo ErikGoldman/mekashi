@@ -1196,7 +1196,6 @@ fn look_check() -> Vec<KnownAnswer> {
         at_least: 5,
         counting: 5,
         completing: 1,
-        is_every_event_counted: true,
         is_reported: false,
     };
     let case = |name, facts, answer| known::<LookCheck>(name, facts, answer);
@@ -1217,15 +1216,6 @@ fn look_check() -> Vec<KnownAnswer> {
                 ..facts
             },
             Skip,
-        ),
-        case(
-            "one is missing, but not all were counted",
-            LookFacts {
-                counting: 4,
-                is_every_event_counted: false,
-                ..facts
-            },
-            Look,
         ),
         case(
             "everybody knows",

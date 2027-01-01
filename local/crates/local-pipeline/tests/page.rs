@@ -12,12 +12,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use decision_programs::built_programs;
 use detect::{
-    Arrivals, EnoughSignals, EventFilter, LogSpending, QueriedEvents, Rule, StoredEvents,
-    StoredObject, Volumes, WeakSignals,
+    Arrivals, EnoughSignals, LogSpending, QueriedEvents, StoredEvents, Volumes, WeakSignals,
 };
 use local_pipeline::{LOCAL_CREDENTIAL, LocalPipeline, PipelineSettings, model_providers, router};
-use parsers::event_rows;
-use pipeline::parser_sandbox;
+use pipeline::{Stage, parser_sandbox};
 use serde_json::{Value, json};
 use siem_contracts::SystemClock;
 use siem_contracts::identity::sha256;
@@ -30,6 +28,7 @@ use siem_contracts::{
 };
 use sign_in::PageAddress;
 use sign_in::testing::SignedIn;
+use table_rows::event_rows;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
@@ -182,7 +181,6 @@ impl Page {
             "parser_id": "p", "promotion_seq": events[0].promotion_seq, "event_files": files,
             "failure_files": [],
             "event_count": events.len(), "failure_count": 0, "record_states": "p",
-            "event_times": TimeWindow::around(events.iter().map(|event| &event.event_time)).unwrap(),
         });
         self.pipeline
             .queues
@@ -613,8 +611,8 @@ async fn a_search_about_one_host_skips_files_and_misses_nothing() {
         page.finish().await;
     }
     assert_eq!(search("WEB-1").await, (2, true));
-    let update = page.pipeline.update_value_index().await.unwrap();
-    assert_eq!((update.added, update.removed), (3, 0));
+    assert_eq!(page.pipeline.plan_tidying().await.unwrap().indexed, 3);
+    page.finish().await;
     assert_eq!(search("WEB-1").await, (2, false));
     assert_eq!(search("web").await, (0, false));
     assert_eq!(search("").await, (3, true));
@@ -734,6 +732,7 @@ async fn logs_can_be_stored_and_read_again_while_files_are_merged() {
     assert_eq!(event_files().await, 10);
     let (_, report) = page.post("/api/tables/merge", Value::Null).await;
     assert!(report["merged"].as_u64().unwrap() >= 10, "{report}");
+    page.finish().await;
     assert_eq!(event_files().await, 1);
     assert_eq!(page.find_events("", "").await.len(), 10);
 
@@ -744,7 +743,9 @@ async fn logs_can_be_stored_and_read_again_while_files_are_merged() {
     assert_eq!(replayed["raw_files"], 11);
     let merging = async {
         for _ in 0..5 {
-            page.pipeline.merge_small_files().await.unwrap();
+            page.pipeline.plan_tidying().await.unwrap();
+            page.pipeline.run_once(Stage::TidyWorker).await.unwrap();
+            page.pipeline.run_once(Stage::TidyCommitter).await.unwrap();
         }
     };
     tokio::join!(page.finish(), merging);
@@ -941,195 +942,13 @@ async fn an_older_copy_of_an_event_is_in_no_window() {
                 .unwrap(),
         };
         let found = stored
-            .in_window(&source_id, &window, &EventFilter::everything(), &trace_id)
+            .in_window(&source_id, &window, &trace_id)
             .await
             .unwrap();
         let found: Vec<_> = found.iter().map(|event| &event.event_id).collect();
         let expected: Vec<_> = expected.iter().map(|event| &event.event_id).collect();
         assert_eq!(found, expected, "at {hour}");
     }
-    let named = ["old", "new", "unknown"].map(|id| StoredObject {
-        raw_object_id: id.parse().unwrap(),
-        event_times: serde_json::from_value(all_time()).unwrap(),
-    });
-    let by_raw_object = stored.of_raw_objects(&named, &trace_id).await.unwrap();
-    // The old raw object has a copy of both events, and one of these is not the current one.
-    for (raw_object, expected) in [("old", vec!["new", "old"]), ("new", vec!["new"])] {
-        let events = by_raw_object[&raw_object.parse().unwrap()].iter();
-        let mut from: Vec<_> = events.map(|event| event.raw_object_id.as_str()).collect();
-        from.sort_unstable();
-        assert_eq!(from, expected, "{raw_object}");
-    }
-    assert_eq!(by_raw_object.len(), 2);
-}
-
-/// Where a rule looks, and beside it. The values are of every kind, also in lists and behind them.
-fn odd_values() -> Vec<Value> {
-    let plain = [
-        json!(null),
-        json!(true),
-        json!(5),
-        json!(-5),
-        json!(5.0),
-        json!("5"),
-        json!("true"),
-        json!("it's \" \\ \n $1 %"),
-        json!("before\u{0}after"),
-        json!("x".repeat(100_000)),
-        json!(""),
-        json!("it's \"é\" \\ / \u{0} \u{1f600}\n"),
-        json!("[]"),
-        json!([]),
-        json!({}),
-    ];
-    let around: [fn(&Value) -> Value; 9] = [
-        |value| json!({ "a-1": { "b": value } }),
-        |value| json!({ "a-1": { "b": [1, value] } }),
-        |value| json!({ "a-1": [{ "b": value }, { "c": 1 }] }),
-        |value| json!({ "a-1": [[{ "b": [[value]] }]] }),
-        |value| json!({ "a-1": { "b": { "c": value } } }),
-        |value| json!({ "a-1": value }),
-        |value| json!({ "a-1.b": value, "a-1": { "b": 7 } }),
-        |value| json!({ "other": value }),
-        |value| json!({ "other": "first", "a-1": { "b": value } }),
-    ];
-    around
-        .iter()
-        .flat_map(|around| plain.iter().map(around))
-        .collect()
-}
-
-fn odd_conditions() -> Vec<Value> {
-    let values = odd_values()
-        .into_iter()
-        .map(|value| value["a-1"]["b"].clone());
-    let plain = values.filter(|value| value.is_string() || value.is_number() || value.is_boolean());
-    let tests = plain.map(|value| json!({ "fields": { "unmapped.a-1.b": value } }));
-    let mut conditions: Vec<Value> = tests.collect();
-    conditions.sort_by_key(Value::to_string);
-    conditions.dedup();
-    let (one, other) = (conditions[0].clone(), conditions[1].clone());
-    conditions.extend([
-        json!({ "any": [one, other] }),
-        json!({ "all": [{ "not": one }, { "fields": { "class_uid": 0 } }] }),
-        json!({ "not": { "any": [one, other] } }),
-        json!({ "fields": { "class_uid": 0, "unmapped.a-1.b": { "like": "*5*" } } }),
-        json!({ "fields": { "unmapped.a-1": { "exists": false } } }),
-        json!({ "fields": { "class_uid": 3002 } }),
-    ]);
-    conditions
-}
-
-/// In the table of the page.
-async fn store_odd_events(page: &Page) -> Vec<Event> {
-    let golden = include_str!("../../../../contracts/fixtures/golden/syslog/events.json");
-    let usual = &serde_json::from_str::<Vec<Event>>(golden).unwrap()[0];
-    let odd = odd_values().into_iter().enumerate().map(|(number, value)| {
-        let mut event = usual.clone();
-        event.event_id = format!("{number:064x}").parse().unwrap();
-        event.unmapped = serde_json::from_value(value).unwrap();
-        event
-    });
-    let events: Vec<Event> = odd.collect();
-    page.store_events("odd", &events).await;
-    events
-}
-
-/// A missed event could be a missed attack.
-#[tokio::test]
-async fn a_filter_never_leaves_out_an_event_that_a_rule_needs() {
-    let page = Page::new().await;
-    let events = store_odd_events(&page).await;
-    let stored = QueriedEvents {
-        engine: page.pipeline.query_engine.clone(),
-        max_cost: Microusd::from(0),
-    };
-    let window = TimeWindow {
-        start: "2026-01-15T00:00:00.000Z".parse().unwrap(),
-        end: "2026-01-16T00:00:00.000Z".parse().unwrap(),
-    };
-    let (source_id, trace_id) = ("syslog".parse().unwrap(), "0".repeat(32).parse().unwrap());
-    let (mut left_out, mut needed) = (0, 0);
-    for condition in odd_conditions() {
-        let rule = json!({
-            "rule_id": "odd", "rule_version": 1, "title": "Odd", "source_id": "syslog",
-            "severity": "low", "mandatory_alert": false, "window_seconds": 60, "match": condition,
-        });
-        let rule = Rule::from_json(&rule.to_string()).unwrap();
-        let filter = EventFilter::for_rules([&rule]);
-        let found = stored.in_window(&source_id, &window, &filter, &trace_id);
-        let found = found.await.unwrap();
-        for event in events.iter().filter(|event| rule.is_completed_by(event)) {
-            assert!(found.contains(event), "{condition}: {:?}", event.unmapped);
-            needed += 1;
-        }
-        left_out += events.len() - found.len();
-    }
-    assert!(left_out > 100 && needed > 100, "{left_out} {needed}");
-}
-
-#[tokio::test]
-async fn a_filter_never_leaves_out_an_event_of_the_group_that_is_read() {
-    let page = Page::new().await;
-    let events = store_odd_events(&page).await;
-    let stored = QueriedEvents {
-        engine: page.pipeline.query_engine.clone(),
-        max_cost: Microusd::from(0),
-    };
-    let window = TimeWindow {
-        start: "2026-01-15T00:00:00.000Z".parse().unwrap(),
-        end: "2026-01-16T00:00:00.000Z".parse().unwrap(),
-    };
-    let (source_id, trace_id) = ("syslog".parse().unwrap(), "0".repeat(32).parse().unwrap());
-    let check = |same: Value| {
-        let (stored, events, window) = (&stored, &events, &window);
-        let (source_id, trace_id) = (&source_id, &trace_id);
-        async move {
-            let any = json!({ "fields": { "class_uid": 0 } });
-            let rule = json!({
-                "rule_id": "odd", "rule_version": 1, "title": "Odd", "source_id": "syslog",
-                "severity": "low", "mandatory_alert": false, "window_seconds": 60, "match": any,
-                "after": { "at_least": 1, "match": any, "same": same },
-            });
-            let rule = Rule::from_json(&rule.to_string()).unwrap();
-            let (mut left_out, mut needed) = (0, 0);
-            for one in events {
-                let Some(filter) = EventFilter::for_group_of(&rule, one) else {
-                    continue;
-                };
-                let found = stored.in_window(source_id, window, &filter, trace_id);
-                let found = found.await.unwrap();
-                for event in events.iter().filter(|it| rule.are_in_one_group(one, it)) {
-                    assert!(found.contains(event), "{same}: {:?}", event.unmapped);
-                    needed += 1;
-                }
-                left_out += events.len() - found.len();
-            }
-            assert!(needed > 50, "{same}: {needed}");
-            left_out
-        }
-    };
-    // If one of several places is empty, the filter leaves out nothing.
-    let (one, _, _, other) = tokio::join!(
-        check(json!([["unmapped.a-1.b"]])),
-        check(json!([["unmapped.a-1.b", "unmapped.other"]])),
-        check(json!([["unmapped.other", "unmapped.a-1.b"]])),
-        check(json!([["class_uid"], ["unmapped.a-1.b"]])),
-    );
-    assert!(one > 100 && other > 100, "{one} {other}");
-    let newest = |since: &str| {
-        let since = since.parse().unwrap();
-        let (stored, source_id, trace_id) = (&stored, &source_id, &trace_id);
-        async move {
-            stored
-                .newest_since(source_id, &since, trace_id)
-                .await
-                .unwrap()
-        }
-    };
-    let times = events.iter().map(|event| event.event_time.clone());
-    assert_eq!(newest("2026-01-01T00:00:00.000Z").await, times.max());
-    assert_eq!(newest("2026-02-01T00:00:00.000Z").await, None);
 }
 
 #[tokio::test]

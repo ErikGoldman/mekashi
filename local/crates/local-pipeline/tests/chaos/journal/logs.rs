@@ -42,7 +42,7 @@ impl LogJournal {
         let envelope: Envelope = serde_json::from_str(envelope).unwrap();
         let (kind, path) = match &envelope.body {
             EnvelopeBody::Inline { .. } => (SentWhole, None),
-            EnvelopeBody::Stored { path } => (SentWithBody, Some(path)),
+            EnvelopeBody::Stored { path, .. } => (SentWithBody, Some(path)),
         };
         let mut state = self.state.lock().unwrap();
         state.write(&envelope.record_id, kind, path);

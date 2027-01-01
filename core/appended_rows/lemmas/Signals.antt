@@ -10,9 +10,9 @@ from Rattle.appended_rows.specs.Lemmas.Meaning use every_row_arrives_once
 from Rattle.commit_protocol.specs.Lemmas.Meaning use AllFinished
 from Rattle.detecting.specs use match_in
 from Rattle.detecting.specs.Lemmas.Meaning use Did, Effect, StorageTold
-from Rattle.detection_seam.specs use Entry, Follows, Group, Step, candidate_now, candidate_of
+from Rattle.detection_seam.specs use Entry, Follows, Group, Step, candidate_of
 from Rattle.detection_seam.specs.Lemmas.Meaning use
-    HasNews, IsAllDone, IsOnSince, every_match_reaches_everybody
+    IsAllDone, IsOnSince, candidate_since, every_match_reaches_everybody
 
 -- A signal has one row in the table of signals and one for each of its entities. `rows_of` gives the numbers of all
 -- these rows for a call of the run with `effects`, and `row` the history of each.
@@ -51,13 +51,13 @@ mod _ (only : Version) (row : ℕ → List RowStep) (rows_of : List Effect → (
   -- each of them once.
   pub every_match_is_in_the_tables : SendsRows → ((number : ℕ) → IsHistory only (row number))
       → ((number : ℕ) → AllFinished (row number)) → (group : Group) (past : List Step) → Follows group past
-      → IsAllDone past → (since : List Step) → IsOnSince since past → HasNews since past group.entries
-      → match_in (candidate_now past group) ≢ None
+      → IsAllDone past → (since : List Step) → IsOnSince since past
+      → match_in (candidate_since since past group) ≢ None
       → (is_seen : Entry → Bool) × (effects : List Effect) × (index : ℕ) × (place : ℕ) × (last : ℕ)
         × (match_in (candidate_of is_seen group) ≡ Some last)
         × Did effects (StorageTold index place last) × All IsThereOnce (rows_of effects index place last)
-  every_match_is_in_the_tables sends histories done group past so all_done since on news matches =
+  every_match_is_in_the_tables sends histories done group past so all_done since on matches =
       let (_, _, is_seen, index, effects, place, last, _, _, _, is_match, _, _, told) =
-            every_match_reaches_everybody group past so all_done since on news matches in
+            every_match_reaches_everybody group past so all_done since on matches in
       ( is_seen, effects, index, place, last, is_match, told
       , a_known_signal_is_in_the_tables sends histories done effects index place last told )

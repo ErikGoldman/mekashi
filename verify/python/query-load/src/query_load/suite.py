@@ -86,7 +86,7 @@ QUESTIONS = [
         about=("user", VICTIM),
         days=(DAYS - 1, DAYS),
     ),
-    Question("The new events that the detector reads", _OF_A_RAW_FILE, rows=ATTACK_EVENTS),
+    Question("The events of one raw file", _OF_A_RAW_FILE, rows=ATTACK_EVENTS),
     Question(
         "The same, if it knows their day",
         _OF_A_RAW_FILE,

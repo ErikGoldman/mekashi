@@ -27,7 +27,7 @@ pub use commit::{Change, Replaced};
 pub use day::{Day, Days};
 pub use files::TableFiles;
 pub use finished_files::DescribedFile;
-pub use merge::MergeLimits;
+pub use merge::{FileSwap, MergeLimits, Swapped};
 pub use metadata::Snapshot;
 pub use rows::rows_from_json;
 pub use schema::{

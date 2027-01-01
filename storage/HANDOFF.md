@@ -9,9 +9,9 @@
 - DuckDB queries behind `QueryEngine`. `events_current` hides copies of the same event, and `current_events(ids)` does it
   for a few events only.
 - The value index, which lets a query about an email address, IP address, file hash or whatever people chose skip files.
-  It is split by day too, so a question about one day reads only the index of that day. `make local` updates it every
-  10 seconds.
-- Small files of one day become one file, in every table. The local page shows how many files each table has.
+  It is split by day too, so a question about one day reads only the index of that day. The pipeline looks every
+  10 seconds for what it lacks.
+- Small files of one day become one file, in every table. Any number of workers can write these files and those of the index. The local page shows how many files each table has.
 - The tables can also be in S3, with Glue as the catalog. The same tests run in both places (the second time in `adapters/crates/aws-adapters/tests/tables.rs`), with `moto` as a stand-in
   for AWS. It has never run on AWS itself.
 - The local page searches stored events and shows counts by hour, day and month.
@@ -21,10 +21,11 @@
 
 - **The notes about older commits never go away.** There is one for each raw file in each table, and one for each single row such
   as a signal. At 12 MB for a raw file, 1 PB a day makes about 80 million of each kind a day.
-- **One copy of `store` publishes everything.** On this machine it adds 1,000 files in 0.1 s. On AWS the calls take longer, which nobody
-  has measured. If it is 1 s for 1,000 files, which is an estimate, 1 PB a day needs raw files of at least 12 MB.
-- **Each raw file makes a table file of its own**, at least one for each day. Merges put them together later. One merge runs at a time, at most 64 MB
-  every 10 seconds, and the value index takes 100 files every 10 seconds. A large volume needs larger files from the start.
+- **One copy of `store` publishes everything**, because a table takes one commit at a time. It adds up to 10,000 files at once. On this machine the
+  computing for that takes 0.9 s, and for 1,000 files 0.07 s. On AWS the calls take longer, which nobody has measured. If a commit of 10,000 files
+  takes 3 s there, which is a guess, 1 PB a day needs raw files of at least 4 MB.
+- **The planner reads the list of all files every 10 seconds**, and remembers in memory what each file of the index is about. At 1 PB a day
+  that grows by about 80,000 merged files a day, if the tables take 5 TB. After a year a smaller plan would be needed, such as one for each day.
 - **A search for the files of a few days reads the whole list of manifests**, but opens only the
   manifests of these days. A small table has few manifests, and each can have all days. For 2 of 1,095 days with 4 files each it read 2.4 MB in
   12 ms, and for all days 2.7 MB in 70 ms.

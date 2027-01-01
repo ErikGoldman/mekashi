@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
 use iceberg_tables::TableFiles;
-use parsers::{CompiledParsers, ParseWorker, RecordMarker, RowsError, read_events, read_failures};
+use parsers::{CompiledParsers, ParseWorker, RecordMarker};
 use serde::de::DeserializeOwned;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, KvKey, Message, Queue};
@@ -18,6 +18,7 @@ use siem_contracts::{
     ParsedBatch, RawObjectRef, RawObjectStatus, StageStat, Timestamp, kv_keys,
 };
 use storage::RowWriter;
+use table_rows::{RowsError, read_events, read_failures};
 
 use crate::sandbox::sandbox;
 

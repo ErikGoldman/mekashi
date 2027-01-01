@@ -68,10 +68,18 @@ test = "cargo test -p storage"
 [[bug]]
 invariant = "I1"
 name = "a merge leaves out a file that it replaces"
-file = "storage/crates/iceberg/src/merge.rs"
-old = "chosen.iter().map(|file| self.all_rows"
-new = "chosen.iter().skip(1).map(|file| self.all_rows"
+file = "storage/crates/storage/src/tidy_worker.rs"
+old = "files.iter().map(|file| self.files.all_rows"
+new = "files.iter().skip(1).map(|file| self.files.all_rows"
 test = "cargo test -p storage"
+
+[[bug]]
+invariant = "I1"
+name = "a merge with too few rows gets into the table"
+file = "storage/crates/iceberg/src/merge.rs"
+old = "self.keeps_rows && old_rows != new_rows"
+new = "self.keeps_rows && old_rows < new_rows"
+test = "cargo test -p iceberg-tables"
 
 [[bug]]
 invariant = "I4"

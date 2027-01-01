@@ -73,6 +73,15 @@ impl CommitJournal {
         });
     }
 
+    /// To everybody else this is a commit without anything in it: the same rows are in other files.
+    pub fn swapped_files(&self, base: Option<SnapshotId>, landed: Option<SnapshotId>) {
+        self.write(Entry::CommitTried {
+            base,
+            items: Vec::new(),
+            landed,
+        });
+    }
+
     fn write(&self, entry: Entry) {
         self.entries.lock().unwrap().push(entry);
     }

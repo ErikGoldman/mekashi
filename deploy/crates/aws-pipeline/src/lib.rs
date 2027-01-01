@@ -10,14 +10,14 @@ use aws_config::SdkConfig;
 use budget::CostRecorder;
 use decision_programs::ProgramClient;
 use detect::{QueriedEvents, starter_rules};
-use ingest::Endpoint;
+use ingest::{Endpoint, UploadMemory};
 use pipeline::{
-    Job, Jobs, PROGRAM_TIME_LIMIT, PaidCounts, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
+    Job, Jobs, PROGRAM_TIME_LIMIT, PaidChanges, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
     WEBHOOK_TIME_LIMIT, iceberg_tables, model_providers, parser_sandbox,
 };
 use siem_contracts::interfaces::Queue;
 use siem_contracts::{Microusd, Result, SystemClock};
-use storage::{DuckDbEngine, RowWriter, StoragePlace, WorkerSettings};
+use storage::{DuckDbEngine, RowWriter, StoragePlace, TableTurns, WorkerSettings};
 use webhooks::HttpWebhooks;
 
 mod new_source;
@@ -104,7 +104,7 @@ impl AwsPipeline {
             max_cost: Microusd::from(0),
         });
         let clock = Arc::new(SystemClock);
-        let counts = PaidCounts::new(
+        let counts = Arc::new(PaidChanges::new(
             Arc::new(DynamoKv {
                 client: aws_sdk_dynamodb::Client::new(config),
                 table: settings.counts_table.clone(),
@@ -115,14 +115,16 @@ impl AwsPipeline {
                 clock: clock.clone(),
             }),
             settings.microusd_per_million_counts,
-        );
+        ));
         let seams = Seams {
             kv: Arc::new(places.kv(config)),
-            counts: Arc::new(counts),
+            counts: counts.clone(),
+            group_notes: counts,
             blobs,
             clock,
             tables: tables.clone(),
             rows,
+            table_turns: TableTurns::default(),
             events: stored.clone(),
             arrivals: stored.clone(),
             weak_signals: stored.clone(),
@@ -226,6 +228,7 @@ impl Places {
             blobs: Arc::new(self.blobs(config)),
             queue: Arc::new(self.queue(config, &names.accepted).await?),
             clock: Arc::new(SystemClock),
+            memory: UploadMemory::default(),
         })
     }
 }

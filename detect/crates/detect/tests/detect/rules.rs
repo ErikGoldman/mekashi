@@ -28,9 +28,9 @@ struct Book {
 
 impl Book {
     /// Two hours after an event of its own rule and one of a starter rule.
-    fn new() -> Self {
+    async fn new() -> Self {
         let detection = Detection::new();
-        detection.commit(golden_cloudtrail()[..2].to_vec());
+        detection.commit(golden_cloudtrail()[..2].to_vec()).await;
         let noon = "2026-01-15T12:00:00.000Z".parse().unwrap();
         let clock = Arc::new(ManualClock::starting_at(&noon));
         Self {
@@ -95,7 +95,7 @@ fn id(text: &str) -> Id {
 
 #[tokio::test]
 async fn a_saved_rule_is_used_for_the_next_message() {
-    let book = Book::new();
+    let book = Book::new().await;
     assert_eq!(book.found().await, [starter()]);
     assert_eq!(book.save(SIGMA).await.unwrap(), 1);
     assert_eq!(book.found().await, [starter(), own(1)]);
@@ -106,7 +106,7 @@ async fn a_saved_rule_is_used_for_the_next_message() {
 
 #[tokio::test]
 async fn only_a_change_gives_a_new_version() {
-    let book = Book::new();
+    let book = Book::new().await;
     book.save(SIGMA).await.unwrap();
     assert_eq!(book.save(SIGMA).await.unwrap(), 1);
     // A comment does not change what the rule finds.
@@ -120,7 +120,7 @@ async fn only_a_change_gives_a_new_version() {
 
 #[tokio::test]
 async fn a_rule_that_is_off_finds_nothing_and_keeps_its_version() {
-    let book = Book::new();
+    let book = Book::new().await;
     book.save(SIGMA).await.unwrap();
     for rule_id in ["sigma_list-machines", "aws_cloudtrail_stopped"] {
         book.rules()
@@ -147,7 +147,7 @@ async fn a_rule_that_is_off_finds_nothing_and_keeps_its_version() {
 
 #[tokio::test]
 async fn a_trial_shows_what_the_last_day_had() {
-    let book = Book::new();
+    let book = Book::new().await;
     let trial = book.try_out(SIGMA).await;
     assert_eq!(
         (trial.events, trial.matches, trial.examples.len()),
@@ -163,11 +163,11 @@ async fn a_trial_shows_what_the_last_day_had() {
 
 #[tokio::test]
 async fn a_rule_with_too_many_matches_is_not_saved() {
-    let book = Book::new();
+    let book = Book::new().await;
     let event = &golden_cloudtrail()[0];
-    book.detection.commit(vec![event.clone(); 99]);
+    book.detection.commit(vec![event.clone(); 99]).await;
     assert_eq!(book.save(SIGMA).await.unwrap(), 1);
-    book.detection.commit(vec![event.clone()]);
+    book.detection.commit(vec![event.clone()]).await;
     let severe = SIGMA.replace("level: high", "level: critical");
     let refused = book.save(&severe).await;
     assert!(matches!(refused, Err(RuleError::TooManyMatches(101))));
@@ -188,7 +188,7 @@ async fn a_rule_with_too_many_matches_is_not_saved() {
 
 #[tokio::test]
 async fn a_message_waits_while_the_rules_cannot_be_read() {
-    let book = Book::new();
+    let book = Book::new().await;
     book.save(SIGMA).await.unwrap();
     let kv = &book.detection.kv;
     kv.faults
@@ -238,12 +238,12 @@ fn listing(second: i64, address: &str) -> Event {
 
 #[tokio::test]
 async fn a_trial_of_a_rule_that_counts_finds_what_the_detector_finds() {
-    let book = Book::new();
+    let book = Book::new().await;
     let mut events = Vec::new();
     // Four from one address, and three from another one that are not all in the same ten minutes.
     events.extend([0, 1, 2, 3].map(|second| listing(second, "192.0.2.1")));
     events.extend([5, 6, 600].map(|second| listing(second, "192.0.2.2")));
-    book.detection.commit(events.clone());
+    book.detection.commit(events.clone()).await;
 
     let trial = book.try_out(MANY).await;
     assert_eq!((trial.events, trial.matches), (9, 1));
@@ -266,7 +266,7 @@ async fn a_trial_of_a_rule_that_counts_finds_what_the_detector_finds() {
 
 #[tokio::test]
 async fn a_rule_that_counts_nothing_unusual_gives_no_signal() {
-    let book = Book::new();
+    let book = Book::new().await;
     let trial = book.try_out(MANY).await;
     assert_eq!((trial.matches, trial.examples.len()), (0, 0));
 }
@@ -274,17 +274,17 @@ async fn a_rule_that_counts_nothing_unusual_gives_no_signal() {
 /// For a login, the parser puts the user into another place.
 #[tokio::test]
 async fn a_group_can_be_about_a_field_with_several_places() {
-    let book = Book::new();
+    let book = Book::new().await;
     let mut events = [0, 1, 2].map(|second| listing(second, "192.0.2.1"));
     assert!(events[0].ocsf.extra.get("user").is_none());
     let by_user = MANY.replace("[sourceIPAddress]", "[userIdentity.arn]");
-    book.detection.commit(events.to_vec());
+    book.detection.commit(events.to_vec()).await;
     assert_eq!(book.try_out(&by_user).await.matches, 1);
 
     let user = events[2].ocsf.extra["actor"]["user"].clone();
     events[2].ocsf.extra.remove("actor");
     events[2].ocsf.extra.insert("user".into(), user);
-    let book = Book::new();
-    book.detection.commit(events.to_vec());
+    let book = Book::new().await;
+    book.detection.commit(events.to_vec()).await;
     assert_eq!(book.try_out(&by_user).await.matches, 1);
 }

@@ -6,6 +6,7 @@ locals {
   queues = toset([
     "accepted", "parse", "parsed", "failures", "stats", "committed", "stored", "alerts", "signals", "signal_rows",
     "entity_rows", "group_reviews", "escalations", "case_history", "case_requests", "verdicts", "costs", "cost_rows",
+    "tidy_tasks", "tidied",
   ])
   longest_retention_seconds = 14 * 24 * 60 * 60
 }
@@ -89,7 +90,7 @@ resource "aws_dynamodb_table" "records" {
   }
 }
 
-# How many events the detector has seen of each group. In a table of its own, because people who make up names can fill it,
+# How many events the detector has seen of each group, and what it needs to know of them. In a table of its own, because people who make up names can fill it,
 # and because nobody needs a backup of it.
 resource "aws_dynamodb_table" "counts" {
   name                        = "${var.name}-counts"

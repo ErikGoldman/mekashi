@@ -5,10 +5,10 @@ mod candidates;
 mod condition;
 mod detect_services;
 mod detector;
-mod event_filter;
 mod fields;
 mod findings;
 mod group_counter;
+mod group_notes;
 mod inventory;
 mod lateness_checker;
 mod look;
@@ -16,6 +16,7 @@ mod pattern;
 mod rule;
 mod rule_book;
 mod rule_trials;
+mod seen_event;
 mod sigma;
 mod signals;
 mod silence_checker;
@@ -25,10 +26,7 @@ mod volume_checker;
 
 pub use condition::{Condition, Scalar, Test};
 pub use detector::Detector;
-pub use event_filter::EventFilter;
 pub use findings::{CheckReport, SignalOutlet};
-#[cfg(feature = "testing")]
-pub use group_counter::rules_were_first_read_at;
 pub use inventory::{
     ImportError, ImportReport, InventoryList, WatchRequest, import_inventory, watch,
 };
@@ -42,6 +40,6 @@ pub use silence_checker::{Silence, SilenceChecker, WatchedSender, watched_sender
 pub use slow_attack_finder::{SlowAttack, SlowAttackFinder, Suspect, slow_attacks};
 pub use stored_events::{
     ArrivalGaps, Arrivals, EnoughSignals, HourGap, LogSpending, QueriedEvents, SenderGaps,
-    SourceVolume, StoredEvents, StoredObject, Volumes, WeakSignals,
+    SourceVolume, StoredEvents, Volumes, WeakSignals,
 };
 pub use volume_checker::{VolumeChange, VolumeChangeKind, VolumeChecker, volume_changes};

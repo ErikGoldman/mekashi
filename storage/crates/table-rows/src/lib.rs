@@ -1,4 +1,4 @@
-//! What a parser found, as rows of the tables. `contracts/PARSERS.md` lists the columns.
+//! What a parser found, as rows of the files of the tables. `contracts/PARSERS.md` lists the columns.
 
 use std::sync::Arc;
 
@@ -102,7 +102,7 @@ pub fn failure_rows(failures: &[ParseFailure]) -> Result<RecordBatch, RowsError>
     ])
 }
 
-/// Reads a file of the events table, for tests and for people who look into the pipeline.
+/// Reads a file of the events table.
 pub fn read_events(file: Vec<u8>) -> Result<Vec<Event>, RowsError> {
     read(file)
 }

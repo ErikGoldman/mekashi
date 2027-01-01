@@ -1,15 +1,17 @@
+use std::convert::Infallible;
 use std::io::Write;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use flate2::{Compression, write::GzEncoder};
+use futures::{StreamExt, stream};
 use ingest::{MAX_BODY_BYTES, router};
 use serde_json::Value;
 use siem_contracts::ErrorKind;
 use siem_contracts::testing::FaultTiming;
 use tower::ServiceExt;
 
-use crate::pipeline::{CREDENTIAL, Pipeline};
+use crate::pipeline::{CREDENTIAL, Pipeline, UPLOAD_MEMORY};
 
 fn gzip(body: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -145,6 +147,32 @@ async fn the_largest_body_is_accepted() {
         pipeline.announced_records().await[0].body.len(),
         MAX_BODY_BYTES
     );
+}
+
+/// One sender stops in the middle of a body. What it holds is free again once it is gone.
+#[tokio::test]
+async fn a_body_without_room_is_refused_for_now() {
+    let pipeline = Pipeline::new().await;
+    let half = vec![7; UPLOAD_MEMORY / 2 + 1];
+    let begun = stream::iter([Ok::<_, Infallible>(half.clone())]).chain(stream::pending());
+    let begun = post("syslog", CREDENTIAL).body(Body::from_stream(begun));
+    let mut begun = Box::pin(send(&pipeline, begun.unwrap()));
+    for _ in 0..10 {
+        assert!(futures::poll!(&mut begun).is_pending());
+    }
+
+    let plain = || post("syslog", CREDENTIAL).body(half.clone().into());
+    let compressed = || post_gzip(gzip(&half));
+    for request in [plain(), compressed()] {
+        let answer = send(&pipeline, request.unwrap()).await;
+        assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer.retry_after.as_deref(), Some("5"));
+    }
+    drop(begun);
+    for request in [plain(), compressed()] {
+        let status = status(&pipeline, request.unwrap()).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+    }
 }
 
 #[tokio::test]

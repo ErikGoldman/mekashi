@@ -114,12 +114,6 @@ impl Rule {
         self.after.as_ref()?.group_of(fields)
     }
 
-    #[cfg(feature = "testing")]
-    pub fn are_in_one_group(&self, one: &Event, other: &Event) -> bool {
-        let [one, other] = [one, other].map(|event| self.group_of(&Fields::of(event)));
-        one.is_some() && one == other
-    }
-
     pub(crate) fn at_least(&self) -> u32 {
         self.after.as_ref().map_or(0, |after| after.at_least.get())
     }

@@ -43,10 +43,7 @@ fn read_request(message: &[u8]) -> Option<(u64, Facts)>
 fn must_look(facts: Facts) -> bool
     ensures { result ≡ specs.must_look facts }
 {
-    if facts.is_reported {
-        return false;
-    }
-    !facts.is_every_event_counted || can_match(facts.at_least, facts.counting, facts.completing)
+    !facts.is_reported && can_match(facts.at_least, facts.counting, facts.completing)
 }
 
 /// The counts can be too high, because a repeated message is counted again. They are never too low.

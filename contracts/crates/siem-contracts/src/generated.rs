@@ -245,13 +245,8 @@ impl ::std::str::FromStr for AutomaticFrom {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub struct BatchCommitted {
-    ///The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.
-    #[serde(
-        default,
-        deserialize_with = "::json_serde::deserialize_some",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub event_times: ::std::option::Option<TimeWindow>,
+    ///The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
+    pub event_files: ::std::vec::Vec<FinishedFile>,
     pub is_replay: bool,
     pub raw_object_id: Id,
     pub schema_version: SchemaVersion,
@@ -740,7 +735,11 @@ pub enum EnvelopeBody {
     Inline { base64: ::std::string::String },
     ///StoredBody
     #[serde(rename = "stored")]
-    Stored { path: BlobPath },
+    Stored {
+        ///Of the body as it was posted, so that a reader knows how much memory it takes.
+        bytes: u64,
+        path: BlobPath,
+    },
 }
 ///An Envelope without its body. A raw object stores it beside the original body bytes.
 #[derive(
@@ -1532,13 +1531,6 @@ pub struct ParsedBatch {
     pub event_count: u64,
     ///One for each day, so none if there are no events.
     pub event_files: ::std::vec::Vec<FinishedFile>,
-    ///From the first event to right after the last one. Absent if there are no events.
-    #[serde(
-        default,
-        deserialize_with = "::json_serde::deserialize_some",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub event_times: ::std::option::Option<TimeWindow>,
     pub failure_count: u64,
     pub failure_files: ::std::vec::Vec<FinishedFile>,
     ///True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
@@ -2727,6 +2719,78 @@ pub struct TaskAssignment {
     pub primary: NonEmptyText,
     pub schema_version: SchemaVersion,
     pub task: ModelTask,
+}
+///Files that are ready to take the place of others. Written and read by Storage.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct TidiedFiles {
+    pub added: ::std::vec::Vec<FinishedFile>,
+    pub replaced: ::std::vec::Vec<FinishedFile>,
+    pub schema_version: SchemaVersion,
+    pub table: TableName,
+}
+///merge: one file with the same rows takes the place of these. index_values: the value index learns what is in these files of events.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum TidyKind {
+    #[serde(rename = "merge")]
+    Merge,
+    #[serde(rename = "index_values")]
+    IndexValues,
+}
+impl ::std::convert::TryFrom<&str> for TidyKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for TidyKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for TidyKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Merge => f.write_str("merge"),
+            Self::IndexValues => f.write_str("index_values"),
+        }
+    }
+}
+impl ::std::str::FromStr for TidyKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "merge" => Ok(Self::Merge),
+            "index_values" => Ok(Self::IndexValues),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+///Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct TidyTask {
+    pub files: ::std::vec::Vec<FinishedFile>,
+    pub kind: TidyKind,
+    pub schema_version: SchemaVersion,
+    ///The one that the files are in.
+    pub table: TableName,
 }
 ///Includes start, excludes end.
 #[derive(

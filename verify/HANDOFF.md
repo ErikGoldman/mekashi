@@ -49,7 +49,7 @@ only with requests, like a sender or a person.
   | Who used the address, in the days around the attack | 0.04 s | under 0.01 GB |
   | The newest logs of somebody who is there every day | 1.0 s | 1.8 GB |
   | The same of the last day | 0.1 s | 0.06 GB |
-  | The new events that the detector reads | 0.6 s | 1.8 GB |
+  | The events of one raw file | 0.6 s | 1.8 GB |
   | The same, if it knows their day | 0.08 s | 0.06 GB |
   | When the user came from each address for the first time | 1.0 s | 1.8 GB |
   | What almost nobody ever does | 1.0 s | 1.8 GB |
@@ -64,9 +64,6 @@ only with requests, like a sender or a person.
 - **The estimate of what a query reads looks at its range of time, not at the SQL.** A time that is only in the SQL lowers
   nothing. In a cloud that charges by size, the limit of $0.10 for a query can refuse such a question.
 - **A value that is there every day gains nothing from the value index.** Only a range of time makes a question about it cheap.
-- **The detector falls behind if a source sends very many events that a counting rule counts.** For each batch it reads all of them
-  again that are in the same window. With 100 failed logins per second its queue began to grow after 90 seconds. Then alerts
-  of that source and all others come later, but none is lost.
 - **The local queue accepts only about 110 requests per second**, because each waits for the disk. So a burst of requests with one
   event each was never tried at full speed. That needs a cloud queue.
 

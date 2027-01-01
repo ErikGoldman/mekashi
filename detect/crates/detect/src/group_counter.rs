@@ -1,97 +1,82 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use futures::future::try_join_all;
 use siem_contracts::decisions::{LookDecision, LookFacts};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{GroupCounts, KvKey};
-use siem_contracts::settings::find_record;
-use siem_contracts::{ErrorKind, Event, InterfaceError, TimeWindow, Timestamp, TraceId};
+use siem_contracts::{ErrorKind, Event, InterfaceError, TimeWindow, Timestamp};
 
 use crate::Detector;
-use crate::candidates::changed_groups;
+use crate::candidates::{NewInGroup, changed_groups};
 use crate::fields::Fields;
 use crate::findings::unix_ms;
+use crate::group_notes::GroupNotes;
 use crate::rule::Group;
 use crate::rule_book::ActiveRule;
+use crate::seen_event::{SeenEvent, newest_of_each};
 
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-/// Later, the counts of a window can be gone, and its groups are read. Logs of a stream are at most 7 days late, unless
-/// a person allows more.
-const COUNTS_ARE_THERE_MS: u64 = 8 * DAY_MS;
-/// Longer than anybody relies on them.
-const COUNTS_ARE_KEPT_MS: u64 = 10 * DAY_MS;
+/// Logs of a stream are at most 7 days late, unless a person allows more.
+const GROUPS_ARE_KEPT_MS: u64 = 10 * 24 * 60 * 60 * 1000;
 const AT_THE_SAME_TIME: usize = 32;
-/// Holds a time for each rule. Its events in a window that starts later are all counted.
-const COUNTED_AFTER: &str = "counted_after";
 
-/// Which groups of a window a rule has to read, and where their counts are.
-pub(crate) type Groups = BTreeMap<Group, KvKey>;
+/// By the place of the rule, by window and by group.
+pub(crate) type GroupPlace = (usize, TimeWindow, Group);
 
-/// Counts the new events of each group, and says which groups can have a match that nobody knows yet. All others need no
-/// query, however many events their window has.
-///
-/// The proof in `core/detection_seam` needs this order: the rules were read before, and the groups are read later.
-pub(crate) struct GroupCounter<'a> {
-    pub detector: &'a Detector,
-    pub trace_id: &'a TraceId,
+/// All that is known of a group that can have a match that nobody knows yet.
+#[derive(Clone)]
+pub(crate) struct ReadGroup {
+    /// Where its running counts are.
+    pub counts: KvKey,
+    pub events: Vec<SeenEvent>,
 }
+
+/// Writes down the new events of each group, counts them, and reads the groups that can have a match that nobody knows yet.
+///
+/// The proof in `core/detection_seam` needs this order: the rules were read before, a note comes before its count, and
+/// the group is read after that. So whoever counts last finds the notes of all others.
+pub(crate) struct GroupCounter<'a>(pub &'a Detector);
 
 /// Of one group.
 struct NewEvents {
-    /// Of the rule.
-    place: usize,
+    place: GroupPlace,
     at_least: u32,
     key: KvKey,
-    window: TimeWindow,
-    group: Group,
-    counts: GroupCounts,
-    is_every_event_counted: bool,
+    new: NewInGroup,
 }
 
 impl GroupCounter<'_> {
-    /// By the place of the rule and by window.
-    pub async fn groups_to_read(
+    pub async fn read_groups(
         &self,
         rules: &[ActiveRule],
         new: &[&Event],
-    ) -> Result<BTreeMap<(usize, TimeWindow), Groups>, InterfaceError> {
-        // Several raw objects can have the same event.
-        let new: HashMap<_, _> = new.iter().map(|event| (&event.event_id, *event)).collect();
+    ) -> Result<HashMap<GroupPlace, ReadGroup>, InterfaceError> {
+        let new = newest_of_each(new.iter().copied());
         let new: Vec<_> = new
-            .into_values()
-            .map(|event| (Fields::of(event), event))
+            .iter()
+            .map(|event| (Fields::of(event), *event))
             .collect();
         let mut all = Vec::new();
         for (place, active) in rules.iter().enumerate() {
-            let windows = changed_groups(&active.rule, &new);
-            if windows.is_empty() {
-                continue;
-            }
-            let counted_after = self.counted_after(active).await?;
-            for (window, groups) in windows {
-                let is_every_event_counted =
-                    window.start > counted_after && self.has_counts(&window);
-                all.extend(groups.into_iter().map(|(group, counts)| NewEvents {
-                    place,
+            for (window, groups) in changed_groups(&active.rule, &new) {
+                all.extend(groups.into_iter().map(|(group, new)| NewEvents {
                     key: key_of(active, &window, &group),
                     at_least: active.rule.at_least(),
-                    window: window.clone(),
-                    group,
-                    counts,
-                    is_every_event_counted,
+                    place: (place, window.clone(), group),
+                    new,
                 }));
             }
         }
-        let mut to_read: BTreeMap<_, Groups> = BTreeMap::new();
+        let mut read = HashMap::new();
         for some in all.chunks(AT_THE_SAME_TIME) {
-            let looks = try_join_all(some.iter().map(|events| self.must_look(events))).await?;
-            for (events, _) in some.iter().zip(looks).filter(|(_, must_look)| *must_look) {
-                let groups = to_read.entry((events.place, events.window.clone()));
-                let groups = groups.or_default();
-                groups.insert(events.group.clone(), events.key.clone());
-            }
+            let groups = try_join_all(some.iter().map(|group| self.read_if_needed(group))).await?;
+            let places = some.iter().map(|group| group.place.clone());
+            read.extend(
+                places
+                    .zip(groups)
+                    .filter_map(|(place, group)| Some((place, group?))),
+            );
         }
-        Ok(to_read)
+        Ok(read)
     }
 
     /// From then on, no new event of these groups makes anybody read them again.
@@ -104,75 +89,53 @@ impl GroupCounter<'_> {
             ..GroupCounts::default()
         };
         for (key, window) in groups {
-            self.add(key, one_report, window).await?;
+            let keep_until = self.keep_until(window)?;
+            self.0.counts.add(key, one_report, &keep_until).await?;
         }
         Ok(())
     }
 
-    async fn must_look(&self, events: &NewEvents) -> Result<bool, InterfaceError> {
-        let counts = self.add(&events.key, events.counts, &events.window).await?;
+    async fn read_if_needed(&self, group: &NewEvents) -> Result<Option<ReadGroup>, InterfaceError> {
+        let notes = GroupNotes(&*self.0.notes);
+        let (_, window, _) = &group.place;
+        let keep_until = self.keep_until(window)?;
+        let partition = &group.key.partition;
+        notes
+            .write(partition, &group.new.events, &keep_until)
+            .await?;
+        let counts = self.0.counts.add(&group.key, group.new.counts, &keep_until);
+        if !self.must_look(group.at_least, counts.await?).await {
+            return Ok(None);
+        }
+        Ok(Some(ReadGroup {
+            counts: group.key.clone(),
+            events: notes.read(partition).await?,
+        }))
+    }
+
+    async fn must_look(&self, at_least: u32, counts: GroupCounts) -> bool {
         let facts = LookFacts {
-            at_least: events.at_least,
+            at_least,
             counting: counts.counting,
             completing: counts.completing,
-            is_every_event_counted: events.is_every_event_counted,
             is_reported: counts.reports > 0,
         };
-        let decision = self.detector.look_check.ask(&facts).await;
-        Ok(match decision {
+        match self.0.look_check.ask(&facts).await {
             Ok(decision) => decision == LookDecision::Look,
             Err(error) => {
                 tracing::error!(%error, "alarm: nothing says whether a group has to be read, so it is");
                 true
             }
+        }
+    }
+
+    fn keep_until(&self, window: &TimeWindow) -> Result<Timestamp, InterfaceError> {
+        let now = unix_ms(&self.0.clock.now());
+        let time = unix_ms(&window.end).max(now) + GROUPS_ARE_KEPT_MS;
+        Timestamp::from_unix_ms(i64::try_from(time).unwrap_or(i64::MAX)).map_err(|error| {
+            let message = format!("a window without an end: {error}");
+            InterfaceError::new(ErrorKind::Permanent, message)
         })
-    }
-
-    async fn add(
-        &self,
-        key: &KvKey,
-        more: GroupCounts,
-        window: &TimeWindow,
-    ) -> Result<GroupCounts, InterfaceError> {
-        let now = unix_ms(&self.detector.clock.now());
-        let keep_until = to_time(unix_ms(&window.end).max(now) + COUNTS_ARE_KEPT_MS)?;
-        self.detector.counts.add(key, more, &keep_until).await
-    }
-
-    fn has_counts(&self, window: &TimeWindow) -> bool {
-        unix_ms(&self.detector.clock.now()) < unix_ms(&window.end) + COUNTS_ARE_THERE_MS
-    }
-
-    /// No detector counted for the rule before somebody read it for the first time. All events that such a detector had are
-    /// in the table by now, so none of them is newer than the newest one there.
-    async fn counted_after(&self, active: &ActiveRule) -> Result<Timestamp, InterfaceError> {
-        let kv = &*self.detector.rules.kv;
-        let key = counted_after_key(active);
-        if let Some(time) = find_record(kv, &key).await? {
-            return Ok(time);
-        }
-        let now = self.detector.clock.now();
-        let events = &self.detector.events;
-        let newest = events
-            .newest_since(&active.rule.source_id, &now, self.trace_id)
-            .await?;
-        let time = newest.map_or(now.clone(), |newest| newest.max(now));
-        let value = serde_json::to_string(&time).expect("a time is valid JSON");
-        match kv.put_if_absent(&key, &value, None).await {
-            Ok(_) => Ok(time),
-            Err(error) if error.kind == ErrorKind::Conflict => {
-                let known = find_record(kv, &key).await?;
-                known.ok_or(error)
-            }
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn counted_after_key(active: &ActiveRule) -> KvKey {
-    KvKey {
-        partition: COUNTED_AFTER.into(),
-        sort: active.name(),
     }
 }
 
@@ -184,28 +147,4 @@ fn key_of(active: &ActiveRule, window: &TimeWindow, group: &Group) -> KvKey {
         partition: format!("group_counts/{}", sha256(&group).as_str()),
         sort: "counts".into(),
     }
-}
-
-/// As if a detector had read all rules at this time, and none before.
-#[cfg(feature = "testing")]
-pub async fn rules_were_first_read_at(
-    rules: &crate::RuleBook,
-    time: &Timestamp,
-) -> Result<(), InterfaceError> {
-    let value = serde_json::to_string(time).expect("a time is valid JSON");
-    for active in rules.active().await? {
-        let key = counted_after_key(&active);
-        rules.kv.put_if_absent(&key, &value, None).await?;
-    }
-    Ok(())
-}
-
-fn to_time(unix_ms: u64) -> Result<Timestamp, InterfaceError> {
-    let time = i64::try_from(unix_ms).unwrap_or(i64::MAX);
-    Timestamp::from_unix_ms(time).map_err(|error| {
-        InterfaceError::new(
-            ErrorKind::Permanent,
-            format!("a window without an end: {error}"),
-        )
-    })
 }

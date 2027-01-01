@@ -11,11 +11,11 @@ use siem_contracts::{ErrorKind, InterfaceError, Result, SnapshotId, TableName};
 use tokio::sync::{Mutex, MutexGuard};
 
 use crate::notes::{Landed, Notes};
-use crate::{Commit, CommittedFiles, Tables};
+use crate::{Commit, CommittedFiles, TableTurns, Tables};
 
 /// How many commits a table lists. Every commit writes the whole list again.
 const LISTED_COMMITS: usize = 5;
-const NOTES_AT_ONCE: usize = 100;
+const NOTES_AT_ONCE: usize = 500;
 
 /// Something that one commit adds to a table, as the snapshot remembers it.
 pub(crate) trait Item: Clone + Serialize + DeserializeOwned + Send + Sync {
@@ -31,6 +31,7 @@ pub struct Stores {
     pub tables: Arc<dyn Tables>,
     /// Has the notes about older commits.
     pub kv: Arc<dyn Kv>,
+    pub turns: TableTurns,
 }
 
 /// Knows what is in one table. The table lists its newest commits, and there are notes about the older ones. V47 proves that
@@ -39,7 +40,7 @@ pub(crate) struct CommitLog<I> {
     tables: Arc<dyn Tables>,
     notes: Notes,
     table: TableName,
-    turn: Mutex<()>,
+    turn: Arc<Mutex<()>>,
     item: PhantomData<I>,
 }
 
@@ -72,7 +73,7 @@ impl<I> CommitLog<I> {
                 table,
             },
             table,
-            turn: Mutex::default(),
+            turn: stores.turns.of(table),
             item: PhantomData,
         }
     }

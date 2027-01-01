@@ -14,9 +14,13 @@ mod notes;
 mod parser_output;
 mod query_engine;
 mod row_writer;
+mod table_turns;
 mod tables;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod tidy_committer;
+mod tidy_planner;
+mod tidy_worker;
 mod worker;
 
 pub use append_committer::{Append, AppendCommitter};
@@ -24,8 +28,17 @@ pub use commit_log::Stores;
 pub use definitions::definition;
 pub use event_committer::EventCommitter;
 pub use failure_committer::FailureCommitter;
-pub use iceberg::{IcebergTables, IndexUpdate, MergeReport, TableSize};
+pub use iceberg::{IcebergTables, TableSize};
 pub use query_engine::DuckDbEngine;
 pub use row_writer::RowWriter;
+pub use table_turns::TableTurns;
 pub use tables::{Commit, CommittedFiles, ListedCommits, PastCommit, Tables};
+pub use tidy_committer::TidyCommitter;
+pub use tidy_planner::{TidyPlan, TidyPlanner};
+pub use tidy_worker::TidyWorker;
 pub use worker::{StoragePlace, WorkerSettings};
+
+/// Of every message that Storage sends.
+fn version_1() -> siem_contracts::SchemaVersion {
+    siem_contracts::SchemaVersion::try_from(1).expect("version 1 exists")
+}

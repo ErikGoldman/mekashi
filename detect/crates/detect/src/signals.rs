@@ -3,11 +3,12 @@ use std::num::NonZeroU64;
 
 use siem_contracts::identity::signal_id;
 use siem_contracts::{
-    Alert, AlertKind, Entity, Event, ExpectedSender, Id, NonEmptyText, SchemaVersion, Severity,
-    Sha256, Signal, SignalEntity, SourceId, TimeWindow, Timestamp, TraceId,
+    Alert, AlertKind, Entity, ExpectedSender, Id, NonEmptyText, SchemaVersion, Severity, Sha256,
+    Signal, SignalEntity, SourceId, TimeWindow, Timestamp, TraceId,
 };
 
 use crate::candidates::Candidate;
+use crate::seen_event::SeenEvent;
 use crate::{LogSpending, SlowAttack, SourceVolume, VolumeChange, VolumeChangeKind};
 
 /// Of more events, a signal names the newest. Otherwise its message could get too large for a queue.
@@ -17,11 +18,10 @@ pub(crate) const SLOW_ATTACK_RULE: &str = "slow_attack";
 
 /// The signal of a candidate whose match the event at `last` completes. None if there is no such event.
 pub(crate) fn signal(candidate: &Candidate, last: usize, is_replay: bool) -> Option<Signal> {
-    let ((_, completing), before) = candidate.events.get(..=last)?.split_last()?;
-    let counted = before.iter().rev();
-    let counted = counted.filter(|(role, _)| role.counts());
-    let counted = counted.map(|(_, event)| event).take(MAX_EVENTS_NAMED - 1);
-    let matched: Vec<&Event> = counted.chain([completing]).collect();
+    let (completing, before) = candidate.events.get(..=last)?.split_last()?;
+    let counted = before.iter().rev().filter(|event| event.role.counts());
+    let counted = counted.take(MAX_EVENTS_NAMED - 1);
+    let matched: Vec<&SeenEvent> = counted.chain([completing]).collect();
 
     let event_ids: BTreeSet<&Sha256> = matched.iter().map(|event| &event.event_id).collect();
     let event_ids: Vec<Sha256> = event_ids.into_iter().cloned().collect();

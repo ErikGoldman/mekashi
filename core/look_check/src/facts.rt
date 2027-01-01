@@ -6,7 +6,6 @@ pub struct Facts {
     pub at_least: u32,
     pub counting: u64,
     pub completing: u64,
-    pub is_every_event_counted: bool,
     pub is_reported: bool,
 }
 
@@ -16,12 +15,11 @@ pub fn read_facts(bytes: &[u8]) -> Option<Facts>
     let (at_least, bytes) = split_u32(bytes)?;
     let (counting, bytes) = split_u64(bytes)?;
     let (completing, bytes) = split_u64(bytes)?;
-    let (is_every_event_counted, bytes) = read_flag(bytes)?;
     let (is_reported, bytes) = read_flag(bytes)?;
     if bytes.len() > 0 {
         return None;
     }
-    Some(Facts { at_least, counting, completing, is_every_event_counted, is_reported })
+    Some(Facts { at_least, counting, completing, is_reported })
 }
 
 fn read_flag(bytes: &[u8]) -> Option<(bool, &[u8])>

@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use detect::{EventFilter, QueriedEvents, StoredEvents};
+use detect::{QueriedEvents, StoredEvents};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::QueryEngine;
 use siem_contracts::{
@@ -98,12 +98,7 @@ async fn every_event_is_read_once_however_many_there_are() {
             end: "2026-01-15T11:00:00.000Z".parse().unwrap(),
         };
         let found = events
-            .in_window(
-                &"syslog".parse().unwrap(),
-                &window,
-                &EventFilter::everything(),
-                &trace_id,
-            )
+            .in_window(&"syslog".parse().unwrap(), &window, &trace_id)
             .await
             .unwrap();
         let ids: std::collections::BTreeSet<_> = found

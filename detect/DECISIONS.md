@@ -11,25 +11,31 @@
   correlations, only `event_count` with a lower limit is taken over, because our rules can say nothing else.
 - **`sigma/` says where the fields of a log are in our events**, one file for each kind of log. A field that the parser does
   not know keeps its name under `unmapped`. If a starter parser changes, its file must change too, and a test compares them.
-- **Each batch reads the rules anew**, after the events of all its raw files and before any count or window. The proof needs
-  this order. `src/look.rs` keeps it, and reads all raw files at once, and each window once for the whole batch.
-- **Rules that count have a running count for each group and window** in the database, such as the failed logins of one address in
-  one hour. Before, each batch read all events of its windows again, so ten times the logs meant a hundred times the reading, and a
-  second detector only read the same. Now a detector reads only groups that can have a match, and any number of them can share the work.
+- **The detector reads only new files, and never searches the table.** The message of a commit names the files with the new events, and
+  these never change. What a rule has to know of older events was written down when they were new. So the work grows with the new logs
+  alone, and not with what is stored already. Before, every read went through the IDs of all events of the day.
+- **Each batch reads the rules anew**, after the events of all its raw files and before it counts. The proof needs
+  this order, and `src/look.rs` keeps it.
+- **Rules that count have a running count and notes for each group and window** in the database, such as the failed logins of one address
+  in one hour. A note has what a match needs of each event: its role, time, ID and entities. A detector writes its note, then adds to the
+  count, and reads the notes of all only if the sum says that there can be a match. Whoever adds last finds all notes. So any number of detectors can
+  share the work.
+- **Two parsers can read one log differently.** The newer version of an event counts. If a newer parser takes an event out of a group,
+  the older version stays in its notes, so a signal can have an event that the table has no more.
 - **A count can be too high, and never too low.** A message that comes twice counts twice, and then a group is read for nothing. A
   count that is always right would need a list of all events.
 - **Once everybody knows of a match, its group is not read again** in that window. An attack that goes on gives one signal for each
   window. Before, a late log that was older than the match gave a second signal about the same thing.
-- **After a rule is saved or switched on, the detector reads as before for a while**: until a window begins that no older event can be
-  in. Nobody counted the older ones. This is at most a day, unless a source had logs from the future. `counted_after` in the
-  database has the moment.
-- **What the counts cost has a budget of its own**, `running_counts`. People hear of it at 5 and 10 dollars a day until they choose
+- **A rule finds what arrives after it was saved or switched on.** Nobody wrote down the older events for it. The trial before saving shows
+  what it would have found in the last 24 hours. Before, the detector read the table for a day to close this gap.
+- **What the counts and notes cost has a budget of its own**, `running_counts`. People hear of it at 5 and 10 dollars a day until they choose
   another amount. Whoever tries millions of made-up names makes a count for each, and nothing else would show that.
-- **Counts stay for 10 days after their window**, and after 8 nobody relies on them. Logs come at most 7 days late.
-- **One group is one record in the database, and that takes about 1,000 changes a second.** Each batch adds all its events of a group at
+- **Counts and notes stay for 10 days** after their window, or after they arrived if that is later. So logs of one attack that arrive more
+  than 10 days apart are no match. They come at most 7 days late, unless a person allows more.
+- **One group is one partition in the database, and that takes about 1,000 changes a second.** Each batch adds all its events of a group at
   once, so this is far away.
 - **A group that has enough events is read whole.** If an address fails a million times and then logs in, the detector loads a
-  million events once.
+  million short notes once.
 - **A changed rule gets the next version, and no rule can be deleted**, only switched off. Otherwise a version could mean two
   things, and the ID of a signal would too.
 - **A trial runs the detector's proved program**, with services that only note what it finds. So a trial cannot differ from
@@ -42,8 +48,8 @@
   looks. An attack across the edge of two windows can stay below the limit in both.
   Windows that slide would find it, but need another proof and more reads for each count. The owner of the project chose the simpler
   form.
-- **The detector looks at the table, not at the message.** The events of an attack can come in several raw files, and
-  the message names only one. It reads the groups that the new events are in.
+- **The events of an attack can come in several raw files**, and the message names only one. So the detector reads the notes of the groups
+  that the new events are in.
 - **The same match has the same signal ID.** It is made of the rule, its version, the window, the entities and the
   events that the signal names. So a repeated message repeats the signal, and later stages drop it.
 - **A signal goes to its table before Scoring hears of it.** The other order can leave Scoring with a signal
@@ -67,11 +73,6 @@
   it. A stronger one would start an investigation each week for everybody who often forgets a password.
 - **It names no events**, because it is about signals. The local page says how many there were.
 - **A signal names at most 1,000 events**, the newest ones before the match. It does not say if there were more.
-- **The query leaves out events that no rule can use** (`event_filter.rs`). Otherwise one failed login makes the detector read
-  every log line of that hour. The filter only says what surely cannot match: a missing field, a list, a wildcard, "not" and
-  "exists" all let an event through, and the rules look at it again. A test compares both with the real query engine.
-- **The new events of a batch are read with up to four queries side by side**, three raw files in each. One query after the other
-  could not follow a busy source.
 - **A machine is never up to date if even its newest log is old in every hour** in which it sends something. One current hour
   is enough to leave it alone, so a machine that was offline is not reported once it has caught up. V43 decides.
 - **The gaps also say what is likely wrong**: a gap that never changes is a clock or a time zone, one that grows is a machine

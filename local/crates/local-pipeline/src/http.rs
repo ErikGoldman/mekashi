@@ -396,8 +396,8 @@ async fn show_tables(State(app): State<Arc<App>>) -> Result<Json<Vec<TableSize>>
 }
 
 async fn merge_small_files(State(app): State<Arc<App>>) -> ApiResult {
-    let report = app.pipeline.merge_small_files().await?;
-    Ok(Json(json!({ "merged": report.merged })))
+    let plan = app.pipeline.plan_tidying().await?;
+    Ok(Json(json!({ "merged": plan.merged })))
 }
 
 async fn preview_raw_ttl(

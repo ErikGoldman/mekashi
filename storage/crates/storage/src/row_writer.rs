@@ -20,6 +20,7 @@ impl RowWriter {
         name: &str,
         rows: RecordBatch,
     ) -> Result<Vec<FinishedFile>> {
+        let rows = vec![rows];
         self.files.write_rows(&definition(table), name, rows).await
     }
 }

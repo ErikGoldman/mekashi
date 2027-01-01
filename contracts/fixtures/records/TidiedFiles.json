@@ -1,0 +1,73 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "table": "events",
+      "replaced": [
+        {
+          "path": "tables/siem/events/data/a.parquet",
+          "bytes": 900
+        },
+        {
+          "path": "tables/siem/events/data/b.parquet",
+          "bytes": 800
+        }
+      ],
+      "added": [
+        {
+          "path": "tables/siem/events/data/c.parquet",
+          "bytes": 1500
+        }
+      ]
+    },
+    {
+      "schema_version": 1,
+      "table": "value_index",
+      "replaced": [],
+      "added": [
+        {
+          "path": "tables/siem/events/data/c.parquet",
+          "bytes": 1500
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown table",
+      "value": {
+        "schema_version": 1,
+        "table": "secrets",
+        "replaced": [
+          {
+            "path": "tables/siem/events/data/a.parquet",
+            "bytes": 900
+          },
+          {
+            "path": "tables/siem/events/data/b.parquet",
+            "bytes": 800
+          }
+        ],
+        "added": [
+          {
+            "path": "tables/siem/events/data/c.parquet",
+            "bytes": 1500
+          }
+        ]
+      }
+    },
+    {
+      "why": "does not say what it replaces",
+      "value": {
+        "schema_version": 1,
+        "table": "events",
+        "added": [
+          {
+            "path": "tables/siem/events/data/c.parquet",
+            "bytes": 1500
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "valid": [
+    {
+      "schema_version": 1,
+      "kind": "merge",
+      "table": "events",
+      "files": [
+        {
+          "path": "tables/siem/events/data/a.parquet",
+          "bytes": 900
+        },
+        {
+          "path": "tables/siem/events/data/b.parquet",
+          "bytes": 800
+        }
+      ]
+    },
+    {
+      "schema_version": 1,
+      "kind": "index_values",
+      "table": "events",
+      "files": [
+        {
+          "path": "tables/siem/events/data/a.parquet",
+          "bytes": 900
+        },
+        {
+          "path": "tables/siem/events/data/b.parquet",
+          "bytes": 800
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown kind of work",
+      "value": {
+        "schema_version": 1,
+        "kind": "delete",
+        "table": "events",
+        "files": [
+          {
+            "path": "tables/siem/events/data/a.parquet",
+            "bytes": 900
+          },
+          {
+            "path": "tables/siem/events/data/b.parquet",
+            "bytes": 800
+          }
+        ]
+      }
+    }
+  ]
+}

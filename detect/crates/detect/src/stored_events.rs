@@ -1,8 +1,6 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use futures::future::try_join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use siem_contracts::interfaces::QueryEngine;
@@ -14,57 +12,27 @@ use siem_contracts::{
 use uuid::Uuid;
 
 use crate::Suspect;
-use crate::event_filter::EventFilter;
 use crate::findings::earlier;
 use crate::signals::SLOW_ATTACK_RULE;
 
 /// As many as the query engine allows in one result, because each query takes a while to start.
 const EVENTS_PER_QUERY: usize = 10_000;
-/// Of a busy source, so many have about as many events as one result can hold.
-const RAW_OBJECTS_PER_QUERY: usize = 3;
 const SUSPECTS_PER_QUERY: usize = 5_000;
 const SOURCES_PER_QUERY: usize = 5_000;
 /// Each can have an entry for every hour of three days.
 const SENDERS_PER_QUERY: usize = 2_000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const END_OF_TIME: &str = "9999-12-31T23:59:59.999Z";
-/// The raw objects of the question that have a copy of the event.
-const HOLDERS: &str = "holders";
-
-/// A raw object whose events are in the table.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoredObject {
-    pub raw_object_id: Id,
-    /// Of its events. No other files of the table are read.
-    pub event_times: TimeWindow,
-}
 
 /// The events that are in the table now. Each is there once, as the newest parser made it.
 #[async_trait]
 pub trait StoredEvents: Send + Sync {
-    /// By raw object. An event that several of them have is there for each.
-    async fn of_raw_objects(
-        &self,
-        raw_objects: &[StoredObject],
-        trace_id: &TraceId,
-    ) -> Result<HashMap<Id, Vec<Event>>>;
-
-    /// There can be more events than the filter lets through, but none of those is missing.
     async fn in_window(
         &self,
         source_id: &SourceId,
         window: &TimeWindow,
-        filter: &EventFilter,
         trace_id: &TraceId,
     ) -> Result<Vec<Event>>;
-
-    /// The time of the newest event that is not older than `since`.
-    async fn newest_since(
-        &self,
-        source_id: &SourceId,
-        since: &Timestamp,
-        trace_id: &TraceId,
-    ) -> Result<Option<Timestamp>>;
 }
 
 #[async_trait]
@@ -184,27 +152,13 @@ pub struct QueriedEvents {
 
 #[async_trait]
 impl StoredEvents for QueriedEvents {
-    /// Side by side, because one query after the other cannot follow a busy source.
-    async fn of_raw_objects(
-        &self,
-        raw_objects: &[StoredObject],
-        trace_id: &TraceId,
-    ) -> Result<HashMap<Id, Vec<Event>>> {
-        let some = raw_objects.chunks(RAW_OBJECTS_PER_QUERY);
-        let reads = some.map(|some| self.of_some_raw_objects(some, trace_id));
-        let events = try_join_all(reads).await?;
-        Ok(events.into_iter().flatten().collect())
-    }
-
     async fn in_window(
         &self,
         source_id: &SourceId,
         window: &TimeWindow,
-        filter: &EventFilter,
         trace_id: &TraceId,
     ) -> Result<Vec<Event>> {
-        let condition = format!("source_id = {} AND {}", quoted(source_id), filter.as_sql());
-        // An older copy can have what the filter wants although the current one does not.
+        let condition = format!("source_id = {}", quoted(source_id));
         let sql = |last: Option<&Event>| {
             format!(
                 "SELECT * FROM current_events(
@@ -221,34 +175,6 @@ impl StoredEvents for QueriedEvents {
         };
         self.all_rows(EVENTS_PER_QUERY, sql, read_event, scope)
             .await
-    }
-
-    async fn newest_since(
-        &self,
-        source_id: &SourceId,
-        since: &Timestamp,
-        trace_id: &TraceId,
-    ) -> Result<Option<Timestamp>> {
-        let sql = format!(
-            "SELECT max(event_time) FROM stored_events
-             WHERE source_id = {} AND event_time >= {}::TIMESTAMPTZ",
-            quoted(source_id),
-            quoted(since)
-        );
-        let window = TimeWindow {
-            start: since.clone(),
-            end: END_OF_TIME.parse().expect("it is a time"),
-        };
-        let scope = Scope {
-            window: Some(&window),
-            source_id: Some(source_id),
-            trace_id,
-        };
-        let (_, rows) = self.run(sql, scope).await?;
-        let newest = rows.into_iter().flatten().next().unwrap_or_default();
-        serde_json::from_value(newest).map_err(|error| {
-            InterfaceError::new(ErrorKind::Permanent, format!("not a time: {error}"))
-        })
     }
 }
 
@@ -466,42 +392,6 @@ impl ArrivalGaps for QueriedEvents {
 }
 
 impl QueriedEvents {
-    /// The current copy of an event can be the one of another raw object.
-    async fn of_some_raw_objects(
-        &self,
-        raw_objects: &[StoredObject],
-        trace_id: &TraceId,
-    ) -> Result<HashMap<Id, Vec<Event>>> {
-        let named = raw_objects.iter().map(|it| quoted(&it.raw_object_id));
-        let named: Vec<String> = named.collect();
-        let condition = format!("raw_object_id IN ({})", named.join(", "));
-        let sql = |last: Option<&(Vec<Id>, Event)>| {
-            format!(
-                "SELECT {HOLDERS}, current.* FROM current_events(
-                     (SELECT list(event_id) FROM stored_events WHERE {condition})
-                 ) AS current JOIN (
-                     SELECT event_id, list(DISTINCT raw_object_id) AS {HOLDERS}
-                     FROM stored_events WHERE {condition} GROUP BY event_id
-                 ) USING (event_id)
-                 WHERE event_id > {} ORDER BY event_id LIMIT {EVENTS_PER_QUERY}",
-                quoted(last.map_or("", |(_, event)| &event.event_id))
-            )
-        };
-        let mut by_raw_object = HashMap::<Id, Vec<Event>>::new();
-        let window = TimeWindow::over(raw_objects.iter().map(|it| &it.event_times));
-        let scope = Scope {
-            window: window.as_ref(),
-            ..Scope::everything(trace_id)
-        };
-        let events = self.all_rows(EVENTS_PER_QUERY, sql, to_held_event, scope);
-        for (holders, event) in events.await? {
-            for holder in holders {
-                by_raw_object.entry(holder).or_default().push(event.clone());
-            }
-        }
-        Ok(by_raw_object)
-    }
-
     /// Asks again until a query gives fewer rows than its limit. `sql` gets the last row that is known, and must
     /// ask for those after it. `read` gets the names of the columns too.
     async fn all_rows<T>(
@@ -600,45 +490,17 @@ fn to_gaps(row: Vec<Value>) -> Result<SenderGaps> {
     })
 }
 
-/// With the raw objects in the column `HOLDERS`, which is the first.
-fn to_held_event(columns: &[String], mut row: Vec<Value>) -> Result<(Vec<Id>, Event)> {
-    let holders = serde_json::from_value(row.remove(0)).map_err(|error| {
-        InterfaceError::new(ErrorKind::Permanent, format!("not raw objects: {error}"))
-    })?;
-    Ok((holders, read_event(&columns[1..], row)?))
-}
-
 #[cfg(feature = "testing")]
 #[async_trait]
 impl<T: StoredEvents> StoredEvents for siem_contracts::testing::Faulty<T> {
-    async fn of_raw_objects(
-        &self,
-        raw_objects: &[StoredObject],
-        trace_id: &TraceId,
-    ) -> Result<HashMap<Id, Vec<Event>>> {
-        let work = self.inner().of_raw_objects(raw_objects, trace_id);
-        self.faults.around("events.of_raw_objects", work).await
-    }
-
     async fn in_window(
         &self,
         source_id: &SourceId,
         window: &TimeWindow,
-        filter: &EventFilter,
         trace_id: &TraceId,
     ) -> Result<Vec<Event>> {
-        let work = self.inner().in_window(source_id, window, filter, trace_id);
+        let work = self.inner().in_window(source_id, window, trace_id);
         self.faults.around("events.in_window", work).await
-    }
-
-    async fn newest_since(
-        &self,
-        source_id: &SourceId,
-        since: &Timestamp,
-        trace_id: &TraceId,
-    ) -> Result<Option<Timestamp>> {
-        let work = self.inner().newest_since(source_id, since, trace_id);
-        self.faults.around("events.newest_since", work).await
     }
 }
 

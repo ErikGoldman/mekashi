@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use ingest::{Batcher, Endpoint, Submission};
+use ingest::{Batcher, Endpoint, Submission, UploadMemory};
 use serde::de::DeserializeOwned;
 use siem_contracts::decisions::{Batching, RecordState};
 use siem_contracts::identity::sha256;
@@ -17,6 +17,8 @@ use siem_contracts::{
     SourceId, StageStat, Timestamp, kv_keys,
 };
 
+/// A little more than one of the largest bodies needs.
+pub const UPLOAD_MEMORY: usize = 17 * 1024 * 1024;
 pub const CREDENTIAL: &str = "a-test-credential";
 
 pub struct Pipeline {
@@ -67,6 +69,7 @@ impl Pipeline {
                 blobs: blobs.clone(),
                 queue: accepted.clone(),
                 clock: clock.clone(),
+                memory: UploadMemory::new(UPLOAD_MEMORY),
             }),
             batcher: batcher(&kv, &blobs, &announced, &counted),
             clock,

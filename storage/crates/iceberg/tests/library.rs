@@ -7,17 +7,20 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arrow::array::AsArray;
+use arrow::datatypes::Int64Type;
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, try_join_all};
 use iceberg_tables::ColumnKind::Single;
 use iceberg_tables::{
-    Catalog, Change, Column, Day, Days, MergeLimits, NewTable, Primitive, Replaced, Schema, Table,
-    TableDefinition, TableFiles, TablePlace, TablePrograms, TableStore, rows_from_json,
+    Catalog, Change, Column, Day, Days, FileSwap, MergeLimits, NewTable, PlannedFile, Primitive,
+    Replaced, Schema, Swapped, Table, TableDefinition, TableFiles, TablePlace, TablePrograms,
+    TableStore, rows_from_json,
 };
 use serde_json::{Value, json};
 use siem_contracts::interfaces::{BlobPage, BlobStore};
-use siem_contracts::{BlobPath, ErrorKind, InterfaceError, Result, SystemClock};
+use siem_contracts::{BlobPath, ErrorKind, FinishedFile, InterfaceError, Result, SystemClock};
 use tempfile::TempDir;
 use tokio::process::Command;
 
@@ -217,6 +220,31 @@ const LIMITS: MergeLimits = MergeLimits {
     least_files: 3,
 };
 
+/// Does all of it in one process. Returns how many files were replaced.
+async fn merge_small_files(store: &TableStore, table: &Table, limits: MergeLimits) -> usize {
+    let chosen = store.choose_merges(table, limits, |_| true).await.unwrap();
+    let mut swaps = Vec::new();
+    for old in &chosen {
+        let rows = old
+            .iter()
+            .map(|file| store.files.all_rows(table.schema(), file));
+        let rows = try_join_all(rows).await.unwrap();
+        let definition = definition();
+        let written = store.files.write_rows(&definition, "merged", rows);
+        let written = written.await.unwrap();
+        let described = written.iter().map(|file| store.describe(table, file));
+        swaps.push(FileSwap {
+            keeps_rows: true,
+            replaced: old.iter().map(|file| file.address.clone()).collect(),
+            added: try_join_all(described).await.unwrap(),
+        });
+    }
+    let results = store.swap_files(NAME, &swaps, None).await.unwrap();
+    let done = results.iter().zip(&chosen);
+    let done = done.filter(|(result, _)| **result == Swapped::Done);
+    done.map(|(_, old)| old.len()).sum()
+}
+
 #[tokio::test]
 async fn a_merge_that_loses_the_race_changes_nothing() {
     let folder = TempDir::new().unwrap();
@@ -229,14 +257,76 @@ async fn a_merge_that_loses_the_race_changes_nothing() {
         commit(&calm, &[sighting("b", number, Some(1))], &[]).await;
     }
     let seen = table(&store).await;
-    assert_eq!(store.merge_small_files(&seen, LIMITS).await.unwrap(), 0);
+    assert_eq!(merge_small_files(&store, &seen, LIMITS).await, 0);
     assert_eq!(numbers(&read_with_others(&folder).await["rows"]), [2, 3, 4]);
     // It always looks at the newest table.
     let old = seen;
-    assert_eq!(store.merge_small_files(&old, LIMITS).await.unwrap(), 0);
+    assert_eq!(merge_small_files(&store, &old, LIMITS).await, 0);
     let now = table(&store).await;
-    assert_eq!(store.merge_small_files(&now, LIMITS).await.unwrap(), 3);
+    assert_eq!(merge_small_files(&store, &now, LIMITS).await, 3);
     assert_eq!(numbers(&read_with_others(&folder).await["rows"]), [2, 3, 4]);
+}
+
+/// One commit for many merges, of which each one stays right or does not happen.
+#[tokio::test]
+async fn swaps_that_cannot_happen_are_left_out() {
+    let folder = TempDir::new().unwrap();
+    let store = open(place(&folder));
+    for number in 0..5 {
+        commit(&store, &[sighting("a", number, Some(1))], &[]).await;
+    }
+    let seen = table(&store).await;
+    let old = store.files(&seen, &Days::All).await.unwrap();
+    let write = async |numbers: &[i64]| {
+        let rows = numbers.iter().map(|it| sighting("a", *it, Some(1)));
+        let rows = rows_from_json(seen.schema(), &rows.collect::<Vec<_>>()).unwrap();
+        let definition = definition();
+        let written = store.files.write_rows(&definition, "new", vec![rows]);
+        written.await.unwrap().remove(0)
+    };
+    let number = async |file: &PlannedFile| {
+        let rows = store.files.all_rows(seen.schema(), file).await.unwrap();
+        rows.column(1).as_primitive::<Int64Type>().value(0)
+    };
+    let mut by_number = BTreeMap::new();
+    for file in &old {
+        by_number.insert(number(file).await, file.address.clone());
+    }
+    let swap = async |keeps_rows, replaced: &[i64], added: Option<&FinishedFile>| {
+        let added = added.map(|file| store.describe(&seen, file));
+        FileSwap {
+            keeps_rows,
+            replaced: replaced.iter().map(|it| by_number[it].clone()).collect(),
+            added: try_join_all(added).await.unwrap(),
+        }
+    };
+    let (both, other) = (write(&[0, 1]).await, write(&[1, 2]).await);
+    let too_few = write(&[2]).await;
+    let swaps = [
+        swap(true, &[0, 1], Some(&both)).await,
+        swap(true, &[0, 1], Some(&both)).await,
+        swap(true, &[1, 2], Some(&other)).await,
+        swap(true, &[2, 3], Some(&too_few)).await,
+        swap(false, &[4], None).await,
+    ];
+    let results = store.swap_files(NAME, &swaps, None).await.unwrap();
+    let expected = [
+        Swapped::Done,
+        Swapped::TooLate,
+        Swapped::TooLate,
+        Swapped::OtherRows,
+        Swapped::Done,
+    ];
+    assert_eq!(results, expected);
+    assert_eq!(
+        numbers(&read_with_others(&folder).await["rows"]),
+        [0, 1, 2, 3]
+    );
+
+    let again = store.swap_files(NAME, &swaps[..1], None).await.unwrap();
+    assert_eq!(again, [Swapped::TooLate]);
+    let now = table(&store).await;
+    assert_eq!(now.snapshots().len(), 6);
 }
 
 /// Otherwise a table that always changes would never get larger files.
@@ -251,7 +341,7 @@ async fn a_merge_does_not_lose_to_changes_of_other_files() {
         commit(&calm, &[sighting("b", number, Some(1))], &[]).await;
     }
     let seen = table(&store).await;
-    assert_eq!(store.merge_small_files(&seen, LIMITS).await.unwrap(), 4);
+    assert_eq!(merge_small_files(&store, &seen, LIMITS).await, 4);
     assert_eq!(
         numbers(&read_with_others(&folder).await["rows"]),
         [1, 2, 3, 4, 5]
@@ -293,14 +383,14 @@ async fn only_files_that_the_table_could_have_written_come_in() {
         (&with_other_columns, &one_day, "other columns"),
         (&elsewhere, &one_day, "another folder"),
     ] {
-        let written = files.write_rows(written_for, "x", rows(written_for, sightings));
+        let written = files.write_rows(written_for, "x", vec![rows(written_for, sightings)]);
         let written = written.await.unwrap();
         let error = store.describe(&seen, &written[0]).await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Permanent);
         assert!(error.to_string().contains(why), "{error}");
     }
     let definition = definition();
-    let good = files.write_rows(&definition, "x", rows(&definition, &one_day));
+    let good = files.write_rows(&definition, "x", vec![rows(&definition, &one_day)]);
     let good = store
         .describe(&seen, &good.await.unwrap()[0])
         .await
@@ -364,13 +454,21 @@ async fn a_merge_keeps_to_its_limits() {
             ..LIMITS
         },
     ] {
-        assert_eq!(store.merge_small_files(&seen, limits).await.unwrap(), 0);
+        assert_eq!(merge_small_files(&store, &seen, limits).await, 0);
     }
     let five = MergeLimits {
         most_bytes: 5 * largest,
         ..LIMITS
     };
-    assert_eq!(store.merge_small_files(&seen, five).await.unwrap(), 5);
+    assert_eq!(merge_small_files(&store, &seen, five).await, 8);
+    assert_eq!(
+        store
+            .files(&table(&store).await, &Days::All)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
     assert_eq!(
         numbers(&read_with_others(&folder).await["rows"]),
         (0..8).collect::<Vec<_>>()
@@ -506,7 +604,7 @@ async fn the_rows_are_always_those_of_a_simple_list() {
     for step in 0..80 {
         if fastrand::u32(..5) == 0 {
             let table = table(&store).await;
-            store.merge_small_files(&table, LIMITS).await.unwrap();
+            merge_small_files(&store, &table, LIMITS).await;
         } else {
             let replaced: Vec<String> = (0..fastrand::usize(..3)).map(|_| some_owner()).collect();
             let rows: Vec<Value> = (0..fastrand::usize(..5))

@@ -5,15 +5,15 @@ use siem_contracts::decisions::{ParseOutput, Parsing, ParsingCall, ParsingReply,
 use siem_contracts::interfaces::{BlobStore, Message};
 use siem_contracts::raw_object::{RawObjectError, RawRecord, decompress};
 use siem_contracts::{
-    EnvelopeHeader, FinishedFile, Id, InterfaceError, InvalidTime, ParsedBatch, RawObjectRef,
-    SchemaVersion, Stage, StageStat, TableName, TimeWindow,
+    EnvelopeHeader, FinishedFile, Id, InterfaceError, ParsedBatch, RawObjectRef, SchemaVersion,
+    Stage, StageStat, TableName,
 };
+use table_rows::{RowsError, event_rows, failure_rows};
 
 use crate::ParseWorker;
 use crate::parsed_object::{ParsedObject, to_parsed_object};
 use crate::record_marker::MarkError;
 use crate::repair::note_unread;
-use crate::rows::{RowsError, event_rows, failure_rows};
 use crate::worker::{ParserVersion, active_seq};
 
 /// Carries out what the program asks for while it handles one batch. Every step can be repeated.
@@ -46,8 +46,6 @@ pub(crate) enum ServiceError {
     Mark(#[from] MarkError),
     #[error("parsing stopped: {0}")]
     Stopped(#[from] tokio::task::JoinError),
-    #[error(transparent)]
-    Time(#[from] InvalidTime),
     #[error("a newer parser is there, so the raw object is parsed again")]
     Outdated,
     #[error("the program asked for a message or a step that does not exist")]
@@ -182,7 +180,6 @@ impl<'a> ParseServices<'a> {
             event_count: parsed.events.len() as u64,
             failure_count: parsed.failures.len() as u64,
             record_states: parsed.record_states(),
-            event_times: TimeWindow::around(parsed.events.iter().map(|event| &event.event_time))?,
             is_replay: reference.is_replay,
         });
         Ok(())

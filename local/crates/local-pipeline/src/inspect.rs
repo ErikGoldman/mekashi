@@ -8,7 +8,6 @@ use console::{channels, who_has};
 use detect::{slow_attacks, volume_changes, watched_senders};
 use local_adapters::{LocalQueue, QueueCounts, StoredMessage};
 use model_gateway::{assignments, models};
-use parsers::{RowsError, read_events, read_failures};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -21,6 +20,7 @@ use siem_contracts::{
     GroupModelResult, Id, InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus,
     Result, Signal, Stage, StageStat, kv_keys,
 };
+use table_rows::{RowsError, read_events, read_failures};
 
 use crate::LocalPipeline;
 use crate::cases::{CaseView, cases, groups_without_case};
@@ -168,7 +168,7 @@ impl Inspector {
         };
         let body = match &envelope.body {
             EnvelopeBody::Inline { base64 } => STANDARD.decode(base64).unwrap_or_default(),
-            EnvelopeBody::Stored { path } => {
+            EnvelopeBody::Stored { path, .. } => {
                 details["waits_in"] = json!(path);
                 match ingest::load_inbox_body(&*self.pipeline.blobs, path).await {
                     Err(error) if error.kind == ErrorKind::NotFound => {

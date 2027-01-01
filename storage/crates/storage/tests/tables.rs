@@ -9,9 +9,10 @@ use std::path::Path;
 
 use local::LocalPlace;
 use serde_json::{Value, json};
+use siem_contracts::interfaces::{Handler, Message, Queue};
 use siem_contracts::{ErrorKind, FinishedFile, TableName};
-use storage::{Commit, CommittedFiles, IndexUpdate, Tables};
-use support::scenarios::{EVENTS, fill, indexed, items, listed, merge, with_items};
+use storage::{Commit, CommittedFiles, Tables};
+use support::scenarios::{EVENTS, fill, indexed, items, listed, with_items};
 use support::{Place, empty_commit, event, events_commit, field, replacing, repository, sorted};
 
 run_the_scenarios!(LocalPlace::new());
@@ -219,7 +220,7 @@ async fn a_merge_and_a_commit_do_not_undo_each_other() {
     let here = place.open().await;
     fill(&here, 10).await;
     let old = here.head(EVENTS).await;
-    merge(&here).await;
+    here.tidying.tidy().await;
     let late = Commit {
         base: old,
         ..events_commit(vec![event("late", "late", 15, "x")])
@@ -234,27 +235,67 @@ async fn a_merge_and_a_commit_do_not_undo_each_other() {
 }
 
 #[tokio::test]
-async fn the_index_has_merged_files_and_is_merged_itself() {
+async fn the_index_has_merged_files() {
     let place = LocalPlace::new();
     let here = place.open().await;
     for number in 0..10 {
         let ip = number.to_string();
         here.commit(events_commit(vec![event(&ip, &ip, 15, &ip)]))
             .await;
-        here.tables.update_value_index().await.unwrap();
+        here.tidying.tidy().await;
     }
-    assert_eq!(merge(&here).await, 20);
+    // The ten files of events are one now, so those of the index that were about them go away.
+    let plan = here.tidying.tidy().await;
+    assert_eq!((plan.dropped, plan.indexed), (9, 1));
     assert_eq!(here.file_count(TableName::ValueIndex).await, 1);
-    let update = here.tables.update_value_index().await.unwrap();
-    assert_eq!(
-        update,
-        IndexUpdate {
-            added: 1,
-            removed: 10
-        }
-    );
     let everybody: Vec<String> = (0..10).map(|ip| ip.to_string()).collect();
     assert_eq!(indexed(&place).await, [everybody]);
+}
+
+/// The queues can bring a message twice, and late.
+#[tokio::test]
+async fn work_that_comes_again_or_too_late_changes_nothing() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    fill(&here, 10).await;
+    here.tidying.planner.plan().await.unwrap();
+    // Nobody else gets the same files.
+    let again = here.tidying.planner.plan().await.unwrap();
+    assert_eq!((again.merged, again.indexed), (0, 0));
+    here.commit(replacing("raw-3", empty_commit(EVENTS))).await;
+    here.tidying.work().await;
+    // Another planner knows nothing of the first.
+    let there = place.open().await;
+    there.tidying.planner.plan().await.unwrap();
+    let tasks = there.tidying.tasks.waiting_bodies();
+    for _ in 0..2 {
+        for task in &tasks {
+            there.tidying.tasks.send(task).await.unwrap();
+        }
+        there.tidying.work().await;
+    }
+    let seen = place.read_with_others("events").await;
+    assert_eq!(field(&seen, "raw_object_id").len(), 18);
+}
+
+/// A merge that is too large ends its process, so nobody is there to give up afterwards.
+#[tokio::test]
+async fn work_that_never_succeeds_is_not_begun_again() {
+    let place = LocalPlace::new();
+    let here = place.open().await;
+    fill(&here, 10).await;
+    here.tidying.planner.plan().await.unwrap();
+    let handle = async |attempt| {
+        let message = Message {
+            message_id: "1".to_owned(),
+            body: here.tidying.tasks.waiting_bodies().remove(0),
+            attempt,
+        };
+        here.tidying.worker.handle(&[message]).await
+    };
+    assert_eq!(handle(21).await.dead_letter, ["1"]);
+    assert_eq!(here.tidying.tidied.waiting(), 0);
+    assert_eq!(handle(20).await.succeeded, ["1"]);
 }
 
 #[tokio::test]

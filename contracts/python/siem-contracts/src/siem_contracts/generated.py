@@ -137,6 +137,10 @@ class StoredBody(ContractModel):
 
     kind: Literal['stored']
     path: BlobPath
+    bytes: Annotated[int, Field(ge=0)]
+    """
+    Of the body as it was posted, so that a reader knows how much memory it takes.
+    """
 
 
 type EnvelopeBody = Annotated[InlineBody | StoredBody, Field(discriminator='kind')]
@@ -567,6 +571,40 @@ class TaskAssignment(ContractModel):
     """
 
 
+class TidiedFiles(ContractModel):
+    """
+    Files that are ready to take the place of others. Written and read by Storage.
+    """
+
+    schema_version: SchemaVersion
+    table: TableName
+    replaced: list[FinishedFile]
+    added: list[FinishedFile]
+
+
+class TidyKind(StrEnum):
+    """
+    merge: one file with the same rows takes the place of these. index_values: the value index learns what is in these files of events.
+    """
+
+    merge = 'merge'
+    index_values = 'index_values'
+
+
+class TidyTask(ContractModel):
+    """
+    Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.
+    """
+
+    schema_version: SchemaVersion
+    kind: TidyKind
+    table: TableName
+    """
+    The one that the files are in.
+    """
+    files: list[FinishedFile]
+
+
 type Timestamp = Annotated[
     str,
     Field(
@@ -652,6 +690,23 @@ class AlertChannel(ContractModel):
     Name of the secret sent as the Authorization header. Absent when the URL is enough.
     """
     payload: AlertPayload
+
+
+class BatchCommitted(ContractModel):
+    """
+    One raw object's rows are visible in a table. Written by Storage.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    table: TableName
+    raw_object_id: Id
+    snapshot_id: SnapshotId
+    event_files: list[FinishedFile]
+    """
+    The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
+    """
+    is_replay: bool
 
 
 class StageBudget(ContractModel):
@@ -1004,6 +1059,38 @@ class ParseFailure(ContractModel):
     state: ParseFailureState
 
 
+class ParsedBatch(ContractModel):
+    """
+    What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
+    """
+
+    schema_version: SchemaVersion
+    trace_id: TraceId
+    source_id: SourceId
+    raw_object_id: Id
+    raw_object_path: BlobPath
+    parser_id: Id
+    promotion_seq: Annotated[int, Field(ge=0)]
+    """
+    Increases with every parser promotion or rollback. The highest value wins.
+    """
+    event_files: list[FinishedFile]
+    """
+    One for each day, so none if there are no events.
+    """
+    failure_files: list[FinishedFile]
+    event_count: Annotated[int, Field(ge=0)]
+    failure_count: Annotated[int, Field(ge=0)]
+    record_states: RecordStates
+    """
+    What this parser made of each record: p if it gave events, or else w.
+    """
+    is_replay: bool | None = None
+    """
+    True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
+    """
+
+
 class ParserAcceptanceSetting(ContractModel):
     """
     Whether a parser written by AI may go live without a person. It has to pass all checks in any case. Without this setting, a person always decides.
@@ -1225,23 +1312,6 @@ class ActiveParser(ContractModel):
     """
 
 
-class BatchCommitted(ContractModel):
-    """
-    One raw object's rows are visible in a table. Written by Storage.
-    """
-
-    schema_version: SchemaVersion
-    trace_id: TraceId
-    table: TableName
-    raw_object_id: Id
-    snapshot_id: SnapshotId
-    event_times: TimeWindow | None = None
-    """
-    The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.
-    """
-    is_replay: bool
-
-
 class CaseRequest(ContractModel):
     """
     Asks for an investigation. Written by Scoring.
@@ -1328,42 +1398,6 @@ class ModelRequest(ContractModel):
     not_by: NonEmptyText | None = None
     """
     The model_id of a model that may not answer, because it wrote what this call reviews.
-    """
-
-
-class ParsedBatch(ContractModel):
-    """
-    What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.
-    """
-
-    schema_version: SchemaVersion
-    trace_id: TraceId
-    source_id: SourceId
-    raw_object_id: Id
-    raw_object_path: BlobPath
-    parser_id: Id
-    promotion_seq: Annotated[int, Field(ge=0)]
-    """
-    Increases with every parser promotion or rollback. The highest value wins.
-    """
-    event_files: list[FinishedFile]
-    """
-    One for each day, so none if there are no events.
-    """
-    failure_files: list[FinishedFile]
-    event_count: Annotated[int, Field(ge=0)]
-    failure_count: Annotated[int, Field(ge=0)]
-    record_states: RecordStates
-    """
-    What this parser made of each record: p if it gave events, or else w.
-    """
-    event_times: TimeWindow | None = None
-    """
-    From the first event to right after the last one. Absent if there are no events.
-    """
-    is_replay: bool | None = None
-    """
-    True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.
     """
 
 

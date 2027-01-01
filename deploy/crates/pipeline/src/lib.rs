@@ -3,7 +3,7 @@
 
 mod jobs;
 mod outside;
-mod paid_counts;
+mod paid_changes;
 mod running_costs;
 mod scaling;
 mod seams;
@@ -13,7 +13,7 @@ mod unrecorded_costs;
 
 pub use jobs::{Job, Jobs};
 pub use outside::{STORAGE_TIME_LIMIT, WEBHOOK_TIME_LIMIT, model_providers};
-pub use paid_counts::PaidCounts;
+pub use paid_changes::PaidChanges;
 pub use scaling::{LOOK_INTERVAL, ScaledProgram, Scaler, ScalerSeams};
 pub use seams::{
     PARSER_SANDBOX, PROGRAM_TIME_LIMIT, Programs, Queues, Seams, iceberg_tables, parser_sandbox,

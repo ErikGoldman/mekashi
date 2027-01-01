@@ -56,14 +56,6 @@ impl TimeWindow {
             end: Timestamp::from_unix_ms(last.unix_ms()? + 1)?,
         }))
     }
-
-    /// The shortest one with all of the others. None if there is no other.
-    pub fn over<'a>(windows: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
-        windows.into_iter().cloned().reduce(|one, other| Self {
-            start: one.start.min(other.start),
-            end: one.end.max(other.end),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -71,18 +63,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_has_all_of_its_times_and_windows() {
+    fn a_window_has_all_of_its_times() {
         let time =
             |minute: u32| Timestamp::read(&format!("2026-01-15T10:{minute:02}:00Z")).unwrap();
         let around = |minutes: [u32; 3]| TimeWindow::around(&minutes.map(time)).unwrap().unwrap();
         let early = around([2, 1, 3]);
         assert_eq!(early.start, time(1));
         assert_eq!(early.end.as_str(), "2026-01-15T10:03:00.001Z");
-        let late = around([7, 9, 8]);
-        for windows in [[&early, &late], [&late, &early]] {
-            assert_eq!(TimeWindow::over(windows).unwrap(), around([1, 5, 9]));
-        }
         assert_eq!(TimeWindow::around([]).unwrap(), None);
-        assert_eq!(TimeWindow::over([]), None);
     }
 }

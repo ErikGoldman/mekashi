@@ -30,13 +30,9 @@
 - **An event without a value in a field of `group-by` is not counted.** Sigma does not say what should happen.
 - **An alert can be about a match that is not stored.** It goes out first, so that nothing delays it. If the detector
   stops then and a late event changes the match, or a new parser finds another time in the log, only the changed match is stored.
-- **An alert waits if the detector cannot read the table.** The message is tried again.
-- **Each batch of up to ten raw files reads all events in the window that a rule of the source could use**, such as all
-  failed logins of the hour. The more of them a source sends, the more
-  batches there are, and the more each of them reads. This is too slow for a large customer. The value index does not
-  help, because it needs one known entity.
-- **Each read of events goes through the IDs of all events of its days**, to find other copies. With 30 million events in one day
-  it took a second. A batch has one such read for each window and for every 10,000 events of its raw files.
+- **An alert waits if the detector cannot read the new files or its notes.** The message is tried again.
+- **One copy of the detector handled 25,000 events a second** on a developer's machine, 2,000 users at once, with a database in memory. More
+  copies share the work. The biggest part of the time goes into turning rows into events and into one question to the program for each group.
 - **If our own pipeline stops, everybody looks silent.** The check cannot tell a machine that stopped from logs that
   wait in a queue. Then each sender gets one signal.
 - **If a sender is retired before its signal was sent, that signal is dropped.**
@@ -54,7 +50,8 @@
 - **A drop can be hidden by one quiet day** in the week before, because it must be below all of them.
 - **A holiday looks like a drop**, and if our own pipeline is more than 10 minutes behind, so does every source.
 - **A source with fewer than 100 logs an hour is never compared.** The silence check is for those.
-- **A new or changed rule does not look at old events by itself**, except those in the window of a new one.
+- **A new or changed rule does not look at old events**, also not if they are in the window of a new one.
+- **Logs of one attack that arrive more than 10 days apart are no match.** The notes about the first ones are gone by then.
 - **If a message is repeated after a rule changed, there can be two signals** for one match, one for each version.
 - **Trying a rule reads all events of the source of a day.** A large customer needs another way.
 - **A Sigma rule can get an event a little differently from the log.** The parser gives the root user the name `root`, and a

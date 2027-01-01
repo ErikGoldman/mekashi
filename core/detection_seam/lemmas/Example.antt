@@ -15,9 +15,9 @@ from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.commit_protocol.specs use contains
 from Rattle.commit_protocol.specs.Lemmas.Meaning use AllFinished, announced_in, same_version
 from Rattle.detection_seam.specs use
-    AtStorage, Brings, Candidate, CannotMatch, Counted, Detected, Earlier, Follows, Group, IsRead, IsReported, Step,
-    StorageStep, Switched, Version,
-    at_storage, at_storage_since, before, counted_since, here, is_on, is_there, next, now, start
+    AtStorage, Brings, Candidate, CannotMatch, Counted, CountsAll, Detected, Earlier, Follows, Group, Holder, IsRead,
+    IsReported, Step, StorageStep, Switched, Version,
+    any_holds, at_storage, before, is_held_by, is_on, is_there, next, now, start
 from Rattle.detection_seam.specs.Lemmas.Meaning use
     Happened, IsAllDone, every_match_reaches_everybody, is_no_longer
 from Rattle.detecting.specs.Lemmas.Meaning use
@@ -60,7 +60,7 @@ abbrev stored : List Step
 stored = AtStorage 0 (step 4 1) ∷ AtStorage 0 (step 3 1) ∷ AtStorage 0 (step 1 0) ∷ AtStorage 0 (step 0 0) ∷ rule_is_on
 
 abbrev counted : List Step
-counted = Counted 0 (λ _. true) ∷ stored
+counted = Counted (is_there stored) ∷ stored
 
 abbrev pub everything : List Step
 everything = Detected 0 version 0 effects ∷ counted
@@ -70,13 +70,19 @@ it_is_followed =
     next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ (next _ _ start tt) refl) refl) refl) refl) tt)
       (stored, counted, before _ _ _ (now stored), now counted, refl, (all_told, brings))
   where
-    one_moment : IsRead counted counted (is_there counted)
-    one_moment = ((λ entry there _. there), λ entry there. (counted, now counted, now counted, there))
-    brings : Brings stored counted 0 example_group [ found ]
+    counts_all : CountsAll (0, 1) (is_there stored)
+    counts_all entry held = by_holders entry.held_by held
+      where
+        by_holders : (holders : List Holder) → is_held_by (0, 1) holders ≡ true → any_holds stored holders ≡ true
+        by_holders [] none = absurd (grind (none))
+        by_holders (first ∷ rest) is = grind (is, by_holders rest)
+    sees_both : IsRead counted counted (is_there counted)
+    sees_both = ((λ _ _ there. there), λ entry there. (counted, now counted, there))
+    brings : Brings stored counted (0, 1) example_group [ found ]
     brings =
         ( stored, now stored, before _ _ _ (now stored)
-        , λ _. (stored, (λ _. true), now stored, now counted, (λ _ _ _. refl)
-          , λ _. inr (inr (is_there counted, one_moment, (0, refl, refl)))) )
+        , λ _. (stored, is_there stored, now stored, now counted, counts_all
+          , λ _. inr (inr (is_there counted, sees_both, (0, refl, refl)))) )
 
 no_message_is_left : IsAllDone everything
 no_message_is_left = (all_stored, all_detected)
@@ -93,7 +99,7 @@ no_message_is_left = (all_stored, all_detected)
 pub a_match_is_reported : IsReported example_group everything
 a_match_is_reported =
     every_match_reaches_everybody example_group everything it_is_followed no_message_is_left rule_is_on
-      (all_later, always_on) (inl (refl, refl)) (λ none. absurd (grind (none)))
+      (all_later, always_on) (λ none. absurd (grind (none)))
   where
     all_later : Earlier rule_is_on everything
     all_later = before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (before _ _ _ (now _))))))
@@ -113,8 +119,4 @@ abbrev pub patient_group : Group
 patient_group = record { is_mandatory = true; at_least = 2; entries = example_group.entries; }
 
 pub a_count_can_be_too_low : CannotMatch counted patient_group
-a_count_can_be_too_low =
-    ( rule_is_on
-    , counted_since _ _ _ _ (at_storage_since _ _ _ _ (at_storage_since _ _ _ _ (at_storage_since _ _ _ _
-        (at_storage_since _ _ _ _ (here _)))))
-    , (refl, (refl, tt)), refl )
+a_count_can_be_too_low = refl

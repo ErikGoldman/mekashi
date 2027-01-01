@@ -4,12 +4,12 @@ use async_trait::async_trait;
 use futures::future::try_join_all;
 use siem_contracts::decisions::{Committing, StageProgram};
 use siem_contracts::interfaces::{Disposition, Handler, Message, Queue};
-use siem_contracts::{BatchCommitted, ParsedBatch, Result, SchemaVersion, SnapshotId, TableName};
+use siem_contracts::{BatchCommitted, ParsedBatch, Result, SnapshotId, TableName};
 
 use crate::commit_log::{Changes, CommitLog, NewestState};
 use crate::committer::{Committer, handle};
 use crate::parser_output::{ActiveVersion, replace_older};
-use crate::{CommittedFiles, Stores};
+use crate::{CommittedFiles, Stores, version_1};
 
 /// Commits the events of each parsed raw object. They replace those of an older parser, and never those
 /// of a newer one.
@@ -71,12 +71,12 @@ impl Committer for EventCommitter {
     async fn announce(&self, stored: &[(&ParsedBatch, &SnapshotId)]) -> Result<Vec<bool>> {
         let announcements = stored.iter().map(|(batch, snapshot_id)| {
             to_json(&BatchCommitted {
-                schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
+                schema_version: version_1(),
                 trace_id: batch.trace_id.clone(),
                 table: TableName::Events,
                 raw_object_id: batch.raw_object_id.clone(),
                 snapshot_id: (*snapshot_id).clone(),
-                event_times: batch.event_times.clone(),
+                event_files: batch.event_files.clone(),
                 is_replay: batch.is_replay.unwrap_or(false),
             })
         });

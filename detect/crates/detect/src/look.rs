@@ -1,17 +1,18 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
+use futures::future::try_join_all;
 use siem_contracts::interfaces::Message;
-use siem_contracts::{BatchCommitted, Event, Id, InterfaceError, SourceId, TimeWindow, TraceId};
+use siem_contracts::{BatchCommitted, ErrorKind, Event, FinishedFile, InterfaceError};
 
-use crate::event_filter::EventFilter;
-use crate::fields::Fields;
-use crate::group_counter::{GroupCounter, Groups};
-use crate::{Detector, Rule, StoredEvents, StoredObject};
+use crate::group_counter::{GroupCounter, GroupPlace, ReadGroup};
+use crate::{Detector, Rule};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LookError {
     #[error("the message does not name committed events: {0}")]
     NotCommitted(#[source] serde_json::Error),
+    #[error("the program asked for a message that does not exist")]
+    NoMessage,
     #[error(transparent)]
     Interface(#[from] InterfaceError),
 }
@@ -23,17 +24,27 @@ pub(crate) struct Named {
     pub events: Vec<Event>,
 }
 
-/// What one batch reads. Its messages share all reads, because each query takes a while to start, and many raw objects
-/// have events of the same hour. If a read fails, the next message tries it again.
+/// The events take more than a hundred times as much memory as these files.
+const MOST_BYTES_AT_ONCE: u64 = 8 * 1024 * 1024;
+
+/// What one batch reads. Messages that follow each other share the groups, so that each is counted once, as long as their
+/// files fit into memory together. If a read fails, the next message tries it again.
 ///
-/// The proof in `core/detection_seam` needs this order: the raw objects of all messages, then the rules, then the
-/// counts, then the windows. A window that was read before a raw object could lack its events.
+/// It reads only the files that the messages name, never the table, so it does not get slower when there are more events.
+/// The proof in `core/detection_seam` needs this order: the files, then the rules, then the groups.
 pub(crate) struct Look<'a> {
     detector: &'a Detector,
     messages: &'a [Message],
-    /// Of the raw objects of all messages.
-    events: Option<HashMap<Id, Vec<Event>>>,
-    windows: Option<Windows<'a>>,
+    /// By path, those of some messages.
+    files: HashMap<String, Vec<Event>>,
+    /// Of these files.
+    groups: Option<Groups>,
+}
+
+pub(crate) struct Groups {
+    pub rules: Vec<Rule>,
+    /// Only those that can have a match that nobody knows yet.
+    pub read: HashMap<GroupPlace, ReadGroup>,
 }
 
 impl<'a> Look<'a> {
@@ -41,122 +52,78 @@ impl<'a> Look<'a> {
         Self {
             detector,
             messages,
-            events: None,
-            windows: None,
+            files: HashMap::new(),
+            groups: None,
         }
     }
 
-    pub async fn named(&mut self, message: &Message) -> Result<Named, LookError> {
+    /// In the order of the messages.
+    pub async fn named(&mut self, index: usize) -> Result<Named, LookError> {
+        let message = self.messages.get(index).ok_or(LookError::NoMessage)?;
         let committed = read_committed(message)?;
-        let events = self.events_of_all(&committed.trace_id).await?;
-        let events = events.get(&committed.raw_object_id).cloned();
+        let has_all = |files: &[FinishedFile]| {
+            let mut paths = files.iter().map(|file| file.path.as_str());
+            paths.all(|path| self.files.contains_key(path))
+        };
+        if !has_all(&committed.event_files) {
+            self.groups = None;
+            self.files = self.read_files(&self.messages[index..]).await?;
+        }
+        let events = committed.event_files.iter();
+        let events = events.flat_map(|file| &self.files[file.path.as_str()]);
         Ok(Named {
+            events: events.cloned().collect(),
             committed,
-            events: events.unwrap_or_default(),
         })
     }
 
-    async fn events_of_all(
-        &mut self,
-        trace_id: &TraceId,
-    ) -> Result<&HashMap<Id, Vec<Event>>, InterfaceError> {
-        let events = match self.events.take() {
-            Some(events) => events,
-            None => {
-                let committed = self.messages.iter().flat_map(read_committed);
-                // Without a time there are no events.
-                let stored = committed.filter_map(|it| {
-                    Some(StoredObject {
-                        raw_object_id: it.raw_object_id,
-                        event_times: it.event_times?,
-                    })
-                });
-                let stored: Vec<_> = stored.collect();
-                self.detector
-                    .events
-                    .of_raw_objects(&stored, trace_id)
-                    .await?
-            }
-        };
-        Ok(self.events.insert(events))
+    /// Those of the first message, and of as many after it as fit.
+    async fn read_files(
+        &self,
+        messages: &[Message],
+    ) -> Result<HashMap<String, Vec<Event>>, InterfaceError> {
+        let mut bytes = 0;
+        let committed = messages.iter().flat_map(read_committed).enumerate();
+        let fitting = committed.take_while(|(place, it)| {
+            bytes += it.event_files.iter().map(|file| file.bytes).sum::<u64>();
+            *place == 0 || bytes <= MOST_BYTES_AT_ONCE
+        });
+        let files: Vec<_> = fitting.flat_map(|(_, it)| it.event_files).collect();
+        let events = try_join_all(files.iter().map(|file| self.read_file(file))).await?;
+        let paths = files.iter().map(|file| file.path.to_string());
+        Ok(paths.zip(events).collect())
+    }
+
+    async fn read_file(&self, file: &FinishedFile) -> Result<Vec<Event>, InterfaceError> {
+        let bytes = self.detector.table_files.get(&file.path).await?;
+        table_rows::read_events(bytes).map_err(|error| {
+            let message = format!("{} cannot be read: {error}", file.path.as_str());
+            InterfaceError::new(ErrorKind::Permanent, message)
+        })
     }
 
     /// Only after `named`.
-    pub async fn windows(
-        &mut self,
-        trace_id: &TraceId,
-    ) -> Result<&mut Windows<'a>, InterfaceError> {
-        let windows = match self.windows.take() {
-            Some(windows) => windows,
-            None => self.count_new_events(trace_id).await?,
+    pub async fn groups(&mut self) -> Result<&Groups, InterfaceError> {
+        let groups = match self.groups.take() {
+            Some(groups) => groups,
+            None => self.count_new_events().await?,
         };
-        Ok(self.windows.insert(windows))
+        Ok(self.groups.insert(groups))
     }
 
-    async fn count_new_events(&self, trace_id: &TraceId) -> Result<Windows<'a>, InterfaceError> {
-        let detector = self.detector;
-        let rules = detector.rules.active().await?;
-        let counter = GroupCounter { detector, trace_id };
-        let new = self.events.iter().flat_map(HashMap::values).flatten();
+    async fn count_new_events(&self) -> Result<Groups, InterfaceError> {
+        let rules = self.detector.rules.active().await?;
+        let new = self.files.values().flatten();
         let new: Vec<&Event> = new.collect();
-        Ok(Windows {
-            to_read: counter.groups_to_read(&rules, &new).await?,
+        Ok(Groups {
+            read: GroupCounter(self.detector)
+                .read_groups(&rules, &new)
+                .await?,
             rules: rules.into_iter().map(|active| active.rule).collect(),
-            stored: &*detector.events,
-            read: BTreeMap::new(),
         })
     }
 }
 
 fn read_committed(message: &Message) -> Result<BatchCommitted, LookError> {
     serde_json::from_str(&message.body).map_err(LookError::NotCommitted)
-}
-
-pub(crate) struct Windows<'a> {
-    pub rules: Vec<Rule>,
-    /// By the place of the rule.
-    to_read: BTreeMap<(usize, TimeWindow), Groups>,
-    stored: &'a dyn StoredEvents,
-    read: BTreeMap<(SourceId, TimeWindow), Vec<Event>>,
-}
-
-impl Windows<'_> {
-    pub fn groups_to_read(&self, rule: usize, window: &TimeWindow) -> Option<&Groups> {
-        self.to_read.get(&(rule, window.clone()))
-    }
-
-    /// The events of all groups to read in the window. The others are left out, because a batch can keep many windows in
-    /// memory.
-    pub async fn events_in(
-        &mut self,
-        source_id: &SourceId,
-        window: &TimeWindow,
-        trace_id: &TraceId,
-    ) -> Result<&[Event], InterfaceError> {
-        let key = (source_id.clone(), window.clone());
-        if !self.read.contains_key(&key) {
-            let wanted = self.wanted_in(source_id, window);
-            let filter = EventFilter::for_groups(&wanted);
-            let stored = self.stored;
-            let mut events = stored
-                .in_window(source_id, window, &filter, trace_id)
-                .await?;
-            events.retain(|event| {
-                let fields = Fields::of(event);
-                wanted.iter().any(|(rule, groups)| {
-                    let group = rule.group_of(&fields);
-                    group.is_some_and(|group| groups.contains_key(&group))
-                })
-            });
-            self.read.insert(key.clone(), events);
-        }
-        Ok(&self.read[&key])
-    }
-
-    fn wanted_in(&self, source_id: &SourceId, window: &TimeWindow) -> Vec<(&Rule, &Groups)> {
-        let in_window = self.to_read.iter().filter(|((_, it), _)| it == window);
-        let wanted = in_window.map(|((rule, _), groups)| (&self.rules[*rule], groups));
-        let of_source = wanted.filter(|(rule, _)| rule.source_id == *source_id);
-        of_source.collect()
-    }
 }

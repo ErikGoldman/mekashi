@@ -10,10 +10,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use decision_programs::{ProgramClient, built_programs};
-use iceberg_tables::{Days, TablePlace, TablePrograms, TableStore, rows_from_json};
+use iceberg_tables::{Days, TableFiles, TablePlace, TablePrograms, TableStore, rows_from_json};
 use serde_json::{Value, json};
+use siem_contracts::testing::{MemoryKv, MemoryQueue};
 use siem_contracts::{SnapshotId, SystemClock, TableName};
-use storage::{Commit, CommittedFiles, IcebergTables, RowWriter, Tables, definition};
+use storage::{
+    Commit, CommittedFiles, IcebergTables, RowWriter, Stores, TableTurns, Tables, TidyCommitter,
+    TidyPlan, TidyPlanner, TidyWorker, definition,
+};
 use tokio::process::Command;
 
 const PROGRAM_TIME_LIMIT: Duration = Duration::from_secs(30);
@@ -31,8 +35,10 @@ pub trait Place: Sync {
         let place = self.tables().await;
         let files = place.files.clone();
         let store = TableStore::new(place, programs(), Arc::new(SystemClock));
+        let tables = Arc::new(IcebergTables::new(store));
         TestTables {
-            tables: Arc::new(IcebergTables::new(store)),
+            tidying: Tidying::new(&tables, files.clone()),
+            tables,
             rows: RowWriter { files },
         }
     }
@@ -87,6 +93,58 @@ pub fn programs() -> TablePrograms {
 pub struct TestTables {
     pub tables: Arc<IcebergTables>,
     rows: RowWriter,
+    pub tidying: Tidying,
+}
+
+/// The three parts of the work on the files, with queues in memory between them.
+pub struct Tidying {
+    pub planner: TidyPlanner,
+    pub worker: TidyWorker,
+    pub committer: TidyCommitter,
+    pub tasks: Arc<MemoryQueue>,
+    pub tidied: Arc<MemoryQueue>,
+}
+
+impl Tidying {
+    fn new(tables: &Arc<IcebergTables>, files: TableFiles) -> Self {
+        let (tasks, tidied) = (
+            Arc::new(MemoryQueue::default()),
+            Arc::new(MemoryQueue::default()),
+        );
+        let clock = Arc::new(SystemClock);
+        Self {
+            planner: TidyPlanner::new(tables.clone(), tasks.clone(), tidied.clone(), clock),
+            worker: TidyWorker {
+                files,
+                tidied: tidied.clone(),
+            },
+            committer: TidyCommitter {
+                stores: Stores {
+                    tables: tables.clone(),
+                    kv: Arc::new(MemoryKv::new(Arc::new(SystemClock))),
+                    turns: TableTurns::default(),
+                },
+            },
+            tasks,
+            tidied,
+        }
+    }
+
+    /// Does all that is to be done now.
+    pub async fn tidy(&self) -> TidyPlan {
+        let plan = self.planner.plan().await.unwrap();
+        self.work().await;
+        plan
+    }
+
+    pub async fn work(&self) {
+        while self.tasks.waiting() > 0 {
+            self.tasks.deliver(&self.worker, 1).await.unwrap();
+        }
+        self.tidied.deliver(&self.committer, 1_000).await.unwrap();
+        assert_eq!(self.tasks.waiting() + self.tidied.waiting(), 0);
+        assert!(self.tasks.dead_letters().is_empty() && self.tidied.dead_letters().is_empty());
+    }
 }
 
 impl TestTables {

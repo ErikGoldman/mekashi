@@ -57,6 +57,10 @@ impl Leaving {
         move |file| files.is_some_and(|files| files.contains(&file))
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn count(&self, manifest: usize) -> usize {
         self.0.get(&manifest).map_or(0, BTreeSet::len)
     }
@@ -172,14 +176,14 @@ impl TableStore {
         replaced: Replaced<'_>,
     ) -> Result<Option<RecordBatch>> {
         let is_replaced = |text: &str| replaced.texts.iter().any(|it| it == text);
-        let keys = self.read(file, &[replaced.column]).await?;
+        let keys = self.files.read_rows(file, &[replaced.column]).await?;
         let keys = keys.iter().map(|batch| batch.column(0).as_string::<i32>());
         let stays = keys.flat_map(|keys| keys.iter().map(|key| !key.is_some_and(is_replaced)));
         let stays: BooleanArray = stays.map(Some).collect();
         if stays.true_count() == stays.len() {
             return Ok(None);
         }
-        let rows = self.all_rows(table, file).await?;
+        let rows = self.files.all_rows(table.schema(), file).await?;
         let rest = filter_record_batch(&rows, &stays);
         let rest = rest.map_err(|error| permanent(format!("{}: {error}", file.address)))?;
         Ok(Some(rest))

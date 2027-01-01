@@ -175,6 +175,7 @@
         "table",
         "raw_object_id",
         "snapshot_id",
+        "event_files",
         "is_replay"
       ],
       "properties": {
@@ -193,9 +194,12 @@
         "snapshot_id": {
           "$ref": "#/$defs/SnapshotId"
         },
-        "event_times": {
-          "description": "The same as in ParsedBatch, so that a reader needs only the files of these days. Absent if there are no events.",
-          "$ref": "#/$defs/TimeWindow"
+        "event_files": {
+          "description": "The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
+          }
         },
         "is_replay": {
           "type": "boolean"
@@ -617,7 +621,8 @@
           "type": "object",
           "required": [
             "kind",
-            "path"
+            "path",
+            "bytes"
           ],
           "properties": {
             "kind": {
@@ -626,6 +631,11 @@
             },
             "path": {
               "$ref": "#/$defs/BlobPath"
+            },
+            "bytes": {
+              "description": "Of the body as it was posted, so that a reader knows how much memory it takes.",
+              "type": "integer",
+              "minimum": 0
             }
           }
         }
@@ -1514,10 +1524,6 @@
         "record_states": {
           "description": "What this parser made of each record: p if it gave events, or else w.",
           "$ref": "#/$defs/RecordStates"
-        },
-        "event_times": {
-          "description": "From the first event to right after the last one. Absent if there are no events.",
-          "$ref": "#/$defs/TimeWindow"
         },
         "is_replay": {
           "description": "True when the raw object was parsed before. Storage copies it to BatchCommitted. Absent means false.",
@@ -2571,6 +2577,72 @@
             "fallback": {
               "$ref": "#/$defs/NonEmptyText"
             }
+          }
+        }
+      }
+    },
+    "TidiedFiles": {
+      "description": "Files that are ready to take the place of others. Written and read by Storage.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "table",
+        "replaced",
+        "added"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "table": {
+          "$ref": "#/$defs/TableName"
+        },
+        "replaced": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
+          }
+        },
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
+          }
+        }
+      }
+    },
+    "TidyKind": {
+      "description": "merge: one file with the same rows takes the place of these. index_values: the value index learns what is in these files of events.",
+      "type": "string",
+      "enum": [
+        "merge",
+        "index_values"
+      ]
+    },
+    "TidyTask": {
+      "description": "Work on the files of a table that changes no row. It can be done again, or not at all. Written and read by Storage.",
+      "type": "object",
+      "required": [
+        "schema_version",
+        "kind",
+        "table",
+        "files"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "kind": {
+          "$ref": "#/$defs/TidyKind"
+        },
+        "table": {
+          "description": "The one that the files are in.",
+          "$ref": "#/$defs/TableName"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FinishedFile"
           }
         }
       }

@@ -11,7 +11,7 @@ use detect::{
     SilenceChecker, SlowAttackFinder, StoredEvents, VolumeChecker, Volumes, WeakSignals,
 };
 use iceberg_tables::{TablePlace, TablePrograms, TableStore};
-use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper};
+use ingest::{Batcher, Endpoint, InboxSweeper, RawSweeper, UploadMemory};
 use investigate::{CASE_LIMIT, CaseIntake, Investigator};
 use model_gateway::{ModelProvider, RegisteredModels};
 use parsers::{
@@ -31,7 +31,8 @@ use siem_contracts::{
     CaseHistory, CostLogEntry, GroupReview, Signal, SignalEntity, StageStat, SystemClock,
 };
 use storage::{
-    AppendCommitter, EventCommitter, FailureCommitter, IcebergTables, RowWriter, Stores, Tables,
+    AppendCommitter, EventCommitter, FailureCommitter, IcebergTables, RowWriter, Stores,
+    TableTurns, Tables, TidyCommitter, TidyPlanner, TidyWorker,
 };
 
 /// For one answer of a proved program.
@@ -44,13 +45,17 @@ const QUERY_TIME_LIMIT: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub struct Seams {
     pub kv: Arc<dyn Kv>,
+    /// How many events each group of a rule has, and the events themselves.
     pub counts: Arc<dyn RunningCounts>,
+    pub group_notes: Arc<dyn Kv>,
     pub blobs: Arc<dyn BlobStore>,
     pub clock: Arc<dyn Clock>,
     pub tables: Arc<dyn Tables>,
     /// Writes files where the tables have theirs.
     pub rows: RowWriter,
-    /// What the tables have, as a query sees it.
+    /// All who change the tables in this process must share them.
+    pub table_turns: TableTurns,
+    /// What the tables have, as a query sees it. For trials of new rules.
     pub events: Arc<dyn StoredEvents>,
     pub arrivals: Arc<dyn Arrivals>,
     pub weak_signals: Arc<dyn WeakSignals>,
@@ -110,6 +115,10 @@ pub struct Queues<Q> {
     pub costs: Q,
     /// From the cost counter to the cost committer.
     pub cost_rows: Q,
+    /// From the job that looks at the tables to the tidy workers.
+    pub tidy_tasks: Q,
+    /// From the tidy workers and that job to the tidy committer.
+    pub tidied: Q,
 }
 
 impl<Q> Queues<Q> {
@@ -133,6 +142,8 @@ impl<Q> Queues<Q> {
             verdicts: create("verdicts"),
             costs: create("costs"),
             cost_rows: create("cost_rows"),
+            tidy_tasks: create("tidy_tasks"),
+            tidied: create("tidied"),
         }
     }
 
@@ -157,10 +168,12 @@ impl<Q> Queues<Q> {
             verdicts: convert("verdicts", &self.verdicts),
             costs: convert("costs", &self.costs),
             cost_rows: convert("cost_rows", &self.cost_rows),
+            tidy_tasks: convert("tidy_tasks", &self.tidy_tasks),
+            tidied: convert("tidied", &self.tidied),
         }
     }
 
-    pub fn all(&self) -> [&Q; 18] {
+    pub fn all(&self) -> [&Q; 20] {
         let Self {
             accepted,
             announced,
@@ -180,6 +193,8 @@ impl<Q> Queues<Q> {
             verdicts,
             costs,
             cost_rows,
+            tidy_tasks,
+            tidied,
         } = self;
         [
             accepted,
@@ -200,6 +215,8 @@ impl<Q> Queues<Q> {
             verdicts,
             costs,
             cost_rows,
+            tidy_tasks,
+            tidied,
         ]
     }
 }
@@ -288,6 +305,7 @@ impl Seams {
             blobs: self.blobs.clone(),
             queue: self.queues.accepted.clone(),
             clock: self.clock.clone(),
+            memory: UploadMemory::default(),
         }
     }
 
@@ -338,6 +356,7 @@ impl Seams {
         Stores {
             tables: self.tables.clone(),
             kv: self.kv.clone(),
+            turns: self.table_turns.clone(),
         }
     }
 
@@ -359,6 +378,29 @@ impl Seams {
         AppendCommitter::new(self.stores(), self.programs.committer.clone())
     }
 
+    /// For the job that looks at the tables.
+    pub fn tidy_planner(&self, tables: Arc<IcebergTables>) -> TidyPlanner {
+        TidyPlanner::new(
+            tables,
+            self.queues.tidy_tasks.clone(),
+            self.queues.tidied.clone(),
+            self.clock.clone(),
+        )
+    }
+
+    pub fn tidy_worker(&self) -> TidyWorker {
+        TidyWorker {
+            files: self.rows.files.clone(),
+            tidied: self.queues.tidied.clone(),
+        }
+    }
+
+    pub fn tidy_committer(&self) -> TidyCommitter {
+        TidyCommitter {
+            stores: self.stores(),
+        }
+    }
+
     pub fn rule_book(&self) -> RuleBook {
         RuleBook {
             kv: self.kv.clone(),
@@ -376,9 +418,10 @@ impl Seams {
 
     pub fn detector(&self) -> Detector {
         Detector {
-            events: self.events.clone(),
+            table_files: self.rows.files.blobs.clone(),
             rules: self.rule_book(),
             counts: self.counts.clone(),
+            notes: self.group_notes.clone(),
             alerts: self.queues.alerts.clone(),
             signals: self.queues.signals.clone(),
             signal_rows: self.queues.signal_rows.clone(),

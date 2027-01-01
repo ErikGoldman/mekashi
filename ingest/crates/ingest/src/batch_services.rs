@@ -112,7 +112,7 @@ impl<'a> BatchServices<'a> {
             inbox_path: None,
         };
         let record = match &envelope.body {
-            EnvelopeBody::Stored { path } => {
+            EnvelopeBody::Stored { path, .. } => {
                 log.inbox_path = Some(path.clone());
                 let body = inbox::load(&*self.batcher.blobs, path).await?;
                 RawRecord::with_body(envelope, body)

@@ -9,13 +9,13 @@
 - **`deploy/crates/aws-pipeline` may use Amazon's libraries**, because something must give the adapters to the stages. No stage
   can: `check-cloud-imports` refuses it.
 - **The pause button of the local page pauses every job**, also the two that delete old files. Before, those went on.
-- **Eight services instead of one for each stage and job.** Stages with nearly the same rights share a role, because 27 services
+- **Nine services instead of one for each stage and job.** Stages with nearly the same rights share a role, because 27 services
   would cost three times as much when idle. Separate are those that meet strangers: the endpoint, the parsers that an AI wrote,
   the AI models, and the alerts that go to addresses people chose. Only `store` can change the tables.
 - **Programs have public addresses and no way in.** A NAT gateway would hide the addresses, and costs extra for every gigabyte.
 - **Jobs that run by the clock are not part of a service.** The scheduler of AWS starts each in a short run of its own, with the
   rights of the service that it belongs to. Otherwise no service could ever stop. A run that fails tries again up to five times.
-  Jobs that follow the work of a service, such as the merge of small files, stay in it.
+  Jobs that follow the work of a service, such as the look for small files to merge, stay in it.
 - **The silence check runs every 10 minutes on AWS**, and every 30 seconds locally. Each run costs at least a minute of computing.
 - **Whoever is asked to stop finishes the batch that it has**, and takes no other. AWS waits two minutes and then ends it. The messages
   of an unfinished batch come back a minute later, so nothing is lost.
@@ -25,13 +25,15 @@
 - **`scale` has few rights**: it counts messages, reads three waiting lists, the limit and what was spent, says what the copies cost, and changes
   their number. If it stops, everything stays
   as it is until AWS has started it again.
-- **The running counts of the detector have a DynamoDB table of their own**, without a backup. Made-up names can fill it, and only the
-  detector may write there. AWS deletes old counts for nothing.
-- **Each change of a count is a cost**, at the price in `dollars_per_million_database_changes`. They are recorded ten cents at a time.
+- **The running counts and the notes of the detector have a DynamoDB table of their own**, without a backup. Made-up names can fill it, and only the
+  detector may write there. AWS deletes old ones for nothing.
+- **Each change of a count and each note is a cost**, at the price in `dollars_per_million_database_changes`. They are recorded ten cents at a time.
   When a program stops, up to ten cents are forgotten. What the rest of the database costs is not counted yet.
 - **`parse` may write new files into the folders of two tables**, but not see or change the tables. It runs parsers that an AI wrote,
   so S3 has to refuse every write to a name that exists. No program ever replaces a file, so that holds for all of them.
-- **`store` has one copy at most**, for now, because a table takes one commit at a time. `think` has one, because no limit of cost was tried with more.
+- **`tidy` writes merged files and the index, with as many copies as there is work.** It may write new data files for every table, and can change none.
+- **`store` has one copy at most**, because a table takes one commit at a time. So everything that takes long is done by others, and it takes
+  large batches. `think` has one, because no limit of cost was tried with more.
 - **The number of endpoints follows their processor**, because they have no queue. AWS does that itself.
 - **What waits for its next try counts as work**, because SQS does not tell the two apart. So many failing messages can hide that there
   are too few copies, and a program stays as long as something fails.

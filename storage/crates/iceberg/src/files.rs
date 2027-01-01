@@ -43,11 +43,11 @@ impl TableFiles {
         format!("{}tables/siem/{table}", self.root)
     }
 
-    pub(crate) fn address(&self, path: &BlobPath) -> String {
+    pub fn address(&self, path: &BlobPath) -> String {
         format!("{}{}", self.root, path.as_str())
     }
 
-    pub(crate) fn path(&self, address: &str) -> Result<BlobPath> {
+    pub fn path(&self, address: &str) -> Result<BlobPath> {
         let path = address.strip_prefix(&self.root);
         path.and_then(|path| BlobPath::try_from(path).ok())
             .ok_or_else(|| permanent(format!("{address} is not below {}", self.root)))

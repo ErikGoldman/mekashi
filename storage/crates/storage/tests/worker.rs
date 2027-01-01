@@ -163,7 +163,7 @@ async fn a_query_about_a_value_reads_the_files_that_the_program_chose() {
         here.commit(events_commit(vec![event(ip, "raw", 15, ip)]))
             .await;
     }
-    here.tables.update_value_index().await.unwrap();
+    here.tidying.tidy().await;
 
     let about = QueryRequest {
         having: having("10.0.0.1"),
@@ -224,7 +224,7 @@ async fn the_index_leaves_files_out() {
     let (_, all) = bytes(None).await;
     // The index knows no file yet, so all are read.
     assert_eq!(bytes(Some("it's")).await, (1, all));
-    here.tables.update_value_index().await.unwrap();
+    here.tidying.tidy().await;
     let (rows, one) = bytes(Some("it's")).await;
     assert_eq!(rows, 1);
     assert!(0 < one && one < all / 2, "{one} of {all}");
@@ -243,7 +243,7 @@ async fn a_query_cannot_read_the_index() {
     let here = place.open().await;
     here.commit(events_commit(vec![event("1", "raw", 15, "x")]))
         .await;
-    here.tables.update_value_index().await.unwrap();
+    here.tidying.tidy().await;
     let engine = engine(&here, FakeDecisionProgram::default());
     let error = result(&engine, "SELECT * FROM value_index").await;
     assert_eq!(error.unwrap_err().kind, ErrorKind::Permanent);
@@ -279,7 +279,7 @@ async fn a_query_about_a_day_reads_only_its_files() {
         for day in days {
             let rows = vec![event(&format!("e{day}"), "raw", day, "founder")];
             here.commit(events_commit(rows)).await;
-            here.tables.update_value_index().await.unwrap();
+            here.tidying.tidy().await;
         }
     };
     store(20..=21).await;

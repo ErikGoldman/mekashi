@@ -26,8 +26,7 @@ can_match at_least counting completing = leb at_least counting && ltb 0 completi
 
 abbrev pub must_look : Facts → Bool
 must_look facts =
-    not facts.is_reported
-    && (not facts.is_every_event_counted || can_match facts.at_least facts.counting facts.completing)
+    not facts.is_reported && can_match facts.at_least facts.counting facts.completing
 
 -- ---- The bytes of a request
 
@@ -40,7 +39,7 @@ AnyFlag _ = ⊤
 abbrev pub facts_bytes : Facts → List ℕ
 facts_bytes facts =
     little_endian 4 facts.at_least ++ (little_endian 8 facts.counting ++ (little_endian 8 facts.completing
-    ++ (flag_bytes facts.is_every_event_counted ++ flag_bytes facts.is_reported)))
+    ++ flag_bytes facts.is_reported))
 
 -- Its numbers fit their fields.
 abbrev pub IsValid : Facts → Type 0

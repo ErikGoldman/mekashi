@@ -1,11 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use arrow::array::RecordBatch;
-use futures::TryStreamExt;
 use futures::future::try_join_all;
-use parquet::arrow::arrow_reader::ArrowReaderOptions;
-use parquet::arrow::{ParquetRecordBatchStreamBuilder, ProjectionMask};
 use siem_contracts::decisions::{
     DecisionProgram, MergeChoice, ProgramFailure, RowSearch, TableChange,
 };
@@ -16,10 +12,9 @@ use uuid::Uuid;
 use crate::catalog::{Catalog, NewTable};
 use crate::day::{Day, Days};
 use crate::errors::{permanent, retryable};
-use crate::files::{TableFiles, gone_meanwhile, parquet_error};
+use crate::files::TableFiles;
 use crate::manifest::{self, DataFile, Entry, ManifestFile};
 use crate::metadata::{Metadata, Snapshot};
-use crate::rows::one_batch;
 use crate::schema::{Schema, TableDefinition};
 
 /// The proved programs that decide.
@@ -40,7 +35,7 @@ pub struct TablePlace {
 /// All tables of one catalog.
 pub struct TableStore {
     pub(crate) catalog: Arc<dyn Catalog>,
-    pub(crate) files: TableFiles,
+    pub files: TableFiles,
     pub(crate) programs: TablePrograms,
     clock: Arc<dyn Clock>,
     /// By the names of the tables.
@@ -265,46 +260,6 @@ impl TableStore {
             .now()
             .unix_ms()
             .map_err(|error| permanent(error.to_string()))
-    }
-
-    /// Reads some columns of a data file.
-    pub async fn read(&self, file: &PlannedFile, columns: &[&str]) -> Result<Vec<RecordBatch>> {
-        let read = async {
-            let open = self.files.open(&file.address, file.bytes)?;
-            // Some libraries note Arrow types of their own in a file, such as texts with longer offsets.
-            let plain = ArrowReaderOptions::new().with_skip_arrow_metadata(true);
-            let open = ParquetRecordBatchStreamBuilder::new_with_options(open, plain).await;
-            let open = open.map_err(|error| parquet_error(&file.address, error))?;
-            let wanted = ProjectionMask::columns(open.parquet_schema(), columns.iter().copied());
-            let rows = open.with_projection(wanted).build();
-            let rows = rows.map_err(|error| parquet_error(&file.address, error))?;
-            let rows = rows.try_collect().await;
-            rows.map_err(|error| parquet_error(&file.address, error))
-        };
-        read.await.map_err(gone_meanwhile)
-    }
-
-    /// All rows of a data file, with the columns of the table.
-    pub(crate) async fn all_rows(&self, table: &Table, file: &PlannedFile) -> Result<RecordBatch> {
-        let columns: Vec<_> = table
-            .schema()
-            .fields
-            .iter()
-            .map(|it| it.name.as_str())
-            .collect();
-        let batches = self.read(file, &columns).await?;
-        let rows = one_batch(table.schema(), batches.into_iter().map(Ok));
-        let rows = rows.map_err(|error| permanent(format!("{}: {error}", file.address)))?;
-        if rows.num_rows() as u64 != file.rows {
-            let message = format!(
-                "{} has {} rows, not {}",
-                file.address,
-                rows.num_rows(),
-                file.rows
-            );
-            return Err(permanent(message));
-        }
-        Ok(rows)
     }
 }
 

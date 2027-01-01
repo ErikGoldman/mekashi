@@ -797,8 +797,6 @@ message! {
         /// Can be too high, but never too low. The same holds for `completing`.
         pub counting: u64,
         pub completing: u64,
-        /// False if the group can have events that nobody counted.
-        pub is_every_event_counted: bool,
         /// Everybody knows of a match of the group already.
         pub is_reported: bool,
     }

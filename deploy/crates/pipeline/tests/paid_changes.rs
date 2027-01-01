@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use budget::CostRecorder;
-use pipeline::{PaidCounts, install_starter_settings};
-use siem_contracts::interfaces::{GroupCounts, KvKey, RunningCounts};
+use pipeline::{PaidChanges, install_starter_settings};
+use siem_contracts::interfaces::{GroupCounts, Kv, KvKey, RunningCounts};
 use siem_contracts::testing::{FaultTiming, ManualClock, MemoryKv, MemoryQueue};
 use siem_contracts::{BudgetScope, CostLogEntry, ErrorKind, Stage, Timestamp};
 
@@ -12,7 +12,7 @@ const MICROUSD_PER_MILLION: u64 = 20_000 * 1_000_000;
 struct World {
     kv: Arc<MemoryKv>,
     costs: Arc<MemoryQueue>,
-    counts: PaidCounts,
+    changes: PaidChanges<MemoryKv>,
 }
 
 impl World {
@@ -26,7 +26,7 @@ impl World {
             clock,
         };
         Self {
-            counts: PaidCounts::new(kv.clone(), Arc::new(recorder), MICROUSD_PER_MILLION),
+            changes: PaidChanges::new(kv.clone(), Arc::new(recorder), MICROUSD_PER_MILLION),
             kv,
             costs,
         }
@@ -43,7 +43,7 @@ impl World {
             ..GroupCounts::default()
         };
         let keep_until: Timestamp = "2026-02-01T00:00:00.000Z".parse().unwrap();
-        let counts = self.counts.add(&group, one, &keep_until).await?;
+        let counts = self.changes.add(&group, one, &keep_until).await?;
         Ok(counts.counting)
     }
 
@@ -68,6 +68,22 @@ async fn changes_cost_something_together() {
     }
     // The last four are not enough for another cost.
     assert_eq!(world.recorded(), [(100_000, Stage::RunningCounts); 2]);
+}
+
+#[tokio::test]
+async fn a_long_note_costs_as_much_as_several_changes() {
+    let world = World::new();
+    let key = KvKey {
+        partition: "p".into(),
+        sort: "events/1".into(),
+    };
+    let note = "x".repeat(4 * 1_024 + 1);
+    world
+        .changes
+        .put_if_absent(&key, &note, None)
+        .await
+        .unwrap();
+    assert_eq!(world.recorded(), [(100_000, Stage::RunningCounts)]);
 }
 
 #[tokio::test]

@@ -42,7 +42,7 @@ use futures::future::join_all;
 use iceberg_tables::TableFiles;
 use ingest::{Endpoint, InboxSweeper, KEEP_INBOX_DAYS, RawSweeper, Submission};
 use local_pipeline::install_local_settings;
-use parsers::{ParserPromoter, ParserRepairer, read_events, read_failures};
+use parsers::{ParserPromoter, ParserRepairer};
 use pipeline::{Programs, Queues, Seams, Stage, parser_sandbox};
 use score::GroupReviewer;
 use siem_contracts::decisions::{
@@ -59,14 +59,15 @@ use siem_contracts::testing::{
     MemorySecrets, MemoryWebhooks, Trouble, test_editor, unpack,
 };
 use siem_contracts::{
-    Event, Id, ParseFailure, SettingEditor, SnapshotId, SourceId, SourceScope, TableName,
-    Timestamp, kv_keys,
+    Event, Id, ParseFailure, SettingEditor, SnapshotId, SourceId, SourceScope, TableName, TidyKind,
+    TidyTask, Timestamp, kv_keys,
 };
 use storage::testing::MemoryTables;
-use storage::{Commit, RowWriter, Tables};
+use storage::{RowWriter, TableTurns};
+use table_rows::{read_events, read_failures};
 
 use alerting::{check_alerting, enable_channels};
-use detection::{EventsInMemory, chaos_rules, check_detection, count_every_log, login_line};
+use detection::{EventsInMemory, chaos_rules, check_detection, login_line};
 use investigate::Investigator;
 use investigating::{QueriesInTheLab, check_investigations, waiting_investigations};
 use journal::{Journal, Note, Recorded, RecordedHandler, RecordedQueue};
@@ -86,6 +87,8 @@ const RUNS: u64 = 200;
 /// Some calls, such as an escalation, do not happen in every run.
 const TRIES_TO_HIT: u64 = 50;
 const STEPS: u32 = 120;
+const FILES_PER_PLAN: usize = 5;
+const TRIES_OF_A_MESSAGE: u32 = 20;
 /// More would leave less trouble for each of them, and fewer would leave some stages without work.
 const WORKING_AT_ONCE: usize = 16;
 const TROUBLE_IN: u32 = 20;
@@ -124,7 +127,7 @@ enum Role {
     Investigator,
     ParserRepairer,
     /// Makes one file of many small ones.
-    FileMerger,
+    TidyPlanner,
     /// Anybody who pays for something, such as a model.
     Payer,
     /// A person who changes parsers.
@@ -146,7 +149,7 @@ enum Program {
     GroupReviewer(GroupReviewer),
     Investigator(Investigator),
     ParserRepairer(ParserRepairer),
-    FileMerger(Arc<dyn Tables>),
+    TidyPlanner(Arc<dyn Queue>),
     Payer(CostRecorder),
     Promoter(ParserPromoter),
     Judge(Judge),
@@ -204,6 +207,7 @@ impl World {
         let seams = Seams {
             kv: disturbed(&self.recorded(&self.kv), &chaos, role, "kv"),
             counts: disturbed(&self.kv, &chaos, role, "counts"),
+            group_notes: disturbed(&self.kv, &chaos, role, "group notes"),
             blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "blobs"),
             clock: self.clock.clone(),
             events: disturbed(&self.stored_events(), &chaos, role, "events"),
@@ -233,6 +237,7 @@ impl World {
                 "queries",
             ),
             tables: disturbed(&self.recorded(&self.tables), &chaos, role, "tables"),
+            table_turns: TableTurns::default(),
             rows: RowWriter {
                 files: TableFiles {
                     blobs: disturbed(&self.blobs, &chaos, role, "table files"),
@@ -260,7 +265,7 @@ impl World {
             Role::GroupReviewer => Program::GroupReviewer(seams.group_reviewer()),
             Role::Investigator => Program::Investigator(seams.investigator()),
             Role::ParserRepairer => Program::ParserRepairer(seams.parser_repairer()),
-            Role::FileMerger => Program::FileMerger(seams.tables.clone()),
+            Role::TidyPlanner => Program::TidyPlanner(seams.queues.tidy_tasks.clone()),
             Role::Payer => Program::Payer(seams.cost_recorder()),
             Role::Promoter => Program::Promoter(seams.parser_promoter()),
             Role::Judge => Program::Judge(Judge {
@@ -467,9 +472,7 @@ impl Process {
             Program::LatenessChecker(checker) => {
                 let _ = checker.check().await;
             }
-            Program::FileMerger(tables) => {
-                let _ = merge_files(&**tables).await;
-            }
+            Program::TidyPlanner(tasks) => plan_tidying(&**tasks, &world.tables).await,
             Program::GroupReviewer(reviewer) => {
                 let _ = reviewer.review_waiting().await;
             }
@@ -498,22 +501,25 @@ struct Sent {
     log: Log,
 }
 
-/// To everybody else a merge is a commit without anything in it: the same rows are in other files.
-async fn merge_files(tables: &dyn Tables) -> siem_contracts::Result<()> {
-    for table in [TableName::Events, TableName::ParseFailures] {
-        let past = tables.listed_commits(table).await?;
-        let merge = Commit {
-            table,
-            base: past.head,
-            files: Vec::new(),
-            rows: Vec::new(),
-            replaced_raw_objects: Vec::new(),
-            items: Vec::new(),
-            forgotten: None,
-        };
-        tables.commit(&merge).await?;
+/// The tables in memory know of each file which raw object it is from, so here each merge has only one file.
+async fn plan_tidying(tasks: &dyn Queue, tables: &MemoryTables) {
+    let merge_and_index = [
+        (TidyKind::Merge, TableName::Events),
+        (TidyKind::Merge, TableName::ParseFailures),
+        (TidyKind::IndexValues, TableName::Events),
+    ];
+    for (kind, table) in merge_and_index {
+        // Those are the ones that others replace at the same time.
+        for file in tables.files(table).into_iter().rev().take(FILES_PER_PLAN) {
+            let task = TidyTask {
+                schema_version: 1.try_into().unwrap(),
+                kind,
+                table,
+                files: vec![file],
+            };
+            let _ = tasks.send(&serde_json::to_string(&task).unwrap()).await;
+        }
     }
-    Ok(())
 }
 
 async fn send(endpoint: &Endpoint, log: &Log) -> Option<String> {
@@ -559,14 +565,9 @@ impl Run {
         set_budgets(&world).await;
         enable_channels(&world).await;
         assign_models(&world).await;
-        let mut random = fastrand::Rng::with_seed(plan.seed);
-        // Otherwise all logs are older than the rules, and the detector never relies on its counts.
-        if random.bool() {
-            count_every_log(&world).await;
-        }
         Self {
             world,
-            random,
+            random: fastrand::Rng::with_seed(plan.seed),
             coverage,
             aim: plan.aim.clone(),
             trouble_in: TROUBLE_IN,
@@ -601,7 +602,7 @@ impl Run {
     async fn disturb(&mut self) {
         let mut processes = self.start_all();
         for role in [
-            Role::FileMerger,
+            Role::TidyPlanner,
             Role::Payer,
             Role::Promoter,
             Role::Judge,
@@ -627,10 +628,7 @@ impl Run {
     async fn recover(&mut self) {
         self.trouble_in = 0;
         self.world.clock.advance_ms(DAY_MS);
-        // The scorer makes about 40 calls for one signal, so with this much trouble some fail 20 times in a row.
-        // A stage then rightly gives them to a person, who sends them again. No other stage may give up.
-        self.world.queues.signals.resend_dead_letters();
-        self.world.queues.escalations.resend_dead_letters();
+        self.resend_what_was_given_up();
         let mut processes = self.start_all();
         for _ in 0..1_000 {
             if self.unsent.is_empty() && self.unfinished().await == 0 {
@@ -643,6 +641,21 @@ impl Run {
             }
         }
         panic!("{} things are never finished", self.unfinished().await);
+    }
+
+    /// Some stages make up to 40 calls for one message, so with this much trouble a message can fail every time. A stage then
+    /// rightly gives it to a person, who sends it again. No stage may give up earlier, or without trouble.
+    fn resend_what_was_given_up(&self) {
+        for queue in self.world.queues.all() {
+            if Arc::ptr_eq(queue, &self.world.queues.announced) {
+                continue;
+            }
+            for message in queue.dead_letters() {
+                let is_rightly_given_up = message.attempt >= TRIES_OF_A_MESSAGE;
+                assert!(is_rightly_given_up, "given up too early: {message:#?}");
+            }
+            queue.resend_dead_letters();
+        }
     }
 
     /// Much later the temporary copies of large requests may go. No queue keeps a message that long.
@@ -715,9 +728,10 @@ impl Run {
         let not_counted = check_unreadable_files(&self.world);
         for queue in self.world.queues.all() {
             let is_checked = Arc::ptr_eq(queue, &self.world.queues.announced);
+            let given_up = queue.dead_letters();
             assert!(
-                is_checked || queue.dead_letters().is_empty(),
-                "a message was given up"
+                is_checked || given_up.is_empty(),
+                "messages were given up: {given_up:#?}"
             );
         }
         let events = self.world.visible(TableName::Events, read_events).await;

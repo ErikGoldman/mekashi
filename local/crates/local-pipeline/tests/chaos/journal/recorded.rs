@@ -6,7 +6,9 @@ use siem_contracts::interfaces::{
     BlobPage, BlobStore, Disposition, Handler, Kv, KvKey, KvPage, KvRecord, Message, Queue,
     SendFailure,
 };
-use siem_contracts::{BlobPath, RawObjectStatus, Result, SnapshotId, TableName, Timestamp};
+use siem_contracts::{
+    BlobPath, RawObjectStatus, Result, SnapshotId, TableName, TidiedFiles, Timestamp,
+};
 use storage::{Commit, ListedCommits, Tables};
 
 use super::{Journal, Note};
@@ -31,6 +33,17 @@ impl<T: Tables> Tables for Recorded<T> {
             self.journal.commits.tried(commit, landed);
         }
         result
+    }
+
+    async fn swap_files(&self, table: TableName, files: &[TidiedFiles]) -> Result<()> {
+        // The table is in memory, so nobody else comes in between.
+        let base = self.inner.listed_commits(table).await?.head;
+        self.inner.swap_files(table, files).await?;
+        let head = self.inner.listed_commits(table).await?.head;
+        if table == TableName::Events && head != base {
+            self.journal.commits.swapped_files(base, head);
+        }
+        Ok(())
     }
 }
 

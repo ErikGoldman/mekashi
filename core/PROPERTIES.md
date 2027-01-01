@@ -358,15 +358,15 @@ time, and says "done" only if a step is done.
 ## Between the events table and the detector (V28): proved
 
 The events of one match can come in several raw files. Different workers commit them, in any order, and different
-detectors handle their messages at the same time. A detector reads the table with several queries, and
-the table can change between them. This joins V20 and V27.
+detectors handle their messages at the same time. A detector reads only the files that its messages name. It writes down what these have of
+each group, and then adds it to a count that all detectors share. This joins V20 and V27.
 
-**The promise:** when no message is left, neither for Storage nor for the detector, every group that has a match in
-the table was reported to everybody who has to know. People can save rules and switch them off at any time, so the promise
-needs two things: the rule has been on since some moment, and an event of the group came after that moment. The match can have
-older events too. A new rule does not look at old events by itself.
+**The promise:** when no message is left, neither for Storage nor for the detector, a group was reported to everybody who has to know if its
+events that came after its rule was switched on have a match. People can save rules and switch them off at any time. A new rule does not
+look at old events.
 
-The reason is that the last commit that the match needs is announced too, and the detector looks after that.
+The reason is that one detector adds to the count last. All notes were written before that, so it finds them all, and the sum says that there
+can be a match.
 
 **A version of a rule never means two things.** Signal IDs have the version in them, so otherwise a new match could be
 dropped as a repetition. Going back to an older form of a rule gives a new version, and a rule can only be switched off, not
@@ -384,15 +384,13 @@ that the table has in the end in two ways:
 
 If the detector saw what the table has in the end, the reported match is exactly the one in the table.
 
-**Not every group is read.** The detectors keep a running count for each group, and read its events only if V46 says that there can
-be a new match. The proof covers this too. It needs this order: the events of the raw files, then the rules, then the counts, then the
-events of the group. The detector that adds last sees the counts of all others, and also reads the table after them.
+**Not every group is read.** A detector reads the notes of a group only if V46 says that there can be a new match. The proof covers this
+too. It needs this order: the files of the batch, then the rules, then the notes, then the counts, then the notes of everybody.
 
-It assumes four things of the service. It reads the rules after its first query and before its last. If the rule is on
-then, it counts each event that the raw file has of the group, before it looks at the sum, and then brings the whole group unless V46
-says otherwise. It notes that a group is reported only after everybody was told. And it sees every event that is in the table from its
-first query to its last. Since the detector reads only some days, the last is not quite so for up to an hour, if a newer parser
-moved an event to another day: it can see the old copy too, and so count that event once more. That a save replaces only the rule that it read, and counts the version up, is Rust code too, and
+It assumes four things of the service. It reads the rules after the files and before it counts. If the rule is on
+then, it writes down and counts each event that its file has of the group, before it looks at the sum. It then brings every event that was
+written down and is still in the table, unless V46
+says otherwise. And it notes that a group is reported only after everybody was told. That a save replaces only the rule that it read, and counts the version up, is Rust code too, and
 tested. The rules are in
 `detection_seam/specs/Lib.antt`, and the promise in `detection_seam/lemmas/Meaning.antt`. That each detector message
 is handled at some time is not proved. The chaos test checks it.
@@ -784,16 +782,12 @@ A detector gets the sum with its own events in it, and this program says whether
 
 | What holds | What it prevents |
 |---|---|
-| It skips a group only if a match of it was reported already, or if all its events were counted and there are too few | An attack that nobody sees |
-| If not all events were counted, it reads the group, unless a match was reported | The same, after somebody saved a rule or switched it on |
+| It skips a group only if a match of it was reported already, or if too few of its events were counted | An attack that nobody sees |
 | It reads a group that has enough events and was not reported | The same |
 | It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
 
 The rule is `decide` in `look_check/specs/Lib.antt`, and what it means is in `look_check/lemmas/Meaning.antt`. V28 joins it with the
 table. A count can be too high, because a message can come twice. Then a group is read for nothing. It is never too low.
-
-When all events were counted is decided in Rust, and tested: only in windows that start after the first detector read the rule, and
-after the newest event that the source had by then.
 
 ## The short list of commits (V47): proved
 
@@ -877,7 +871,8 @@ read again by a parser that makes no event of it, the event is gone. Copies are 
 
 The proof assumes that a merge and a commit cannot both land on the same state of the table. `table_commits` proves that
 of the catalog's one safe step. That Rust writes the rows that it read is tested, not proved. To the committers a merge
-is a commit with nothing in it, and the chaos test makes such commits between all others.
+is a commit with nothing in it. The chaos test lets workers rewrite files between all other commits, and checks that no event is lost or doubled.
+Several merges in one commit are the same as one after the other, because no file is in two of them.
 
 ## Repairing parsers (V35): proved
 

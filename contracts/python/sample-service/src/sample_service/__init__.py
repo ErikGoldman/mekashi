@@ -14,5 +14,6 @@ def answer(request: str, snapshot_id: str) -> str:
         table=TableName.events,
         raw_object_id=batch.raw_object_id,
         snapshot_id=snapshot_id,
+        event_files=batch.event_files,
         is_replay=batch.is_replay or False,
     ).to_json()

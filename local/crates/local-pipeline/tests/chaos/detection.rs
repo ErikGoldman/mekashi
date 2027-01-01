@@ -1,22 +1,20 @@
 //! What Detection must have said once everything has come to an end.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use detect::{
-    Arrivals, EventFilter, Rule, RuleBook, StoredEvents, StoredObject, rules_were_first_read_at,
-};
-use parsers::read_events;
+use detect::{Arrivals, Rule, StoredEvents};
 use serde_json::json;
 use siem_contracts::identity::signal_id;
 use siem_contracts::interfaces::BlobStore;
 use siem_contracts::testing::MemoryBlobStore;
 use siem_contracts::{
-    AlertKind, Event, ExpectedSender, Id, Result, Sha256, Signal, SourceId, TableName, TimeWindow,
+    AlertKind, Event, ExpectedSender, Result, Sha256, Signal, SourceId, TableName, TimeWindow,
     Timestamp, TraceId,
 };
 use storage::testing::MemoryTables;
+use table_rows::read_events;
 
 use crate::{MINUTE_MS, World};
 
@@ -57,36 +55,10 @@ fn current(events: Vec<Event>) -> Vec<Event> {
 
 #[async_trait]
 impl StoredEvents for EventsInMemory {
-    async fn of_raw_objects(
-        &self,
-        raw_objects: &[StoredObject],
-        _: &TraceId,
-    ) -> Result<HashMap<Id, Vec<Event>>> {
-        let events = self.all().await?;
-        let current = current(events.clone());
-        let of_one = |raw_object_id: &Id| {
-            let own = events
-                .iter()
-                .filter(|event| event.raw_object_id == *raw_object_id);
-            let own: HashSet<&Sha256> = own.map(|event| &event.event_id).collect();
-            let current = current.iter();
-            current
-                .filter(|event| own.contains(&event.event_id))
-                .cloned()
-                .collect()
-        };
-        let raw_object_ids: Vec<_> = raw_objects.iter().map(|it| &it.raw_object_id).collect();
-        Ok(raw_object_ids
-            .iter()
-            .map(|id| ((*id).clone(), of_one(id)))
-            .collect())
-    }
-
     async fn in_window(
         &self,
         source_id: &SourceId,
         window: &TimeWindow,
-        _: &EventFilter,
         _: &TraceId,
     ) -> Result<Vec<Event>> {
         let current = self.current().await?.into_iter();
@@ -95,18 +67,6 @@ impl StoredEvents for EventsInMemory {
             event.source_id == *source_id && *time >= window.start && *time < window.end
         });
         Ok(inside.collect())
-    }
-
-    async fn newest_since(
-        &self,
-        source_id: &SourceId,
-        since: &Timestamp,
-        _: &TraceId,
-    ) -> Result<Option<Timestamp>> {
-        let events = self.all().await?.into_iter();
-        let own = events.filter(|event| event.source_id == *source_id);
-        let times = own.map(|event| event.event_time);
-        Ok(times.filter(|time| time >= since).max())
     }
 }
 
@@ -181,16 +141,6 @@ pub fn chaos_rules() -> Vec<Rule> {
     ];
     let rules = rules.map(|rule| Rule::from_json(&rule.to_string()).unwrap());
     rules.into()
-}
-
-pub async fn count_every_log(world: &World) {
-    let rules = RuleBook {
-        kv: world.kv.clone(),
-        starter: chaos_rules(),
-    };
-    let before_all_logs = "2026-01-01T00:00:00.000Z".parse().unwrap();
-    let first_read = rules_were_first_read_at(&rules, &before_all_logs).await;
-    first_read.unwrap();
 }
 
 /// The number is the port, which is how a check finds the log again. Each day gives a user another group.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use futures::future::join_all;
 use serde_json::{Value, json};
 use siem_contracts::{ErrorKind, SnapshotId, TableName};
-use storage::{Commit, IcebergTables, IndexUpdate, ListedCommits, Tables};
+use storage::{Commit, IcebergTables, ListedCommits, Tables, TidyPlan};
 
 use super::{Place, TestTables, empty_commit, event, events_commit, field, replacing, sorted};
 
@@ -109,10 +109,6 @@ pub async fn fill(here: &TestTables, count: usize) {
         here.commit(with_items(vec![json!(number)], events_commit(rows)))
             .await;
     }
-}
-
-pub async fn merge(here: &TestTables) -> u64 {
-    here.tables.merge_small_files().await.unwrap().merged
 }
 
 /// The addresses in each row of the value index. All of them are of January 15.
@@ -371,34 +367,33 @@ pub async fn workers_can_start_together_in_a_new_place(place: &dyn Place) {
 pub async fn a_merge_keeps_every_row_and_the_days_apart(place: &dyn Place) {
     let here = place.open().await;
     fill(&here, 9).await;
-    assert_eq!(merge(&here).await, 0);
+    assert_eq!(here.tidying.tidy().await.merged, 0);
     fill(&here, 1).await;
     let before = place.read_with_others("events").await;
     let commits = listed(&here.tables).await.commits;
     assert_eq!(here.file_count(EVENTS).await, 20);
-    assert_eq!(
-        [merge(&here).await, merge(&here).await, merge(&here).await],
-        [10, 10, 0]
-    );
+    assert_eq!(here.tidying.tidy().await.merged, 20);
+    assert_eq!(here.tidying.tidy().await.merged, 0);
     assert_eq!(here.file_count(EVENTS).await, 2);
     let after = place.read_with_others("events").await;
     assert_eq!(sorted(&after["rows"]), sorted(&before["rows"]));
     assert_eq!(listed(&here.tables).await.commits, commits);
     // With two snapshots, a crash in between would lose the rows or have them twice.
     let history = after["history"].as_array().unwrap();
-    assert_eq!(history.len(), 12);
-    assert_eq!(history[11]["operation"], "replace");
+    assert_eq!(history.len(), 11, "one for both days");
+    assert_eq!(history[10]["operation"], "replace");
     assert!(history[9..].iter().all(|snapshot| snapshot["rows"] == 20));
 }
 
 pub async fn the_index_follows_the_files_of_the_events(place: &dyn Place) {
     let here = place.open().await;
-    let update = async || here.tables.update_value_index().await.unwrap();
-    let nothing = IndexUpdate {
-        added: 0,
-        removed: 0,
+    let plan = |indexed, dropped| TidyPlan {
+        merged: 0,
+        indexed,
+        dropped,
     };
-    assert_eq!(update().await, nothing);
+    let tidy = async || here.tidying.tidy().await;
+    assert_eq!(tidy().await, plan(0, 0));
     let rows = vec![
         event("1", "a", 15, "b"),
         event("2", "a", 15, "it's"),
@@ -407,28 +402,24 @@ pub async fn the_index_follows_the_files_of_the_events(place: &dyn Place) {
     here.commit(events_commit(rows)).await;
     here.commit(events_commit(vec![event("4", "c", 15, "c")]))
         .await;
-    assert_eq!(
-        update().await,
-        IndexUpdate {
-            added: 2,
-            removed: 0
-        }
-    );
+    assert_eq!(tidy().await, plan(2, 0));
     assert_eq!(indexed(place).await, [vec!["b", "it's"], vec!["c"]]);
-    assert_eq!(update().await, nothing);
+    assert_eq!(tidy().await, plan(0, 0));
 
-    here.commit(replacing(
-        "a",
-        events_commit(vec![event("1", "a", 15, "d")]),
-    ))
-    .await;
+    let replace = async |raw_object, ip| {
+        let rows = vec![event("1", raw_object, 15, ip)];
+        here.commit(replacing(raw_object, events_commit(rows)))
+            .await;
+    };
+    // What the index says about a file that is gone does no harm.
+    replace("a", "d").await;
+    assert_eq!(tidy().await, plan(1, 0));
     assert_eq!(
-        update().await,
-        IndexUpdate {
-            added: 1,
-            removed: 1
-        }
+        indexed(place).await,
+        [vec!["b", "it's"], vec!["c"], vec!["d"]]
     );
-    assert_eq!(indexed(place).await, [["c"], ["d"]]);
-    assert_eq!(update().await, nothing);
+    replace("c", "e").await;
+    assert_eq!(tidy().await, plan(1, 1));
+    assert_eq!(indexed(place).await, [["d"], ["e"]]);
+    assert_eq!(tidy().await, plan(0, 0));
 }

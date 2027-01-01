@@ -6,6 +6,21 @@
       "table": "events",
       "raw_object_id": "raw-1",
       "snapshot_id": "9223372036854775807",
+      "event_files": [
+        {
+          "path": "tables/siem/events/data/raw-1.parquet",
+          "bytes": 900
+        }
+      ],
+      "is_replay": false
+    },
+    {
+      "schema_version": 1,
+      "trace_id": "00000000000000000000000000000001",
+      "table": "events",
+      "raw_object_id": "raw-1",
+      "snapshot_id": "9223372036854775807",
+      "event_files": [],
       "is_replay": false
     }
   ],
@@ -18,6 +33,12 @@
         "table": "secrets",
         "raw_object_id": "raw-1",
         "snapshot_id": "9223372036854775807",
+        "event_files": [
+          {
+            "path": "tables/siem/events/data/raw-1.parquet",
+            "bytes": 900
+          }
+        ],
         "is_replay": false
       }
     },
@@ -29,6 +50,23 @@
         "table": "events",
         "raw_object_id": "raw-1",
         "snapshot_id": 9223372036854775807,
+        "event_files": [
+          {
+            "path": "tables/siem/events/data/raw-1.parquet",
+            "bytes": 900
+          }
+        ],
+        "is_replay": false
+      }
+    },
+    {
+      "why": "nobody can find its events",
+      "value": {
+        "schema_version": 1,
+        "trace_id": "00000000000000000000000000000001",
+        "table": "events",
+        "raw_object_id": "raw-1",
+        "snapshot_id": "9223372036854775807",
         "is_replay": false
       }
     }

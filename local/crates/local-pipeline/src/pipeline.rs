@@ -28,7 +28,8 @@ use siem_contracts::{
 };
 use sign_in::{AccountName, PageAddress, Person, SignIn, SignInError, SignInServices};
 use storage::{
-    DuckDbEngine, IndexUpdate, MergeReport, RowWriter, StoragePlace, TableSize, WorkerSettings,
+    DuckDbEngine, IcebergTables, RowWriter, StoragePlace, TableSize, TableTurns, TidyPlan,
+    WorkerSettings,
 };
 use uuid::Uuid;
 use webhooks::HttpWebhooks;
@@ -81,6 +82,7 @@ pub struct LocalPipeline {
     pub blobs: Arc<LocalBlobStore>,
     /// The tables have a folder of their own.
     pub rows: RowWriter,
+    tables: Arc<IcebergTables>,
     pub queues: Queues<Arc<LocalQueue>>,
     pub query_engine: Arc<DuckDbEngine>,
     stages: Vec<(Stage, Box<dyn Handler>)>,
@@ -164,10 +166,12 @@ impl LocalPipeline {
         let seams = Seams {
             kv: kv.clone(),
             counts: kv.clone(),
+            group_notes: kv.clone(),
             blobs: blobs.clone(),
             clock,
             tables: tables.clone(),
             rows: rows.clone(),
+            table_turns: TableTurns::default(),
             events: stored.clone(),
             arrivals: stored.clone(),
             weak_signals: stored.clone(),
@@ -207,7 +211,8 @@ impl LocalPipeline {
             parser_promoter: seams.parser_promoter(),
             models: seams.models(),
             stages: Stage::ALL.map(|stage| (stage, stage.start(&seams))).into(),
-            jobs: Jobs::new(&seams, tables, query_engine.clone()),
+            jobs: Jobs::new(&seams, tables.clone(), query_engine.clone()),
+            tables,
             query_engine,
             kv,
             secrets,
@@ -297,16 +302,13 @@ impl LocalPipeline {
         Ok(delivered)
     }
 
-    pub async fn update_value_index(&self) -> Result<IndexUpdate> {
-        self.jobs.tables.update_value_index().await
-    }
-
-    pub async fn merge_small_files(&self) -> Result<MergeReport> {
-        self.jobs.tables.merge_small_files().await
+    /// Also when a person does not want to wait for the next look at the tables. The stages do what it finds.
+    pub async fn plan_tidying(&self) -> Result<TidyPlan> {
+        self.jobs.tidy_planner.plan().await
     }
 
     pub async fn table_sizes(&self) -> Result<Vec<TableSize>> {
-        self.jobs.tables.table_sizes().await
+        self.tables.table_sizes().await
     }
 
     pub async fn keep_doing(self: Arc<Self>, job: Job) {

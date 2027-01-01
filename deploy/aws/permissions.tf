@@ -155,7 +155,7 @@ data "aws_iam_policy_document" "program" {
 
     content {
       sid       = "Count"
-      actions   = ["dynamodb:UpdateItem"]
+      actions   = ["dynamodb:UpdateItem", "dynamodb:PutItem", "dynamodb:Query"]
       resources = [aws_dynamodb_table.counts.arn]
     }
   }

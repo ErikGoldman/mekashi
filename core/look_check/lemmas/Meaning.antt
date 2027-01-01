@@ -17,23 +17,16 @@ from Rattle.looking.specs use Facts, can_match, must_look
 pub a_reported_group_needs_no_look : (facts : Facts) → facts.is_reported ≡ true → must_look facts ≡ false
 a_reported_group_needs_no_look facts is = grind (is)
 
--- A count that lacks an event says nothing.
-pub without_all_events_it_looks : (facts : Facts) → facts.is_reported ≡ false → facts.is_every_event_counted ≡ false
-    → must_look facts ≡ true
-without_all_events_it_looks facts not_reported lacks = grind (not_reported, lacks)
-
 pub it_looks_if_there_can_be_a_match : (facts : Facts) → facts.is_reported ≡ false
     → can_match facts.at_least facts.counting facts.completing ≡ true → must_look facts ≡ true
 it_looks_if_there_can_be_a_match facts not_reported can = grind (not_reported, can)
 
 -- The only two reasons not to look.
 pub why_it_does_not_look : (facts : Facts) → must_look facts ≡ false
-    → (facts.is_reported ≡ true) ⊎ ((facts.is_every_event_counted ≡ true)
-      × (can_match facts.at_least facts.counting facts.completing ≡ false))
+    → (facts.is_reported ≡ true) ⊎ (can_match facts.at_least facts.counting facts.completing ≡ false)
 why_it_does_not_look facts never = by_report facts.is_reported refl
   where
-    by_report : (is_it : Bool) → facts.is_reported ≡ is_it → (facts.is_reported ≡ true)
-        ⊎ ((facts.is_every_event_counted ≡ true)
-          × (can_match facts.at_least facts.counting facts.completing ≡ false))
+    by_report : (is_it : Bool) → facts.is_reported ≡ is_it
+        → (facts.is_reported ≡ true) ⊎ (can_match facts.at_least facts.counting facts.completing ≡ false)
     by_report true is = inl is
-    by_report false is = inr (grind (never, is), grind (never, is))
+    by_report false is = inr (grind (never, is))
