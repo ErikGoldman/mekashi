@@ -130,6 +130,7 @@ fn batch(raw_object: &str, parser: &str, promotion_seq: u64) -> Value {
         "schema_version": 1,
         "trace_id": "00000000000000000000000000000001",
         "source_id": "syslog",
+        "newest_received_at": "2026-01-15T10:00:00.000Z",
         "raw_object_id": raw_object,
         "raw_object_path": format!("raw/syslog/{raw_object}.zst"),
         "table_part": 0,

@@ -9,7 +9,7 @@ PROGRAMS := batcher parse_worker committer detector scorer group_reviewer invest
 CONTAINERS ?= docker
 IMAGE ?= siem
 
-.PHONY: image local setup setup-core stages check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports check-deployment chaos planted-bugs load-test load-test-queries load-test-tables evaluate-parser-repair evaluate-group-review evaluate-investigation
+.PHONY: image local setup setup-core stages check-core check generate check-generated check-rust check-python check-typescript check-cloud-imports check-deployment chaos planted-bugs load-test load-test-queries load-test-tables evaluate-parser-repair evaluate-group-review evaluate-investigation evaluate-rule-writing
 
 local: stages
 	uv sync --all-packages --locked --quiet
@@ -84,6 +84,11 @@ evaluate-group-review: stages
 evaluate-investigation: export INCIDENTS_TRIED ?= 50
 evaluate-investigation: stages
 	cargo test --release --locked -p verify --test investigation -- --ignored --nocapture
+
+# Costs money, and has the same settings without a reviewer: the model writes detection rules for WISHES_TRIED wishes.
+evaluate-rule-writing: export WISHES_TRIED ?= 34
+evaluate-rule-writing: stages
+	cargo test --release --locked -p verify --test rule_writing -- --ignored --nocapture
 
 # Breaks each invariant of the spec in a copy of the code, and fails if no test notices.
 planted-bugs: stages

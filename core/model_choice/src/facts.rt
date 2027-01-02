@@ -23,7 +23,7 @@ pub struct Model {
     pub output_price: u64,
 }
 
-const TASKS: u8 = 6;
+const TASKS: u8 = 8;
 
 pub fn read_facts(bytes: &[u8]) -> Option<Facts>
     ensures { specs.ReadsFacts bytes.now result }

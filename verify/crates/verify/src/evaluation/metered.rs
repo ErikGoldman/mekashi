@@ -60,10 +60,12 @@ impl Budget {
 pub fn answer_to_test_question(question: &Question) -> Option<ProviderAnswer> {
     question.output_schema["properties"].get("ready")?;
     Some(ProviderAnswer::Output {
+        pages: Vec::new(),
         output: Map::from_iter([("ready".to_owned(), true.into())]),
         usage: Usage {
             input_tokens: 0,
             output_tokens: 0,
+            searches: 0,
         },
     })
 }

@@ -1,0 +1,50 @@
+{
+  "rule_id": "aws_defense_change_refused",
+  "rule_version": 1,
+  "title": "AWS refused to turn off a protection for someone",
+  "source_id": "cloudtrail",
+  "severity": "medium",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "api.response.error": { "like": "AccessDenied*" } } },
+      {
+        "any": [
+          {
+            "all": [
+              { "fields": { "api.service.name": "cloudtrail.amazonaws.com" } },
+              {
+                "any": [{ "fields": { "api.operation": "StopLogging" } }, { "fields": { "api.operation": "DeleteTrail" } }]
+              }
+            ]
+          },
+          {
+            "all": [
+              { "fields": { "api.service.name": "guardduty.amazonaws.com" } },
+              {
+                "any": [
+                  { "fields": { "api.operation": "DeleteDetector" } },
+                  { "fields": { "api.operation": "UpdateDetector" } },
+                  { "fields": { "api.operation": "DisassociateFromAdministratorAccount" } }
+                ]
+              }
+            ]
+          },
+          { "fields": { "api.service.name": "securityhub.amazonaws.com", "api.operation": "DisableSecurityHub" } },
+          {
+            "all": [
+              { "fields": { "api.service.name": "config.amazonaws.com" } },
+              {
+                "any": [
+                  { "fields": { "api.operation": "StopConfigurationRecorder" } },
+                  { "fields": { "api.operation": "DeleteConfigurationRecorder" } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

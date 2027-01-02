@@ -1,0 +1,30 @@
+{
+  "finds": [
+    {
+      "about": "The root user with only a password",
+      "events": [
+        {"fields": {"activity_id": 1, "api": {"operation": "ConsoleLogin", "service": {"name": "signin.amazonaws.com"}}, "category_uid": 3, "class_uid": 3002, "cloud": {"provider": "AWS", "region": "us-east-1"}, "is_mfa": false, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 300201, "unmapped": {"additionalEventData": {"MFAUsed": "No"}, "requestParameters": null, "responseElements": {"ConsoleLogin": "Success"}}, "user": {"account": {"uid": "111122223333"}, "name": "root", "type": "Root", "uid": "111122223333", "uid_alt": "arn:aws:iam::111122223333:root"}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "The root user with a second factor",
+      "events": [
+        {"fields": {"activity_id": 1, "api": {"operation": "ConsoleLogin", "service": {"name": "signin.amazonaws.com"}}, "category_uid": 3, "class_uid": 3002, "cloud": {"provider": "AWS", "region": "us-east-1"}, "is_mfa": true, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 300201, "unmapped": {"additionalEventData": {"MFAUsed": "Yes"}, "requestParameters": null, "responseElements": {"ConsoleLogin": "Success"}}, "user": {"account": {"uid": "111122223333"}, "name": "root", "type": "Root", "uid": "111122223333", "uid_alt": "arn:aws:iam::111122223333:root"}}}
+      ]
+    },
+    {
+      "about": "The password was wrong",
+      "events": [
+        {"fields": {"activity_id": 1, "api": {"operation": "ConsoleLogin", "response": {"error_message": "Failed authentication"}, "service": {"name": "signin.amazonaws.com"}}, "category_uid": 3, "class_uid": 3002, "cloud": {"provider": "AWS", "region": "us-east-1"}, "is_mfa": false, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 300201, "unmapped": {"additionalEventData": {"MFAUsed": "No"}, "requestParameters": null, "responseElements": {"ConsoleLogin": "Failure"}}, "user": {"account": {"uid": "111122223333"}, "name": "root", "type": "Root", "uid": "111122223333", "uid_alt": "arn:aws:iam::111122223333:root"}}}
+      ]
+    },
+    {
+      "about": "A user who is not root",
+      "events": [
+        {"fields": {"activity_id": 1, "api": {"operation": "ConsoleLogin", "service": {"name": "signin.amazonaws.com"}}, "category_uid": 3, "class_uid": 3002, "cloud": {"provider": "AWS", "region": "us-east-1"}, "is_mfa": false, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 300201, "unmapped": {"additionalEventData": {"MFAUsed": "No"}, "requestParameters": null, "responseElements": {"ConsoleLogin": "Success"}}, "user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}}
+      ]
+    }
+  ]
+}

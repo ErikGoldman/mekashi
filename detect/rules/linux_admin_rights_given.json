@@ -1,0 +1,23 @@
+{
+  "rule_id": "linux_admin_rights_given",
+  "rule_version": 1,
+  "title": "Someone let a Linux user act as root",
+  "source_id": "syslog",
+  "severity": "low",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "class_uid": 3006, "activity_id": 3 } },
+      {
+        "any": [
+          { "fields": { "group.name": "sudo" } },
+          { "fields": { "group.name": "wheel" } },
+          { "fields": { "group.name": "admin" } },
+          { "fields": { "group.name": "root" } },
+          { "fields": { "group.name": "docker" } }
+        ]
+      }
+    ]
+  }
+}

@@ -24,6 +24,7 @@ _EVENT_COLUMNS = {
 }
 _COPY_COLUMNS = {"event_id": _TEXT, "raw_object_id": _TEXT, "promotion_seq": "BIGINT"}
 _STAT_COLUMNS = {"stage": _TEXT, "window_start": "TIMESTAMP WITH TIME ZONE"}
+_NO_STATS = {"name": "stage_stats", "columns": list(_STAT_COLUMNS.items()), "files": []}
 _VALUE = pa.struct([("type", pa.string()), ("value", pa.string())])
 _SCHEMA = pa.schema(
     [
@@ -59,9 +60,9 @@ class Events:
             }
             for event_id in event_ids
         ]
-        self.files.append(self._write(pa.Table.from_pylist(rows, _SCHEMA)))
+        self.files.append(self.write(pa.Table.from_pylist(rows, _SCHEMA)))
 
-    def _write(self, rows: pa.Table) -> str:
+    def write(self, rows: pa.Table) -> str:
         self._written += 1
         path = f"{self._root}/{self._written}.parquet"
         pq.write_table(rows, path, filesystem=self._filesystem)
@@ -70,11 +71,11 @@ class Events:
     def ask(self, operation: str, **request: Any) -> Any:
         return main.reply(self.place, json.dumps({"operation": operation, **request}))
 
-    def query(self, sql: str, having: Any = None, window: Any = None) -> Any:
+    def query(self, sql: str, having: Any = None, window: Any = None, others: Any = None) -> Any:
         tables = [
             {"name": "events", "columns": list(_EVENT_COLUMNS.items()), "files": self.files},
             {"name": "outdated_copies", "columns": list(_COPY_COLUMNS.items()), "files": []},
-            {"name": "stage_stats", "columns": list(_STAT_COLUMNS.items()), "files": []},
+            *(others or [_NO_STATS]),
         ]
         wanted = {"having": having or [], "window": window}
         reply = self.ask("query", sql=sql, max_rows=100, wanted=wanted, tables=tables)
@@ -100,6 +101,17 @@ COUNT = "SELECT count(*) FROM events_current"
 def test_tables_without_files_have_their_columns(events: Events) -> None:
     assert events.query(COUNT) == [[0]]
     assert events.query("SELECT stage, year(window_start) FROM stage_stats") == []
+
+
+def test_no_query_sees_the_test_logs(events: Events) -> None:
+    rows = {"stage": ["ingest"] * 3, "source_id": ["syslog", "mekashi_test", None]}
+    stats = {
+        "name": "stage_stats",
+        "columns": [("stage", _TEXT), ("source_id", _TEXT)],
+        "files": [events.write(pa.table(rows))],
+    }
+    sql = "SELECT source_id FROM stage_stats ORDER BY source_id"
+    assert events.query(sql, others=[stats]) == [["syslog"], [None]]
 
 
 def test_the_view_hides_a_second_copy(events: Events) -> None:

@@ -1,0 +1,24 @@
+{
+  "finds": [
+    {
+      "about": "Ten failures from one address",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 300201, "unmapped": {"name": "login_failure", "parameters": [{"name": "login_type", "value": "google_password"}], "type": "login"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "times": 10}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "Nine are not enough",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 300201, "unmapped": {"name": "login_failure", "parameters": [{"name": "login_type", "value": "google_password"}], "type": "login"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "times": 9}
+      ]
+    },
+    {
+      "about": "Ten logins that worked",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 300201, "unmapped": {"name": "login_success", "type": "login"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "times": 10}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "rule_id": "aws_left_organization",
+  "rule_version": 1,
+  "title": "An AWS account left its organization",
+  "source_id": "cloudtrail",
+  "severity": "high",
+  "mandatory_alert": true,
+  "window_seconds": 60,
+  "match": {
+    "fields": { "status_id": 1, "api.service.name": "organizations.amazonaws.com", "api.operation": "LeaveOrganization" }
+  }
+}

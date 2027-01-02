@@ -1,0 +1,30 @@
+{
+  "finds": [
+    {
+      "about": "All rights are given",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "GRANT_ADMIN_PRIVILEGE", "parameters": [{"name": "USER_EMAIL", "value": "bob@example.com"}]}}}
+      ]
+    },
+    {
+      "about": "The role of a super admin is given",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "ASSIGN_ROLE", "parameters": [{"name": "ROLE_NAME", "value": "_SEED_ADMIN_ROLE"}, {"name": "USER_EMAIL", "value": "bob@example.com"}]}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "A smaller role",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "ASSIGN_ROLE", "parameters": [{"name": "ROLE_NAME", "value": "_HELP_DESK_ADMIN_ROLE"}, {"name": "USER_EMAIL", "value": "bob@example.com"}]}}}
+      ]
+    },
+    {
+      "about": "The rights are taken away",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "REVOKE_ADMIN_PRIVILEGE", "parameters": [{"name": "USER_EMAIL", "value": "bob@example.com"}]}}}
+      ]
+    }
+  ]
+}

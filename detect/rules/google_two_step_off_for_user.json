@@ -1,0 +1,25 @@
+{
+  "rule_id": "google_two_step_off_for_user",
+  "rule_version": 1,
+  "title": "A user of Google lost the second factor",
+  "source_id": "google_workspace",
+  "severity": "low",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "any": [
+      {
+        "all": [
+          { "fields": { "metadata.log_name": "admin" } },
+          {
+            "any": [
+              { "fields": { "unmapped.name": "TURN_OFF_2_STEP_VERIFICATION" } },
+              { "fields": { "unmapped.name": "UNENROLL_USER_FROM_STRONG_AUTH" } }
+            ]
+          }
+        ]
+      },
+      { "fields": { "unmapped.name": "2sv_disable" } }
+    ]
+  }
+}

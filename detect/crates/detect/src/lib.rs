@@ -12,11 +12,13 @@ mod group_counter;
 mod group_notes;
 mod inventory;
 mod known_groups;
+mod known_logs;
 mod lateness_checker;
 mod look;
 mod pattern;
 mod rule;
 mod rule_book;
+mod rule_tests;
 mod rule_trials;
 mod seen_event;
 mod sigma;
@@ -35,12 +37,17 @@ pub use inventory::{
     ImportError, ImportReport, InventoryList, WatchRequest, import_inventory, watch,
 };
 pub use known_groups::KnownGroups;
+pub use known_logs::KnownLogs;
 pub use lateness_checker::{LateKind, LateSender, LateSenders, LatenessChecker, late_senders};
 pub use pattern::Pattern;
-pub use rule::{Earlier, InvalidRule, Rule, starter_rules};
-pub use rule_book::{KnownRule, RuleBook, RuleError};
+pub use rule::{Earlier, InvalidRule, Rule, starter_rules, starter_tests};
+pub use rule_book::{KnownRule, MAX_MATCHES_A_DAY, RuleBook, RuleError};
+pub use rule_tests::{RuleTest, RuleTests, TestEvent, TestOutcome, TestResult, fields_of};
 pub use rule_trials::{RuleTrials, Trial, TrialError};
-pub use sigma::{NotImported, read_sigma_rule};
+pub use sigma::{
+    NotImported, RuleField, fields_in, logsource_for_sigma, named_fields, names_for_sigma,
+    read_sigma_rule,
+};
 pub use silence_checker::{Silence, SilenceChecker, WatchedSender, watched_senders};
 pub use slow_attack_finder::{SlowAttack, SlowAttackFinder, Suspect, slow_attacks};
 pub use stored_events::{

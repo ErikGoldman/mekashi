@@ -24,6 +24,13 @@ locals {
   # The name of a metric is the one of the program.
   program_alarms = "${var.name}/alarms"
 
+  # `watch` writes one line of JSON a minute, and each of these makes a metric of it.
+  test_metrics = {
+    delay    = { pattern = "{ $.delay_seconds >= 0 }", value = "$.delay_seconds" }
+    entrance = { pattern = "{ $.is_entrance_open IS TRUE }", value = "1" }
+  }
+  test_namespace = "${var.name}/test_logs"
+
   charts = [
     { title = "Seconds that detection is behind", queues = [aws_sqs_queue.work["committed"]], metric = "ApproximateAgeOfOldestMessage" },
     { title = "Messages that wait", queues = aws_sqs_queue.work, metric = "ApproximateNumberOfMessagesVisible" },
@@ -94,6 +101,50 @@ resource "aws_cloudwatch_metric_alarm" "program" {
   alarm_actions      = [aws_sns_topic.operators.arn]
 }
 
+resource "aws_cloudwatch_log_metric_filter" "test" {
+  for_each = local.test_metrics
+
+  name           = each.key
+  log_group_name = aws_cloudwatch_log_group.program["watch"].name
+  pattern        = each.value.pattern
+
+  metric_transformation {
+    namespace = local.test_namespace
+    name      = each.key
+    value     = each.value.value
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "test_delay" {
+  alarm_name          = "${var.name}/test_logs/delay"
+  alarm_description   = "A log takes more than 10 minutes from the endpoint to the detector. The ages of the queues on the dashboard ${var.name} show where it waits."
+  namespace           = local.test_namespace
+  metric_name         = aws_cloudwatch_log_metric_filter.test["delay"].metric_transformation[0].name
+  statistic           = "Maximum"
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 10 * 60
+  period              = 60
+  evaluation_periods  = 1
+  # While nobody sends logs, there is no test log either.
+  treat_missing_data = "notBreaching"
+  alarm_actions      = [aws_sns_topic.operators.arn]
+}
+
+# A single failure is none. It also rings if `watch` itself is gone.
+resource "aws_cloudwatch_metric_alarm" "test_entrance" {
+  alarm_name          = "${var.name}/test_logs/entrance"
+  alarm_description   = "For 5 minutes, no test reached the system at https://${var.host_name}. Until it does, nobody is called silent."
+  namespace           = local.test_namespace
+  metric_name         = aws_cloudwatch_log_metric_filter.test["entrance"].metric_transformation[0].name
+  statistic           = "Sum"
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  period              = 60
+  evaluation_periods  = 5
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.operators.arn]
+}
+
 resource "aws_cloudwatch_dashboard" "main" {
   dashboard_name = var.name
 
@@ -124,6 +175,20 @@ resource "aws_cloudwatch_dashboard" "main" {
             stat    = "Sum"
             period  = 300
             metrics = [for name in keys(local.services) : [local.program_alarms, name]]
+          }
+        },
+      ],
+      [
+        {
+          type   = "metric"
+          width  = 12
+          height = 7
+          properties = {
+            title   = "Seconds that a test log takes to detection"
+            region  = var.region
+            stat    = "Maximum"
+            period  = 60
+            metrics = [[local.test_namespace, "delay"]]
           }
         },
       ],

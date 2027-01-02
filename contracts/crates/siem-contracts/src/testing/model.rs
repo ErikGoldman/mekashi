@@ -9,7 +9,7 @@ use super::budget::{record_or_raise_alarm, refuse_above_limit};
 use crate::interfaces::{Budget, ModelGateway};
 use crate::{
     ErrorKind, InterfaceError, Microusd, ModelOutcome, ModelRequest, ModelTask, NonEmptyText,
-    Result,
+    Result, WebPage,
 };
 
 /// Returns planned outputs in order, task by task, and records their cost.
@@ -24,6 +24,7 @@ pub struct FakeModelGateway {
 #[derive(Clone)]
 struct PlannedOutput {
     output: Map<String, Value>,
+    pages: Vec<WebPage>,
     cost: Microusd,
 }
 
@@ -39,12 +40,27 @@ impl FakeModelGateway {
     }
 
     pub fn plan_output(&self, task: ModelTask, output: Map<String, Value>, cost: Microusd) {
+        self.plan_output_with_pages(task, output, Vec::new(), cost);
+    }
+
+    /// As if the model had opened these pages of the web.
+    pub fn plan_output_with_pages(
+        &self,
+        task: ModelTask,
+        output: Map<String, Value>,
+        pages: Vec<WebPage>,
+        cost: Microusd,
+    ) {
         self.planned
             .lock()
             .unwrap()
             .entry(task)
             .or_default()
-            .push_back(PlannedOutput { output, cost });
+            .push_back(PlannedOutput {
+                output,
+                pages,
+                cost,
+            });
     }
 
     pub fn remove_models(&self, task: ModelTask) {
@@ -80,11 +96,16 @@ impl FakeModelGateway {
                 reason: NonEmptyText::try_from("no model is assigned").expect("not empty"),
             });
         }
-        let PlannedOutput { output, cost } = self.next_output(request)?;
+        let PlannedOutput {
+            output,
+            pages,
+            cost,
+        } = self.next_output(request)?;
         record_or_raise_alarm(&*self.budget, &request.context, cost).await;
         Ok(ModelOutcome::Completed {
             model_id: "planned".parse().expect("not empty"),
             output,
+            pages,
             cost_microusd: cost,
         })
     }

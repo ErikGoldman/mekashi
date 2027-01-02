@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::routing::post;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 use siem_contracts::ErrorKind;
 use siem_contracts::interfaces::Webhooks;
@@ -90,4 +90,24 @@ async fn no_error_names_the_address() {
         let text = format!("{error} {error:?}");
         assert!(!text.contains("secret"), "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_receiver_is_there_only_if_it_answers_well() {
+    let status = async |path: axum::extract::Path<u16>| StatusCode::from_u16(path.0).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().route("/{status}", get(status));
+    let receiver = tokio::spawn(async move { axum::serve(listener, router).await });
+    client().is_there(&format!("{address}/200")).await.unwrap();
+    for status in [302, 404, 500, 503] {
+        let url = format!("{address}/{status}");
+        client().is_there(&url).await.unwrap_err();
+    }
+    receiver.abort();
+    let _ = receiver.await;
+    client()
+        .is_there(&format!("{address}/200"))
+        .await
+        .unwrap_err();
 }

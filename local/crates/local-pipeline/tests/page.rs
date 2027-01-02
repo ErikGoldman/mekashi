@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "page/ingestion.rs"]
 mod ingestion;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,20 +82,21 @@ impl Page {
             router,
             alarms,
         };
-        page.receive_alerts().await;
+        page.serve().await;
         accept_old_logs(&*page.pipeline.kv).await;
         let promoter = &page.pipeline.parser_promoter;
         promoter.apply_settings().await.unwrap();
         page
     }
 
-    /// Alerts come in over the network, unlike everything that a test asks for.
-    async fn receive_alerts(&self) {
+    /// Alerts and test logs come in over the network, unlike everything that a test asks for.
+    async fn serve(&self) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         self.pipeline.show_alerts_at(address).await.unwrap();
         let router = self.router.clone();
         tokio::spawn(async move { axum::serve(listener, router).await });
+        address
     }
 
     async fn call(&self, request: Request<Body>) -> (StatusCode, Value) {
@@ -191,6 +193,7 @@ impl Page {
         let files = files.await.unwrap();
         let parsed = json!({
             "schema_version": 1, "trace_id": "0".repeat(32), "source_id": "syslog",
+            "newest_received_at": events[0].received_at,
             "raw_object_id": raw_object_id, "raw_object_path": format!("raw/syslog/{raw_object_id}"), "table_part": 0,
             "parser_id": "p", "promotion_seq": events[0].promotion_seq, "event_files": files,
             "failure_files": [],
@@ -268,7 +271,7 @@ impl Page {
         let key = kv_keys::raw_object_status(&"syslog".parse().unwrap(), &path);
         let record = self.pipeline.kv.get(&key).await.unwrap();
         let mut status: Value = serde_json::from_str(&record.value).unwrap();
-        status["newest_received_at"] = json!("2020-01-01T00:00:00.000Z");
+        status["raw_object"]["newest_received_at"] = json!("2020-01-01T00:00:00.000Z");
         let value = status.to_string();
         let kv = &self.pipeline.kv;
         let written = kv.compare_and_set(&key, &record.version, &value, None);
@@ -470,23 +473,28 @@ async fn an_attack_becomes_a_signal_that_shows_its_events() {
 async fn weak_signals_of_several_weeks_become_one_signal() {
     let page = Page::new().await;
     let now = SystemClock.now().unix_ms().unwrap();
-    let steps = [
-        (20, "signin.amazonaws.com", "ConsoleLogin"),
-        (16, "signin.amazonaws.com", "ConsoleLogin"),
-        (11, "iam.amazonaws.com", "GetAccountAuthorizationDetails"),
-        (6, "iam.amazonaws.com", "CreateAccessKey"),
-        (2, "iam.amazonaws.com", "CreateAccessKey"),
+    let steps: [(_, _, _, Option<&str>); 5] = [
+        (20, "signin.amazonaws.com", "ConsoleLogin", Some("Failed")),
+        (16, "signin.amazonaws.com", "ConsoleLogin", Some("Failed")),
+        (
+            11,
+            "iam.amazonaws.com",
+            "GetAccountAuthorizationDetails",
+            None,
+        ),
+        (6, "iam.amazonaws.com", "CreateAccessKey", None),
+        (2, "iam.amazonaws.com", "CreateAccessKey", None),
     ];
     let look = async |told: u64| {
         let answer = page.post("/api/slow-attacks/look", json!({})).await;
         assert_eq!(answer.1, json!({ "told": told, "failed": 0 }));
     };
-    for (number, (days_ago, service, operation)) in steps.into_iter().enumerate() {
+    for (number, (days_ago, service, operation, error)) in steps.into_iter().enumerate() {
         look(0).await;
         let time = Timestamp::from_unix_ms(now - days_ago * 24 * 60 * 60 * 1000).unwrap();
         let record = json!({
             "eventTime": time, "eventSource": service, "eventName": operation,
-            "eventID": number.to_string(), "errorCode": "Failed",
+            "eventID": number.to_string(), "errorCode": error,
             "sourceIPAddress": "198.51.100.77",
             "userIdentity": { "type": "IAMUser", "userName": format!("it's {number}") },
         });
@@ -1407,6 +1415,164 @@ detection:
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// Nobody has ever turned off CloudTrail here, so only its tests can show that the rule works.
+#[tokio::test]
+async fn a_rule_is_tested_with_events_that_never_happened() {
+    let page = Page::new().await;
+    let sigma = |action: &str| {
+        format!(
+            "title: CloudTrail is off\nid: trail-off\nlevel: high\nlogsource: {{ product: aws, service: cloudtrail }}\n\
+             detection:\n  s: {{ eventName: {action} }}\n  refused: {{ errorCode|exists: true }}\n  \
+             condition: s and not refused\n"
+        )
+    };
+    let log = |error: Value| {
+        json!({ "Records": [{
+            "eventVersion": "1.11", "eventTime": "2026-01-15T10:00:00Z", "eventSource": "cloudtrail.amazonaws.com",
+            "eventName": "StopLogging", "errorCode": error, "awsRegion": "us-east-1",
+            "userIdentity": { "type": "IAMUser", "userName": "alice" },
+        }] })
+        .to_string()
+    };
+    let fields = async |log: String| {
+        let pasted = json!({ "sigma": sigma("StopLogging"), "log": log });
+        page.post("/api/rules/events", pasted).await
+    };
+    let test = async |about: &str, error: Value| {
+        let (status, events) = fields(log(error)).await;
+        assert_eq!(status, StatusCode::OK, "{events}");
+        assert_eq!(events[0]["api"]["operation"], "StopLogging");
+        json!({ "about": about, "events": [{ "fields": events[0], "times": 1 }] })
+    };
+    let (status, unreadable) = fields("no JSON".to_owned()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{unreadable}");
+    let tests = json!({
+        "finds": [test("It is turned off", Value::Null).await],
+        "ignores": [test("AWS refuses", json!("AccessDenied")).await],
+    });
+    let outcomes = |results: &Value| {
+        let results = results.as_array().unwrap().iter();
+        let kinds = results.map(|it| it["outcome"]["kind"].as_str().unwrap().to_owned());
+        kinds.collect::<Vec<_>>()
+    };
+
+    let misspelled = json!({ "sigma": sigma("StopLoging"), "tests": tests });
+    let (status, results) = page.post("/api/rules/test", misspelled.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{results}");
+    assert_eq!(outcomes(&results), ["wrong", "passed"]);
+    let (status, refused) = page.post("/api/rules", misspelled).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let refused = refused["error"].as_str().unwrap();
+    assert!(refused.contains("fails 1 of its 2 tests"), "{refused}");
+
+    let right = json!({ "sigma": sigma("StopLogging"), "tests": tests });
+    let (status, saved) = page.post("/api/rules", right).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let rules = page.get("/api/rules").await;
+    let own = rules.as_array().unwrap().last().unwrap();
+    assert_eq!(own["tests"], tests);
+    for rule_id in ["sigma_trail-off", "aws_cloudtrail_stopped"] {
+        let path = format!("/api/rules/{rule_id}/test");
+        let (status, results) = page.post(&path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{results}");
+        assert!(
+            outcomes(&results).iter().all(|it| it == "passed"),
+            "{results}"
+        );
+        assert!(results.as_array().unwrap().len() >= 2);
+    }
+    let (status, _) = page.post("/api/rules/nobody/test", Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(page.get("/api/overview").await["signals"], json!([]));
+}
+
+/// The draft is only a proposal: the person saves it with the same request as a rule of their own.
+#[tokio::test]
+async fn ai_writes_a_rule_and_a_person_saves_it() {
+    let page = Page::new().await;
+    let wish = |source: &str| json!({ "source_id": source, "wish": "Tell me when somebody changes who may use a bucket" });
+    let (status, refused) = page.post("/api/rules/write", wish("cloudtrail")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("Assign one"));
+
+    page.assign_pretend_model_to("rule_writing").await;
+    let (status, answer) = page.post("/api/rules/write", wish("cloudtrail")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let draft = &answer["draft"];
+    assert_eq!(draft["kind"], "rule", "{answer}");
+    let own_rules = async || {
+        let rules = page.get("/api/rules").await;
+        let rules = rules.as_array().unwrap().iter();
+        rules.filter(|it| it["sigma"] != Value::Null).count()
+    };
+    assert_eq!(own_rules().await, 0);
+
+    let (status, _) = page
+        .post(
+            "/api/rules",
+            json!({ "sigma": draft["sigma"], "tests": draft["tests"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(own_rules().await, 1);
+    let log = json!({ "Records": [{
+        "eventVersion": "1.11", "eventTime": SystemClock.now(), "eventSource": "s3.amazonaws.com",
+        "eventName": "PutBucketPolicy", "awsRegion": "us-east-1",
+        "userIdentity": { "type": "IAMUser", "userName": "alice" },
+    }] });
+    page.send_to("cloudtrail", log.to_string().into()).await;
+    page.finish().await;
+    let overview = page.get("/api/overview").await;
+    assert_eq!(
+        overview["signals"][0]["rule_id"],
+        "sigma_pretend-bucket-policy"
+    );
+}
+
+/// The pretend model reads no web page, so the page must call its log a guess.
+#[tokio::test]
+async fn a_person_looks_up_fields_and_finds_an_example_log() {
+    let page = Page::new().await;
+    let types = page.get("/api/log-types").await;
+    let titles = types.as_array().unwrap().iter();
+    let titles: Vec<_> = titles.map(|it| it["title"].as_str().unwrap()).collect();
+    assert!(titles.contains(&"AWS CloudTrail") && titles.contains(&"Google Workspace"));
+    let fields = page.get("/api/log-types/cloudtrail").await;
+    let fields = fields["fields"].as_array().unwrap().iter();
+    assert!(fields.clone().any(|it| it["name"] == "eventName"));
+
+    let wish = json!({ "source_id": "cloudtrail", "wish": "A user gets a new key" });
+    let (status, refused) = page.post("/api/log-types/example", wish.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    page.assign_pretend_model_to("log_examples").await;
+    let (status, answer) = page.post("/api/log-types/example", wish).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let found = &answer["found"];
+    assert_eq!(found["kind"], "example", "{answer}");
+    assert_eq!(found["evidence"]["trust"], "guess");
+    assert_eq!(found["events"][0]["api"]["operation"], "CreateAccessKey");
+}
+
+#[tokio::test]
+async fn no_model_helps_at_the_spending_limit() {
+    let page = Page::new().await;
+    page.assign_pretend_model_to("rule_writing").await;
+    let limit = json!({ "schema_version": 1, "enabled": true, "daily_limit_microusd": 1 });
+    let (status, answer) = page.post("/api/spending-limit", limit).await;
+    assert!(status.is_success(), "{answer}");
+    let cost = json!({ "stage": "parse", "source_id": "cloudtrail", "cost_microusd": 5 });
+    let (status, answer) = page.post("/api/costs", cost).await;
+    assert!(status.is_success(), "{answer}");
+    page.finish().await;
+    let wish = json!({ "source_id": "cloudtrail", "wish": "Find something" });
+    for path in ["/api/rules/write", "/api/log-types/example"] {
+        let (status, refused) = page.post(path, wish.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        let refused = refused["error"].as_str().unwrap();
+        assert!(refused.contains("spending limit"), "{refused}");
+    }
+}
+
 /// Each route in the source, with something in the place of its variables. So a new one cannot be forgotten here.
 fn routes(source: &str) -> Vec<String> {
     let after_route = source.split(".route(").skip(1);
@@ -1464,6 +1630,9 @@ async fn an_analyst_can_only_look_and_judge() {
         "/api/events/days",
         "/api/raw-ttl/preview",
         "/api/rules/try",
+        "/api/rules/events",
+        "/api/rules/test",
+        "/api/rules/syslog/test",
         "/api/parsers/syslog/check",
     ];
     let page = Page::new().await;
@@ -1485,6 +1654,7 @@ async fn an_analyst_can_only_look_and_judge() {
         ("/api/sign-in-providers", StatusCode::FORBIDDEN),
         ("/operator", StatusCode::FORBIDDEN),
         ("/api/alarms", StatusCode::FORBIDDEN),
+        ("/api/test-log", StatusCode::FORBIDDEN),
     ] {
         let request = analyst.ask(Request::get(path));
         let (status, _) = page.call(request.body(Body::empty()).unwrap()).await;
@@ -1589,4 +1759,61 @@ async fn an_alarm_is_only_for_operators_and_quotes_no_log() {
             .await
             .is_empty()
     );
+}
+
+/// Only operators see what comes of it.
+#[tokio::test]
+async fn a_test_log_goes_all_the_way_and_no_user_sees_it() {
+    let page = Page::new().await;
+    let tester = page.pipeline.tester(page.serve().await);
+    let idle = tester.test().await.unwrap();
+    assert!(idle.is_entrance_open && idle.delay_seconds.is_none());
+    page.finish().await;
+    let raw_files = async || page.pipeline.queues.announced.counts().await.unwrap();
+    assert_eq!(raw_files().await.succeeded, 0, "nobody sends, so all rest");
+
+    page.send(SMALL.into()).await;
+    assert_eq!(tester.test().await.unwrap().delay_seconds, None);
+    assert!(page.get("/api/test-log").await["state"]["waiting_since"].is_string());
+    page.finish().await;
+    assert_eq!(raw_files().await.succeeded, 2);
+    assert!(tester.test().await.unwrap().delay_seconds.is_some());
+    let state = &page.get("/api/test-log").await["state"];
+    assert!(state["last_trip"]["total_ms"].is_i64(), "{state}");
+    assert!(state["last_trip"]["bundling_ms"].is_i64(), "{state}");
+    page.finish().await;
+
+    let overview = page.get("/api/overview").await;
+    for list in ["requests", "raw_files", "totals"] {
+        assert_eq!(overview[list].as_array().unwrap().len(), 1, "{list}");
+    }
+    assert_eq!(overview["event_count"], 1);
+    let settings = page.get("/api/settings").await;
+    let seen = [
+        overview.to_string(),
+        settings.to_string(),
+        format!(
+            "{:?}",
+            page.query("SELECT source_id FROM events_current").await
+        ),
+        format!(
+            "{:?}",
+            page.query("SELECT source_id FROM stage_stats").await
+        ),
+    ];
+    for seen in seen {
+        assert!(!seen.contains("mekashi_test"), "{seen}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_says_until_when_all_logs_have_arrived() {
+    let page = Page::new().await;
+    page.send(SMALL.into()).await;
+    let until = async || page.get("/api/overview").await["known_until"].clone();
+    let waiting = until().await;
+    assert_eq!(waiting["syslog"], "1970-01-01T00:00:00.000Z");
+    assert!(*waiting["cloudtrail"].as_str().unwrap() > *"2026");
+    page.finish().await;
+    assert!(*until().await["syslog"].as_str().unwrap() > *"2026");
 }

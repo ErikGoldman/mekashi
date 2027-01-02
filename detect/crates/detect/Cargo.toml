@@ -27,5 +27,6 @@ uuid = { version = "1.26.1", features = ["v4"] }
 decision-programs = { path = "../../../core/crates/decision-programs" }
 detect = { path = ".", features = ["testing"] }
 iceberg-tables = { path = "../../../storage/crates/iceberg" }
+parsers = { path = "../../../parsers/crates/parsers" }
 storage = { path = "../../../storage/crates/storage" }
 tokio = { version = "1.55.1", features = ["macros", "rt", "sync"] }

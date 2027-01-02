@@ -55,7 +55,7 @@ pub fn name_of_part(name: &str, separator: char, part: PartNumber) -> String {
 }
 
 /// Something that each part has of its own, such as a queue.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PerPart<T>(Vec<T>);
 
 impl<T> PerPart<T> {
@@ -64,8 +64,11 @@ impl<T> PerPart<T> {
     }
 
     pub fn of(&self, part: PartNumber) -> &T {
-        let position = usize::try_from(u64::from(part)).expect("there are few parts");
-        &self.0[position]
+        &self.0[position(part)]
+    }
+
+    pub fn of_mut(&mut self, part: PartNumber) -> &mut T {
+        &mut self.0[position(part)]
     }
 
     pub fn map<'a, R>(&'a self, mut convert: impl FnMut(PartNumber, &'a T) -> R) -> PerPart<R> {
@@ -76,6 +79,10 @@ impl<T> PerPart<T> {
     pub fn iter(&self) -> impl Iterator<Item = (PartNumber, &T)> {
         PartNumber::all().zip(&self.0)
     }
+}
+
+fn position(part: PartNumber) -> usize {
+    usize::try_from(u64::from(part)).expect("there are few parts")
 }
 
 impl<T: Default> Default for PerPart<T> {

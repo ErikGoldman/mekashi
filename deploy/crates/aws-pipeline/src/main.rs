@@ -5,7 +5,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use aws_pipeline::{
-    AwsPipeline, AwsSettings, Places, ScaleSettings, Stopping, new_source, receive, scale,
+    AwsPipeline, AwsSettings, Places, ScaleSettings, SecretPlace, Stopping, WatchSettings,
+    new_source, receive, scale, watch,
 };
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
@@ -56,10 +57,18 @@ enum Part {
         #[command(flatten)]
         settings: Box<ScaleSettings>,
     },
+    /// Sends a log to the system itself once a minute, as any sender would, and prints how long it takes, until the process is
+    /// asked to stop.
+    Watch {
+        #[command(flatten)]
+        settings: WatchSettings,
+    },
     /// Lets a new sender in and prints its credential, once. A new installation also gets the parsers that come with it.
     AddSource {
         #[command(flatten)]
         places: Places,
+        #[command(flatten)]
+        secrets: SecretPlace,
         /// Such as `cloudtrail`. The sender posts to `/v1/logs/<ID>`.
         source_id: SourceId,
         /// For people.
@@ -87,9 +96,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         Part::ParserSandbox => Ok(run_in_sandbox()?),
         Part::AddSource {
             places,
+            secrets,
             source_id,
             name,
-        } => add(&places, source_id, name),
+        } => add(&places, &secrets, source_id, name),
         Part::Receive { places, listen } => receive_at(&places, listen),
         Part::Run {
             settings,
@@ -102,6 +112,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             jobs,
         } => run(&settings, &stages, &jobs),
         Part::Scale { settings } => keep_scaling(*settings),
+        Part::Watch { settings } => keep_watching(settings),
         Part::Do { settings, jobs } => do_once(&settings, jobs),
     }
 }
@@ -109,11 +120,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[tokio::main]
 async fn add(
     places: &Places,
+    secrets: &SecretPlace,
     source_id: SourceId,
     name: NonEmptyText,
 ) -> Result<(), Box<dyn Error>> {
     let config = aws_config::load_from_env().await;
-    println!("{}", new_source(places, &config, source_id, name).await?);
+    let secrets = secrets.open(&config);
+    let credential = new_source(places, &secrets, &config, source_id, name).await?;
+    println!("{credential}");
     Ok(())
 }
 
@@ -177,6 +191,14 @@ async fn keep_scaling(settings: ScaleSettings) -> Result<(), Box<dyn Error>> {
     check_this_host(&settings.programs).await?;
     let config = aws_config::load_from_env().await;
     Ok(scale(settings, &config, stopping).await?)
+}
+
+#[tokio::main]
+async fn keep_watching(settings: WatchSettings) -> Result<(), Box<dyn Error>> {
+    log_to_stderr();
+    let stopping = Stopping::when_asked()?;
+    watch(settings, &aws_config::load_from_env().await, stopping).await;
+    Ok(())
 }
 
 async fn check_this_host(programs: &Path) -> Result<(), Box<dyn Error>> {

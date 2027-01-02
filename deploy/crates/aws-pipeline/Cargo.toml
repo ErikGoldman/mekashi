@@ -28,7 +28,6 @@ storage = { path = "../../../storage/crates/storage" }
 tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
-uuid = { version = "1.26.1", features = ["v4"] }
 webhooks = { path = "../../../adapters/crates/webhooks" }
 
 [dev-dependencies]

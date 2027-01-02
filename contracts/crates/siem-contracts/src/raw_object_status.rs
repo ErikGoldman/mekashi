@@ -1,5 +1,5 @@
 use crate::decisions::RecordState;
-use crate::{RawObjectRef, RawObjectStatus, RecordStates, SchemaVersion, Timestamp};
+use crate::{RawObjectRef, RawObjectStatus, RecordStates, SchemaVersion};
 
 const LETTERS: [(char, RecordState); 3] = [
     ('w', RecordState::Pending),
@@ -9,7 +9,7 @@ const LETTERS: [(char, RecordState); 3] = [
 
 impl RawObjectStatus {
     /// The status of an object that no parser has seen.
-    pub fn all_waiting(raw_object: RawObjectRef, newest_received_at: Timestamp) -> Self {
+    pub fn all_waiting(raw_object: RawObjectRef) -> Self {
         let record_count = usize::try_from(raw_object.record_count).expect("records fit in memory");
         Self {
             schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
@@ -17,7 +17,6 @@ impl RawObjectStatus {
                 .into_iter()
                 .collect(),
             raw_object,
-            newest_received_at,
             promotion_seq: 0,
             deletion_started: false,
         }

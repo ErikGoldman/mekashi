@@ -1,0 +1,106 @@
+[
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 usermod 7 - - add 'eve' to group 'sudo'",
+    "events": [{"activity_id": 3, "category_uid": 3, "class_uid": 3006, "device": {"hostname": "web-1"}, "group": {"name": "sudo"}, "message": "add 'eve' to group 'sudo'", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 300603, "unmapped": {"app_name": "usermod", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "eve"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 gpasswd 7 - - user eve added by root to group wheel",
+    "events": [{"activity_id": 3, "actor": {"user": {"name": "root"}}, "category_uid": 3, "class_uid": 3006, "device": {"hostname": "web-1"}, "group": {"name": "wheel"}, "message": "user eve added by root to group wheel", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 300603, "unmapped": {"app_name": "gpasswd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "eve"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 usermod 7 - - add 'eve' to group 'audio'",
+    "events": [{"activity_id": 3, "category_uid": 3, "class_uid": 3006, "device": {"hostname": "web-1"}, "group": {"name": "audio"}, "message": "add 'eve' to group 'audio'", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 300603, "unmapped": {"app_name": "usermod", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "eve"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 usermod 7 - - delete 'eve' from group 'sudo'",
+    "events": [{"activity_id": 0, "category_uid": 0, "class_uid": 0, "device": {"hostname": "web-1"}, "message": "delete 'eve' from group 'sudo'", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 0, "unmapped": {"app_name": "usermod", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/sbin/service auditd stop",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/sbin/service auditd stop", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/sbin/service auditd stop"}, "severity_id": 1, "status_id": 1, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl disable --now ufw",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl disable --now ufw", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/systemctl disable --now ufw"}, "severity_id": 1, "status_id": 1, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/sbin/setenforce 0",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/sbin/setenforce 0", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/sbin/setenforce 0"}, "severity_id": 1, "status_id": 1, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl restart rsyslog",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl restart rsyslog", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/systemctl restart rsyslog"}, "severity_id": 1, "status_id": 1, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl stop nginx",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl stop nginx", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/systemctl stop nginx"}, "severity_id": 1, "status_id": 1, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : command not allowed ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/sbin/setenforce 0",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : command not allowed ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/sbin/setenforce 0", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/sbin/setenforce 0"}, "severity_id": 1, "status_id": 2, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 useradd 7 - - new user: name=eve, UID=0, GID=0, home=/home/eve, shell=/bin/bash, from=none",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3001, "device": {"hostname": "web-1"}, "message": "new user: name=eve, UID=0, GID=0, home=/home/eve, shell=/bin/bash, from=none", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 300101, "unmapped": {"app_name": "useradd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "eve", "uid": "0"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 usermod 7 - - change user 'eve' UID from '1001' to '0'",
+    "events": [{"activity_id": 0, "category_uid": 0, "class_uid": 0, "device": {"hostname": "web-1"}, "message": "change user 'eve' UID from '1001' to '0'", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 0, "unmapped": {"app_name": "usermod", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 useradd 7 - - new user: name=eve, UID=1001, GID=1001, home=/home/eve, shell=/bin/bash, from=none",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3001, "device": {"hostname": "web-1"}, "message": "new user: name=eve, UID=1001, GID=1001, home=/home/eve, shell=/bin/bash, from=none", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 300101, "unmapped": {"app_name": "useradd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "eve", "uid": "1001"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 usermod 7 - - change user 'eve' UID from '1001' to '1000'",
+    "events": [{"activity_id": 0, "category_uid": 0, "class_uid": 0, "device": {"hostname": "web-1"}, "message": "change user 'eve' UID from '1001' to '1000'", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 0, "unmapped": {"app_name": "usermod", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : user NOT in sudoers ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : user NOT in sudoers ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/cat /etc/shadow"}, "severity_id": 1, "status_id": 2, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : command not allowed ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/bash",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : command not allowed ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/bash", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/bash"}, "severity_id": 1, "status_id": 2, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/apt update",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/apt update", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/apt update"}, "severity_id": 1, "status_id": 1, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sudo 7 - -    alice : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/apt update",
+    "events": [{"activity_id": 1, "actor": {"user": {"name": "alice"}}, "category_uid": 1, "class_uid": 1007, "device": {"hostname": "web-1"}, "message": "alice : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/apt update", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "process": {"cmd_line": "/usr/bin/apt update"}, "severity_id": 1, "status_id": 2, "type_uid": 100701, "unmapped": {"app_name": "sudo", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 groupadd 7 - - new group: name=eve, GID=1001",
+    "events": [{"activity_id": 0, "category_uid": 0, "class_uid": 0, "device": {"hostname": "web-1"}, "message": "new group: name=eve, GID=1001", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 0, "unmapped": {"app_name": "groupadd", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 app 7 - - new user: name=eve, UID=1001, GID=1001, home=/home/eve, shell=/bin/bash, from=none",
+    "events": [{"activity_id": 0, "category_uid": 0, "class_uid": 0, "device": {"hostname": "web-1"}, "message": "new user: name=eve, UID=1001, GID=1001, home=/home/eve, shell=/bin/bash, from=none", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 0, "unmapped": {"app_name": "app", "facility": 10, "proc_id": "7", "severity": 6}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sshd 7 - - Failed password for root from 203.0.113.9 port 50022 ssh2",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Failed password for root from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:09Z web-1 sshd 7 - - Accepted password for root from 203.0.113.9 port 50023 ssh2",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Accepted password for root from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:09Z web-1 sshd 7 - - Accepted password for alice from 203.0.113.9 port 50023 ssh2",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Accepted password for alice from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "alice"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:09Z web-2 sshd 7 - - Accepted password for root from 203.0.113.9 port 50023 ssh2",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-2"}, "message": "Accepted password for root from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-1 sshd-session 7 - - Failed password for invalid user admin from 203.0.113.9 port 50022 ssh2",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Failed password for invalid user admin from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd-session", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "admin"}}]
+  },
+  {
+    "log": "<86>1 2026-01-15T10:00:00Z web-2 sshd 7 - - Failed password for root from 203.0.113.9 port 50022 ssh2",
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-2"}, "message": "Failed password for root from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}]
+  }
+]

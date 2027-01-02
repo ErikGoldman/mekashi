@@ -1,0 +1,42 @@
+{
+  "finds": [
+    {
+      "about": "The trail leaves out events",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutEventSelectors", "service": {"name": "cloudtrail.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"eventSelectors": [{"includeManagementEvents": false, "readWriteType": "WriteOnly"}], "trailName": "main"}}}}
+      ]
+    },
+    {
+      "about": "AWS Config stops recording",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "StopConfigurationRecorder", "service": {"name": "config.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"configurationRecorderName": "default"}}}}
+      ]
+    },
+    {
+      "about": "The network log is deleted",
+      "events": [
+        {"fields": {"activity_id": 4, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "DeleteFlowLogs", "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600304, "unmapped": {"requestParameters": null}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "AWS refused it",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "UpdateTrail", "response": {"error": "AccessDenied"}, "service": {"name": "cloudtrail.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 600303, "unmapped": {"requestParameters": {"name": "main"}}}}
+      ]
+    },
+    {
+      "about": "A new trail",
+      "events": [
+        {"fields": {"activity_id": 1, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "CreateTrail", "service": {"name": "cloudtrail.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600301, "unmapped": {"requestParameters": {"name": "second"}}}}
+      ]
+    },
+    {
+      "about": "A stop of something else",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "StopInstances", "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": null}}}
+      ]
+    }
+  ]
+}

@@ -13,6 +13,9 @@
 - **`Idempotency-Key` is optional.** The same key with the same body gives the same record ID, so a
   repeated request does not become a second event. The ID also covers the body: a key reused for
   other data must not hide that data as a duplicate.
+- **A repeated request has its own time of arrival and its own trace.** So a parser can store the first copy and refuse the second as too
+  late, even if both are in one raw file. The second then counts as unread, and the file stays until a person decides. That keeps too much
+  and loses nothing. Whoever asks what became of a copy has to compare the trace, because both have the same record ID.
 - **The ID of a raw object is the SHA-256 of its framed bytes**, and its date is that of its newest
   record. A batch that is delivered again finds its own object and does not write a second one.
 - **A record can be in two raw objects** when a retry groups the messages differently. It keeps its
@@ -41,8 +44,13 @@
 - **Anything unknown keeps the data**: no time to live, a damaged setting or status, or a program that
   fails. A damaged setting of one source never falls back to the global one.
 - **The sweeper writes `deletion_started` before it deletes.** The write fails if a parser changed the
-  status in the meantime, and it tells parsers to leave the object alone. The status goes last, so an
-  interrupted deletion is finished by the next run.
+  status in the meantime, and it tells parsers to leave the object alone.
+- **The status stays for 35 days after the deletion**, longer than any queue keeps a message. A batcher with a late message sees it and
+  announces nothing, because the events are in the table already. Before, the status went right after the file. A batcher that had just
+  found the file then gave it a new status, and its logs waited for ever although their file was gone. `forced_orders.rs` in the chaos test
+  forces each such order.
+- **Each sweep deletes the file again as long as the status is there.** So an interrupted deletion is finished, and a file that a late message
+  brought back goes too. Deleting costs nothing, but each sweep has more to do: with a time to live of a day, 35 times as much.
 - **A deletion that has started is finished**, even if someone makes the time to live longer.
 
 ## Deleting bodies from `inbox/`
@@ -77,3 +85,10 @@
   somebody must keep the audit log for longer.
 - **A damaged record of a source stops the sweep**, and not only the sweep of that source as before. That keeps data, and the log of the
   program says it.
+
+## Logs that are on their way
+
+- **The endpoint notes the newest log of each source**, because nobody else knows of a log before it is in a raw file. Otherwise a stop of the batcher would
+  look like the silence of all senders. It is the only thing that the endpoint may write into the database.
+- **A note that fails is only a warning.** The sender must not send a log again that is stored.
+- **`/healthz` belongs to the endpoint itself**, so that it is the same locally and on AWS. The test of the system asks for it too.

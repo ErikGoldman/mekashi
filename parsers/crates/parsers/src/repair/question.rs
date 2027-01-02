@@ -137,6 +137,7 @@ pub(crate) fn request(
         output_schema,
         max_output_tokens: MAX_OUTPUT_TOKENS.try_into().expect("it is within bounds"),
         max_cost_microusd: MAX_COST,
+        web: None,
         not_by: None,
     }
 }

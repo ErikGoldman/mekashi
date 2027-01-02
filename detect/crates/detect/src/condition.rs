@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use siem_contracts::FieldPath;
 
-use crate::fields::Fields;
+use crate::fields::Values;
 use crate::pattern::Pattern;
 
 /// What has to be true of an event.
@@ -20,6 +20,11 @@ pub enum Condition {
     /// Every field passes its test.
     #[serde(deserialize_with = "not_empty")]
     Fields(BTreeMap<FieldPath, Test>),
+    /// One item of a list passes all of a condition. Without this, each part could be true of another item.
+    OneItem {
+        of: FieldPath,
+        is: Box<Condition>,
+    },
 }
 
 /// For a field with several values, one of them is enough.
@@ -59,28 +64,26 @@ impl Condition {
         Self::Fields(BTreeMap::from([(field, test)]))
     }
 
-    pub(crate) fn is_met_by(&self, fields: &Fields) -> bool {
+    pub(crate) fn is_met_by(&self, values: Values) -> bool {
         match self {
-            Self::All(parts) => parts.iter().all(|part| part.is_met_by(fields)),
-            Self::Any(parts) => parts.iter().any(|part| part.is_met_by(fields)),
-            Self::Not(part) => !part.is_met_by(fields),
+            Self::All(parts) => parts.iter().all(|part| part.is_met_by(values)),
+            Self::Any(parts) => parts.iter().any(|part| part.is_met_by(values)),
+            Self::Not(part) => !part.is_met_by(values),
             Self::Fields(tests) => tests
                 .iter()
-                .all(|(field, test)| test.is_passed_by(fields, field)),
+                .all(|(field, test)| test.is_passed_by(values, field)),
+            Self::OneItem { of, is } => values.items_at(of).any(|item| is.is_met_by(item)),
         }
     }
 }
 
 impl Test {
-    fn is_passed_by(&self, fields: &Fields, field: &FieldPath) -> bool {
-        let one_value = |passes: &dyn Fn(&Value) -> bool| {
-            let values = fields.values_at(field);
-            values.into_iter().any(passes)
-        };
+    fn is_passed_by(&self, values: Values, field: &FieldPath) -> bool {
+        let one_value = |passes: &dyn Fn(&Value) -> bool| values.at(field).into_iter().any(passes);
         match self {
             Self::Is(expected) => one_value(&|value| expected.is(value)),
             Self::Like { like } => one_value(&|value| like.matches(&as_text(value))),
-            Self::Exists { exists } => fields.has_something_at(field) == *exists,
+            Self::Exists { exists } => values.has_something_at(field) == *exists,
         }
     }
 }

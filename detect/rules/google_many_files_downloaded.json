@@ -1,0 +1,15 @@
+{
+  "rule_id": "google_many_files_downloaded",
+  "rule_version": 1,
+  "title": "One user downloaded 200 files from Google Drive in an hour",
+  "source_id": "google_workspace",
+  "severity": "medium",
+  "mandatory_alert": false,
+  "window_seconds": 3600,
+  "match": { "fields": { "metadata.log_name": "drive", "unmapped.name": "download" } },
+  "after": {
+    "at_least": 199,
+    "match": { "fields": { "metadata.log_name": "drive", "unmapped.name": "download" } },
+    "same": [["user.name", "actor.user.name"]]
+  }
+}

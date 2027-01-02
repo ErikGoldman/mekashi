@@ -6,6 +6,7 @@ mod commits;
 mod event_files;
 mod investigations;
 mod logs;
+mod on_the_way;
 mod payments;
 mod questions;
 mod raw_files;
@@ -26,6 +27,7 @@ pub use commits::part_of;
 use event_files::EventFileJournal;
 use investigations::InvestigationJournal;
 use logs::LogJournal;
+use on_the_way::OnTheWayJournal;
 use raw_files::RawFileJournal;
 use repairs::RepairJournal;
 use seen_cases::SeenCaseJournal;
@@ -44,6 +46,7 @@ pub struct Journal {
     /// Each part is a table with snapshots of its own.
     pub commits: PerPart<CommitJournal>,
     pub logs: LogJournal,
+    pub on_the_way: OnTheWayJournal,
     pub raw_files: RawFileJournal,
     pub event_files: EventFileJournal,
     pub signals: SignalJournal,
@@ -62,6 +65,7 @@ pub type Note = fn(&Journal, message: &str);
 impl Journal {
     pub async fn check(&self) {
         self.logs.check().await;
+        self.on_the_way.check();
         let mut in_other_parts = BTreeSet::new();
         for (part, commits) in self.commits.iter() {
             for raw_object_id in commits.check().await {

@@ -22,6 +22,10 @@ Set `ANTHROPIC_API_KEY` in your shell, never in a file here. Then, for example:
         EVALUATED_INPUT_USD=4 EVALUATED_OUTPUT_USD=20 \
         REVIEWER_MODEL=claude-sonnet-5-6 REVIEWER_INPUT_USD=2 REVIEWER_OUTPUT_USD=10
 
+To use your own Claude subscription and no API key, log in with `claude` once and add `PAID_BY=subscription`. Each question then counts
+against the limits of your plan, and `LIMIT_USD` counts what the API would have cost. The questions go through Claude Code, without tools, and not through
+our own connection to the API. So the scores are close to those of production, but not the same. Production always needs a key.
+
 Prices are in dollars per million tokens.
 
 - **It costs money.** Each question reserves $1 before it is asked and gives back what it did not cost. So the total stays
@@ -86,3 +90,25 @@ for all 50.
 - No incident has missing logs, for which "the logs do not say" would be right. Each has about 50 events, and a real day has millions.
 - The same model does the simple and the complex part of an investigation.
 - The scores go to `investigation.jsonl`.
+
+## Writing of detection rules
+
+`src/rule_wishes.json` in the crate says in ordinary words what each starter rule is for. The model gets one wish and never sees the
+starter rule. Then the logs in `detect/rules/tests` that test the starter rule show whether the new rule finds the same and leaves
+the same alone. So a model cannot pass by making the same mistake in its rule and in its own examples.
+
+| Score | Meaning |
+| --- | --- |
+| Right | It gives a signal for each group of logs that it should find, and for no other |
+| Misses something | The worst kind, because nobody notices it later |
+| False alarms | It gives a signal for something that the person did not ask for |
+| No rule | The model gave up or used up its 4 questions. The person sees why |
+
+    make evaluate-rule-writing WISHES_TRIED=10 LIMIT_USD=10 EVALUATED_MODEL=claude-opus-5-6 \
+        EVALUATED_INPUT_USD=4 EVALUATED_OUTPUT_USD=20
+
+- The rules about money above hold here too. The spec has no target for this.
+- Two starter rules are left out, because rules in the Sigma format cannot express them here: remote access that is open to the whole internet,
+  and a login after many failures.
+- **The model gets no sample logs here**, because nothing has arrived. In production it sees some, which can only help.
+- A model wrote the wishes and the logs. A person should read both before the scores decide anything.

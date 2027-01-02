@@ -1,0 +1,15 @@
+{
+  "rule_id": "aws_root_access_key_created",
+  "rule_version": 1,
+  "title": "The root user of an AWS account made an access key",
+  "source_id": "cloudtrail",
+  "severity": "high",
+  "mandatory_alert": true,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "status_id": 1, "api.service.name": "iam.amazonaws.com", "api.operation": "CreateAccessKey" } },
+      { "fields": { "actor.user.type": "Root" } }
+    ]
+  }
+}

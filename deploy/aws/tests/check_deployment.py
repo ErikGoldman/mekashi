@@ -38,7 +38,7 @@ TOFU_LIMIT_SECONDS = 180
 # An idle program waits at its queue for up to 20 seconds.
 STOP_LIMIT_SECONDS = 40
 # The others start when there is work.
-ALWAYS_THERE = {"receive", "scale"}
+ALWAYS_THERE = {"receive", "scale", "watch"}
 # The endpoint stores such a body as a file.
 TOO_LARGE_FOR_A_MESSAGE = b" " * 1024 * 1024
 # A new installation has no alert channel and no model yet.
@@ -46,6 +46,7 @@ EXPECTED_WARNINGS = ("no alert channel is enabled", "No model that is assigned t
 VARIABLES = {
     "name": "siem-test",
     "region": REGION,
+    "host_name": "logs.example.com",
     "image": f"example.com/siem@sha256:{'0' * 64}",
     "allowed_senders": ["192.0.2.0/24"],
     "operator_emails": ["operator@example.com"],
@@ -209,6 +210,8 @@ class Service:
     command: list[str]
     settings: dict[str, str]
     aws: Aws
+    address: str | None = None
+    """Where the endpoint really is. It gets another port at each start."""
 
     def run_to_its_end(self, folder: Path) -> Path:
         process = self.start(folder)
@@ -225,6 +228,8 @@ class Service:
             "SIEM_PROGRAMS": str(REPOSITORY / "core/.bazel/bin"),
         }
         only_this_machine = {"SIEM_LISTEN": "127.0.0.1:0"}
+        if self.address is not None:
+            only_this_machine["SIEM_ADDRESS"] = self.address
         environment = {**self.settings, **self.aws.environment, **image, **only_this_machine}
         with self.output(folder).open("w") as log:
             return subprocess.Popen(
@@ -233,13 +238,14 @@ class Service:
 
 
 def _services(deployment: Deployment, aws: Aws) -> list[Service]:
+    """The endpoint comes first, because others need its address."""
     services = []
     for name, task in deployment.resources("aws_ecs_task_definition").items():
         [container] = json.loads(task["container_definitions"])
         settings = {entry["name"]: entry["value"] for entry in container["environment"]}
         role = aws.with_role(task["task_role_arn"])
         services.append(Service(name, container["command"], settings, role))
-    return services
+    return sorted(services, key=lambda service: service.name != "receive")
 
 
 def _checks(deployment: Deployment, services: list[Service]) -> list[Service]:
@@ -275,6 +281,7 @@ def test_a_deployment_works_and_leaves_nothing_behind(aws: Aws, tmp_path: Path) 
     _assert_checks_work(checks, tmp_path)
     _assert_operators_hear_of_late_detection(aws)
     _assert_operators_hear_every_program(aws, {service.name for service in services})
+    _assert_operators_hear_of_the_tests(aws)
 
     deployment.tofu("destroy", "-auto-approve", "-input=false", "-parallelism=60")
     assert _everything_in(aws) == before
@@ -351,6 +358,7 @@ def _assert_operators_hear_every_program(aws: Aws, programs: set[str]) -> None:
     """The stand-in counts no lines, so this only shows that the parts fit together."""
     groups = {f"/{VARIABLES['name']}/{program}" for program in programs}
     filters = aws.client("logs").describe_metric_filters()["metricFilters"]
+    filters = [one for one in filters if one["filterName"] == "alarms"]
     assert {one["logGroupName"] for one in filters} == groups
     assert {one["filterPattern"] for one in filters} == {'"alarm: "'}
     cloudwatch = aws.client("cloudwatch")
@@ -366,6 +374,25 @@ def _assert_operators_hear_every_program(aws: Aws, programs: set[str]) -> None:
     dashboard = cloudwatch.get_dashboard(DashboardName=VARIABLES["name"])["DashboardBody"]
     [shown] = [one for one in json.loads(dashboard)["widgets"] if one["type"] == "log"]
     assert all(f"SOURCE '{group}'" in shown["properties"]["query"] for group in groups)
+
+
+def _assert_operators_hear_of_the_tests(aws: Aws) -> None:
+    """The stand-in makes no metrics of lines, so this only shows that the names fit together."""
+    filters = aws.client("logs").describe_metric_filters(
+        logGroupName=f"/{VARIABLES['name']}/watch"
+    )["metricFilters"]
+    made = {
+        (metric["metricNamespace"], metric["metricName"])
+        for one in filters
+        if one["filterName"] != "alarms"
+        for metric in one["metricTransformations"]
+    }
+    alarms = aws.client("cloudwatch").describe_alarms(
+        AlarmNamePrefix=f"{VARIABLES['name']}/test_logs/"
+    )["MetricAlarms"]
+    assert len(made) == 2
+    assert {(alarm["Namespace"], alarm["MetricName"]) for alarm in alarms} == made
+    assert all(alarm["AlarmActions"][0].endswith("-operators") for alarm in alarms)
 
 
 def _add_source(source: str, settings: dict[str, str], aws: Aws) -> str:
@@ -426,7 +453,11 @@ def _assert_logs_become_signals(
         def are_found() -> bool:
             start_wanted()
             found = _rules_that_found_something(aws, settings["SIEM_BUCKET"])
-            return found == expected and _is_spent_for_all(aws, settings["SIEM_TABLE"])
+            return (
+                found == expected
+                and _is_spent_for_all(aws, settings["SIEM_TABLE"])
+                and "delay_seconds" in logs["watch"].read_text()
+            )
 
         try:
             _wait_until(are_found)
@@ -437,7 +468,7 @@ def _assert_logs_become_signals(
     checked = {
         name for name, log in logs.items() if "answer correctly on this host" in log.read_text()
     }
-    assert checked == logs.keys() - {"receive"}
+    assert checked == logs.keys() - {"receive", "watch"}
 
 
 @contextmanager
@@ -455,6 +486,8 @@ def _all_that_are_wanted(
         wanted = _wanted_copies(aws)
         for service in services:
             if wanted[service.name] > 0 and service.name not in running:
+                if service.name == "watch":
+                    service = replace(service, address=_address_of(logs["receive"]))
                 running[service.name] = service.start(folder)
                 logs[service.name] = service.output(folder)
 
@@ -542,6 +575,9 @@ def _everything_in(aws: Aws) -> dict[str, list[str]]:
             for dashboard in aws.client("cloudwatch").list_dashboards()["DashboardEntries"]
         ],
         "topics": [topic["TopicArn"] for topic in aws.client("sns").list_topics()["Topics"]],
+        "secrets": [
+            one["Name"] for one in aws.client("secretsmanager").list_secrets()["SecretList"]
+        ],
         "schedules": [one["Name"] for one in aws.client("scheduler").list_schedules()["Schedules"]],
         "networks": [vpc["VpcId"] for vpc in vpcs],
         "security groups": [group["GroupId"] for group in groups],

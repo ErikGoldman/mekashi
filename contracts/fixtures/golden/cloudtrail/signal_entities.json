@@ -5,7 +5,7 @@
     "entity_type": "ip",
     "entity_value": "203.0.113.9",
     "event_time": "2026-01-15T10:02:41.000Z",
-    "signal_id": "f29b58011e7e3c7ff968f1acc5c72b459675b111888b2826614d894c7e2ff69c",
+    "signal_id": "ddf085389ec07a05dcafe50573f92bf394f2d5d27d08e657d0f42a58a86a6b6e",
     "source_id": "cloudtrail",
     "rule_id": "aws_cloudtrail_stopped",
     "severity": "high"
@@ -16,7 +16,7 @@
     "entity_type": "user",
     "entity_value": "alice",
     "event_time": "2026-01-15T10:02:41.000Z",
-    "signal_id": "f29b58011e7e3c7ff968f1acc5c72b459675b111888b2826614d894c7e2ff69c",
+    "signal_id": "ddf085389ec07a05dcafe50573f92bf394f2d5d27d08e657d0f42a58a86a6b6e",
     "source_id": "cloudtrail",
     "rule_id": "aws_cloudtrail_stopped",
     "severity": "high"

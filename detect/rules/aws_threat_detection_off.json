@@ -1,0 +1,39 @@
+{
+  "rule_id": "aws_threat_detection_off",
+  "rule_version": 1,
+  "title": "Someone turned off GuardDuty or Security Hub",
+  "source_id": "cloudtrail",
+  "severity": "high",
+  "mandatory_alert": true,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "status_id": 1 } },
+      {
+        "any": [
+          {
+            "all": [
+              { "fields": { "api.service.name": "guardduty.amazonaws.com" } },
+              {
+                "any": [
+                  { "fields": { "api.operation": "DeleteDetector" } },
+                  { "fields": { "api.operation": "StopMonitoringMembers" } },
+                  { "fields": { "api.operation": "DisassociateFromAdministratorAccount" } },
+                  { "fields": { "api.operation": "DisassociateFromMasterAccount" } }
+                ]
+              }
+            ]
+          },
+          {
+            "fields": {
+              "api.service.name": "guardduty.amazonaws.com",
+              "api.operation": "UpdateDetector",
+              "unmapped.requestParameters.enable": false
+            }
+          },
+          { "fields": { "api.service.name": "securityhub.amazonaws.com", "api.operation": "DisableSecurityHub" } }
+        ]
+      }
+    ]
+  }
+}

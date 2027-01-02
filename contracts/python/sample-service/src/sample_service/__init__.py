@@ -13,6 +13,8 @@ def answer(request: str, snapshot_id: str) -> str:
         trace_id=batch.trace_id,
         table=TableName.events,
         table_part=batch.table_part,
+        source_id=batch.source_id,
+        newest_received_at=batch.newest_received_at,
         raw_object_id=batch.raw_object_id,
         snapshot_id=snapshot_id,
         event_files=batch.event_files,

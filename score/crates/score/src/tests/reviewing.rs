@@ -74,6 +74,7 @@ impl ModelGateway for Model {
         }
         let output = json!({ "verdict": verdict, "reason": "because of the test" });
         Ok(ModelOutcome::Completed {
+            pages: Vec::new(),
             model_id: "planned".parse().unwrap(),
             output: serde_json::from_value(output).unwrap(),
             cost_microusd: 1.into(),

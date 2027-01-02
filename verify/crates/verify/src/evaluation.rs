@@ -1,5 +1,6 @@
 //! What all evaluations of AI models share: the model, what it may cost, and the pipeline that asks it.
 
+mod claude_code;
 mod metered;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::world::{World, WorldSettings};
+use claude_code::ClaudeCode;
 pub use metered::{Budget, Metered, answer_to_test_question};
 
 /// Models from the page are of this provider.
@@ -49,7 +51,10 @@ impl Model {
     fn from_environment(role: &str) -> Self {
         Self {
             id: setting(&format!("{role}_MODEL")),
-            api_key: setting("ANTHROPIC_API_KEY"),
+            api_key: match Payer::from_environment() {
+                Payer::ApiKey => setting("ANTHROPIC_API_KEY"),
+                Payer::Subscription => "none".to_owned(),
+            },
             input_microusd_per_million_tokens: microusd(&format!("{role}_INPUT_USD")),
             output_microusd_per_million_tokens: microusd(&format!("{role}_OUTPUT_USD")),
         }
@@ -84,10 +89,30 @@ impl Evaluation {
     }
 
     pub fn provider(&self) -> Arc<dyn ModelProvider> {
+        let provider: Arc<dyn ModelProvider> = match Payer::from_environment() {
+            Payer::ApiKey => model_providers()[PROVIDER].clone(),
+            Payer::Subscription => Arc::new(ClaudeCode),
+        };
         Arc::new(Metered {
-            provider: model_providers()[PROVIDER].clone(),
+            provider,
             budget: self.budget.clone(),
         })
+    }
+}
+
+enum Payer {
+    ApiKey,
+    /// The one of the person who runs the evaluation.
+    Subscription,
+}
+
+impl Payer {
+    fn from_environment() -> Self {
+        match env::var("PAID_BY").as_deref() {
+            Err(_) | Ok("api_key") => Self::ApiKey,
+            Ok("subscription") => Self::Subscription,
+            Ok(other) => panic!("PAID_BY is {other}, and not api_key or subscription"),
+        }
     }
 }
 

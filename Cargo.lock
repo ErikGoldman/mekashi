@@ -634,7 +634,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "uuid",
  "webhooks",
 ]
 
@@ -1968,6 +1967,7 @@ dependencies = [
  "detect",
  "futures",
  "iceberg-tables",
+ "parsers",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -3653,9 +3653,11 @@ dependencies = [
  "ingest",
  "investigate",
  "local-adapters",
+ "log-guide",
  "model-gateway",
  "parsers",
  "pipeline",
+ "rule-writer",
  "score",
  "serde",
  "serde_json",
@@ -3689,6 +3691,23 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "log-guide"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "decision-programs",
+ "detect",
+ "parsers",
+ "serde",
+ "serde_json",
+ "siem-contracts",
+ "thiserror 2.0.27",
+ "tokio",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "lru"
@@ -4359,8 +4378,10 @@ dependencies = [
  "iceberg-tables",
  "ingest",
  "investigate",
+ "log-guide",
  "model-gateway",
  "parsers",
+ "rule-writer",
  "score",
  "serde",
  "serde_json",
@@ -4962,6 +4983,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.27",
+]
+
+[[package]]
+name = "rule-writer"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "decision-programs",
+ "detect",
+ "parsers",
+ "serde",
+ "serde_json",
+ "siem-contracts",
+ "thiserror 2.0.27",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -6567,11 +6604,13 @@ dependencies = [
  "async-trait",
  "axum",
  "decision-programs",
+ "detect",
  "local-adapters",
  "local-pipeline",
  "model-gateway",
  "parsers",
  "pipeline",
+ "rule-writer",
  "serde",
  "serde_json",
  "siem-contracts",

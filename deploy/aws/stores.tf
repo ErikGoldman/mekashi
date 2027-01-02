@@ -1,7 +1,10 @@
 locals {
   # Bucket names are shared by all accounts.
-  bucket       = "${var.name}-${data.aws_caller_identity.current.account_id}-${var.region}"
-  queue_prefix = "${var.name}_"
+  bucket        = "${var.name}-${data.aws_caller_identity.current.account_id}-${var.region}"
+  queue_prefix  = "${var.name}_"
+  secret_prefix = "${var.name}/"
+  # The name in `test_log.rs`.
+  test_credential = "test-log-credential"
   # Tables with very many rows have parts, and each part has a service and queues of its own. The first part is that of the
   # services and queues without a number.
   last_part       = jsondecode(file("${path.module}/../../contracts/schemas/v1/tables.json"))["$defs"].PartNumber.maximum
@@ -157,4 +160,12 @@ resource "aws_sqs_queue" "work" {
 # The pipeline creates the tables in it.
 resource "aws_glue_catalog_database" "tables" {
   name = "siem"
+}
+
+# `add-source` gives it a value, which is therefore never in the state of OpenTofu.
+resource "aws_secretsmanager_secret" "test_credential" {
+  name        = "${local.secret_prefix}${local.test_credential}"
+  description = "With it, the system sends test logs to itself."
+  # Nobody else needs it, and the next installation with this name must not wait for the name.
+  recovery_window_in_days = 0
 }

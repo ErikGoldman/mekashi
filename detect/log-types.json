@@ -1,0 +1,26 @@
+{
+  "cloudtrail": {
+    "title": "AWS CloudTrail",
+    "about": "What people and programs do in an AWS account, over the console or the API",
+    "official_sites": ["docs.aws.amazon.com", "aws.amazon.com"]
+  },
+  "google_workspace": {
+    "title": "Google Workspace",
+    "about": "Logins, changes by admins, files in Drive and access of apps",
+    "official_sites": ["developers.google.com", "support.google.com", "workspace.google.com", "cloud.google.com"]
+  },
+  "syslog": {
+    "title": "Linux (syslog)",
+    "about": "Logins over SSH, sudo, users and services of Linux machines",
+    "official_sites": [
+      "github.com/openssh", "raw.githubusercontent.com/openssh", "man.openbsd.org", "man7.org", "www.sudo.ws",
+      "github.com/sudo-project", "github.com/shadow-maint", "github.com/linux-pam", "github.com/systemd",
+      "www.freedesktop.org", "www.rfc-editor.org", "datatracker.ietf.org"
+    ]
+  },
+  "mekashi_audit": {
+    "title": "Mekashi audit",
+    "about": "Who signed in to this system and who changed which setting",
+    "official_sites": []
+  }
+}

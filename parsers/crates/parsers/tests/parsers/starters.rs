@@ -1,4 +1,6 @@
-use parsers::{ParsedEvent, Parser, STARTER_PARSERS, StarterParser, install_starter_parsers};
+use parsers::{
+    ParsedEvent, Parser, STARTER_PARSERS, StarterParser, install_starter_parsers, sample_logs,
+};
 use serde_json::{Value, json};
 use siem_contracts::own_logs::is_own_source;
 use siem_contracts::{Event, RawObjectRef};
@@ -68,6 +70,110 @@ fn syslog_keeps_what_has_no_ocsf_attribute() {
     assert_eq!(ocsf["message"], "text");
     assert_eq!(unmapped["msg_id"], "ID1");
     assert_eq!(unmapped["ex@1"], json!({"key": "v"}));
+}
+
+fn from_program(program: &str, message: &str) -> Value {
+    let line = format!("<86>1 2026-01-15T10:00:00Z web {program} 7 - - {message}");
+    only_event("syslog", &line).1
+}
+
+/// Each is in the form of the source code of OpenSSH or rsyslog.
+#[test]
+fn syslog_knows_every_form_of_an_ssh_login() {
+    let failed = "Failed password for root from 192.0.2.7 port 22 ssh2";
+    let repeated = format!("message repeated 5 times: [ {failed}]");
+    for (program, message, status, user, ip, count) in [
+        ("sshd", failed, 2, json!("root"), "192.0.2.7", json!(null)),
+        (
+            "sshd-session",
+            failed,
+            2,
+            json!("root"),
+            "192.0.2.7",
+            json!(null),
+        ),
+        ("sshd", &repeated, 2, json!("root"), "192.0.2.7", json!(5)),
+        (
+            "sshd",
+            "Accepted publickey for alice from 2001:db8::7 port 22 ssh2: ED25519 SHA256:abc",
+            1,
+            json!("alice"),
+            "2001:db8::7",
+            json!(null),
+        ),
+        (
+            "sshd",
+            "Failed password for invalid user a b from 192.0.2.7 port 22 ssh2",
+            2,
+            json!("a b"),
+            "192.0.2.7",
+            json!(null),
+        ),
+        // Somebody who wants another address to be blamed.
+        (
+            "sshd",
+            "Failed password for invalid user x from 198.51.100.1 port 1 ssh2 from 192.0.2.7 port 22 ssh2",
+            2,
+            json!("x from 198.51.100.1 port 1 ssh2"),
+            "192.0.2.7",
+            json!(null),
+        ),
+    ] {
+        let ocsf = from_program(program, message);
+        assert_eq!(ocsf["class_uid"], 3002, "{message}");
+        assert_eq!(ocsf["status_id"], status, "{message}");
+        assert_eq!(ocsf["user"]["name"], user, "{message}");
+        assert_eq!(ocsf["src_endpoint"]["ip"], ip, "{message}");
+        assert_eq!(ocsf["count"], count, "{message}");
+    }
+    assert_eq!(from_program("app", failed)["class_uid"], 0);
+}
+
+/// Each is in the form of the source code of sudo.
+#[test]
+fn syslog_shows_who_used_sudo() {
+    let place = "TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/id -u";
+    for (message, status) in [
+        (format!("   alice : {place}"), 1),
+        (format!("   alice : user NOT in sudoers ; {place}"), 2),
+        (
+            format!("   alice : 3 incorrect password attempts ; {place}"),
+            2,
+        ),
+    ] {
+        let ocsf = from_program("sudo", &message);
+        assert_eq!(ocsf["type_uid"], 100_701, "{message}");
+        assert_eq!(ocsf["status_id"], status, "{message}");
+        assert_eq!(ocsf["actor"]["user"]["name"], "alice", "{message}");
+        assert_eq!(ocsf["process"]["cmd_line"], "/usr/bin/id -u", "{message}");
+    }
+    let session = "pam_unix(sudo:session): session opened for user root(uid=0) by alice(uid=1000)";
+    assert_eq!(from_program("sudo", session)["class_uid"], 0);
+}
+
+/// Each is in the form of the source code of shadow.
+#[test]
+fn syslog_shows_new_users_and_members_of_groups() {
+    let created = "new user: name=eve, UID=0, GID=0, home=/root, shell=/bin/bash, from=none";
+    let ocsf = from_program("useradd", created);
+    assert_eq!(ocsf["type_uid"], 300_101);
+    assert_eq!(ocsf["user"], json!({ "name": "eve", "uid": "0" }));
+    for (program, message, by) in [
+        ("usermod", "add 'eve' to group 'sudo'", json!(null)),
+        (
+            "gpasswd",
+            "user eve added by root to group sudo",
+            json!("root"),
+        ),
+    ] {
+        let ocsf = from_program(program, message);
+        assert_eq!(ocsf["type_uid"], 300_603, "{message}");
+        assert_eq!(ocsf["user"]["name"], "eve", "{message}");
+        assert_eq!(ocsf["group"]["name"], "sudo", "{message}");
+        assert_eq!(ocsf["actor"]["user"]["name"], by, "{message}");
+    }
+    let shadow = "add 'eve' to shadow group 'sudo'";
+    assert_eq!(from_program("usermod", shadow)["class_uid"], 0);
 }
 
 #[test]
@@ -162,6 +268,17 @@ fn an_audit_log_says_who_changed_what() {
     }
 }
 
+/// It must become an event whatever is in it. Otherwise AI would be asked for a better parser.
+#[test]
+fn a_test_log_is_always_one_event() {
+    for body in ["", "{}", "\u{0}"] {
+        let (time, ocsf, unmapped) = only_event("mekashi_test", body);
+        assert!(time.starts_with("2026-01-15"));
+        assert_eq!(ocsf["message"], "A test log");
+        assert_eq!(unmapped, json!({}));
+    }
+}
+
 #[test]
 fn an_audit_log_says_who_came_in() {
     for (kind, user, is_success, type_uid, message) in [
@@ -185,4 +302,24 @@ fn an_audit_log_says_who_came_in() {
         assert_eq!(ocsf["user"]["name"], user);
         assert_eq!(unmapped["provider"], "password");
     }
+}
+
+/// The rules of the system need these fields. A starter parser for another log format gets new logs here, and the events stay.
+#[test]
+fn starter_parsers_give_exactly_the_fields_of_the_samples() {
+    for starter in &STARTER_PARSERS {
+        let samples = sample_logs(&starter.source_id.parse().unwrap()).unwrap();
+        assert!(!samples.is_empty(), "{}", starter.source_id);
+        for sample in &samples {
+            let log = sample.text();
+            let events = parse(starter.source_id, &log).unwrap().into_iter();
+            let events = events.map(|event| {
+                let mut fields = serde_json::to_value(event.ocsf).unwrap();
+                fields["unmapped"] = Value::Object(event.unmapped);
+                fields
+            });
+            assert_eq!(events.collect::<Vec<_>>(), sample.events, "{log}");
+        }
+    }
+    assert!(sample_logs(&"unknown".parse().unwrap()).is_none());
 }

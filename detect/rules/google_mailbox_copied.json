@@ -1,0 +1,20 @@
+{
+  "rule_id": "google_mailbox_copied",
+  "rule_version": 1,
+  "title": "Someone copies the mail of a Google user",
+  "source_id": "google_workspace",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "metadata.log_name": "admin" } },
+      {
+        "any": [
+          { "fields": { "unmapped.name": "CREATE_EMAIL_MONITOR" } },
+          { "fields": { "unmapped.name": "REQUEST_MAILBOX_DUMP" } }
+        ]
+      }
+    ]
+  }
+}

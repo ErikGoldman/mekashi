@@ -2,9 +2,9 @@
   {
     "schema_version": 1,
     "trace_id": "3f2b54fbadbbeb231a63effc032f108a",
-    "signal_id": "f29b58011e7e3c7ff968f1acc5c72b459675b111888b2826614d894c7e2ff69c",
+    "signal_id": "ddf085389ec07a05dcafe50573f92bf394f2d5d27d08e657d0f42a58a86a6b6e",
     "rule_id": "aws_cloudtrail_stopped",
-    "rule_version": 1,
+    "rule_version": 2,
     "window": {
       "start": "2026-01-15T10:02:00.000Z",
       "end": "2026-01-15T10:03:00.000Z"

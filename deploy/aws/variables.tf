@@ -29,6 +29,11 @@ variable "certificate_arn" {
   type        = string
 }
 
+variable "host_name" {
+  description = "The name in the certificate, such as `logs.example.com`. The system sends test logs there too, so the name needs a CNAME record or an AAAA record, and not only an A record."
+  type        = string
+}
+
 variable "allowed_senders" {
   description = "The addresses that may send logs. Each sender needs a credential too."
   type        = list(string)

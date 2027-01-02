@@ -152,7 +152,8 @@ The protocol is in `ingest_trace/specs/Lib.antt`, and the promises are the theor
 
 It assumes that the queue keeps a message until it is finished, and that blob storage and the database keep
 what they confirmed. It does not promise that a message is ever finished. It also leaves out the deletion of
-raw files, because nothing marks a log as parsed yet. The chaos test fails if a raw file is deleted.
+raw files, which V33 is about. So nothing proves that a batcher gives no new status to a file that is deleted right then. The status stays for 35
+days after the deletion to prevent that, and `forced_orders.rs` in the chaos test forces that order.
 
 The Rust code is tested against the protocol, not proved, in the same way as for V20 below. The part between
 the queue and the parsers is also proved in the program that runs it (V22).
@@ -606,6 +607,11 @@ the last arrival with the limit of that sender. It decides exactly this:
 | A silence is kept until its signal was sent, even if logs arrive again | A crash at the wrong moment would lose it |
 | A sender that is not silent, or that is retired, gets no signal | False alarms |
 | It refuses a request only if the request is not valid, and the bytes of the reply say what it decided | A right decision could be read as another one |
+
+**"Now" is the time up to which the logs are known**, and not what the clock says. Logs that arrived later can still be on their
+way to the detector. Rust finds that time in the notes of each step, and it is the clock's if nothing is on its way. So "nothing
+arrived for as long as the limit" is about logs that the check can know, and "noticed" is a point in that time too. The
+proof holds for any `now`, also one that goes back. That Rust chooses the right one is tested, not proved.
 
 The first promise is about a sender that is not retired in between, and whose last arrival never moves back.
 Rust therefore reads the note before the last arrival. In the other order, two checks at once could tell of the same silence

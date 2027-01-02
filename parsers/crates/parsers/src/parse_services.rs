@@ -180,6 +180,7 @@ impl<'a> ParseServices<'a> {
             schema_version: version_1(),
             trace_id: reference.trace_id.clone(),
             source_id: reference.source_id.clone(),
+            newest_received_at: reference.newest_received_at.clone(),
             raw_object_id: reference.raw_object_id.clone(),
             raw_object_path: reference.path.clone(),
             table_part: reference.table_part,

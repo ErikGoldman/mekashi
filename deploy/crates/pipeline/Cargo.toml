@@ -19,6 +19,8 @@ ingest = { path = "../../../ingest/crates/ingest" }
 investigate = { path = "../../../investigate/crates/investigate" }
 model-gateway = { path = "../../../budget/crates/model-gateway" }
 parsers = { path = "../../../parsers/crates/parsers" }
+log-guide = { path = "../../../detect/crates/log-guide" }
+rule-writer = { path = "../../../detect/crates/rule-writer" }
 score = { path = "../../../score/crates/score" }
 siem-contracts = { path = "../../../contracts/crates/siem-contracts" }
 serde = { version = "1.0.230", features = ["derive"] }

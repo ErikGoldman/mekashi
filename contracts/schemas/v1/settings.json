@@ -332,7 +332,7 @@
     "ModelTask": {
       "description": "What a model call is for. Code names a task and never a model.",
       "type": "string",
-      "enum": ["parser_repair", "group_review", "investigate_simple", "investigate_complex", "draft_alert_payload", "parser_review"]
+      "enum": ["parser_repair", "group_review", "investigate_simple", "investigate_complex", "draft_alert_payload", "parser_review", "rule_writing", "log_examples"]
     },
     "ModelFeature": {
       "type": "string",

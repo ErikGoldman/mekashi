@@ -11,6 +11,7 @@
 
 mod alerting;
 mod detection;
+mod forced_orders;
 mod investigating;
 mod journal;
 mod judging;
@@ -64,8 +65,8 @@ use siem_contracts::testing::{
     MemorySecrets, MemoryWebhooks, Trouble, test_editor, unpack,
 };
 use siem_contracts::{
-    Event, Id, ParseFailure, PartsChange, SettingEditor, SnapshotId, SourceId, SourceScope,
-    TableName, TidyKind, TidyTask, Timestamp, kv_keys,
+    EnvelopeHeader, Event, Id, ParseFailure, PartsChange, SettingEditor, SnapshotId, SourceId,
+    SourceScope, TableName, TidyKind, TidyTask, Timestamp, kv_keys,
 };
 use storage::testing::MemoryTables;
 use storage::{ReplacedFileSweeper, RowWriter, SharedSearches, TableTurns};
@@ -219,58 +220,63 @@ impl World {
         }
     }
 
-    fn start(&self, role: Role, chaos: Arc<Chaos>) -> Process {
-        let seams = Seams {
-            kv: disturbed(&self.recorded(&self.kv), &chaos, role, "kv"),
-            counts: disturbed(&self.kv, &chaos, role, "counts"),
-            group_notes: disturbed(&self.kv, &chaos, role, "group notes"),
-            blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "blobs"),
+    /// What a process gets. Its calls are disturbed.
+    fn seams(&self, role: Role, chaos: &Arc<Chaos>) -> Seams {
+        Seams {
+            kv: disturbed(&self.recorded(&self.kv), chaos, role, "kv"),
+            counts: disturbed(&self.kv, chaos, role, "counts"),
+            group_notes: disturbed(&self.kv, chaos, role, "group notes"),
+            blobs: disturbed(&self.recorded(&self.blobs), chaos, role, "blobs"),
             clock: self.clock.clone(),
-            events: disturbed(&self.stored_events(), &chaos, role, "events"),
+            events: disturbed(&self.stored_events(), chaos, role, "events"),
             weak_signals: disturbed(
                 &Arc::new(WeakSignalsInMemory(self.tables.clone())),
-                &chaos,
+                chaos,
                 role,
                 "weak signals",
             ),
             volumes: disturbed(
                 &Arc::new(VolumesInMemory(self.tables.clone())),
-                &chaos,
+                chaos,
                 role,
                 "volumes",
             ),
             gaps: disturbed(
                 &Arc::new(GapsInMemory(self.clock.clone())),
-                &chaos,
+                chaos,
                 role,
                 "gaps",
             ),
             queries: disturbed(
                 &Arc::new(QueriesInTheLab::new(self.tables.clone())),
-                &chaos,
+                chaos,
                 role,
                 "queries",
             ),
-            tables: disturbed(&self.recorded(&self.tables), &chaos, role, "tables"),
+            tables: disturbed(&self.recorded(&self.tables), chaos, role, "tables"),
             table_turns: TableTurns::default(),
             rows: RowWriter {
                 files: TableFiles {
-                    blobs: disturbed(&self.recorded(&self.blobs), &chaos, role, "table files"),
+                    blobs: disturbed(&self.recorded(&self.blobs), chaos, role, "table files"),
                     root: "memory://".to_owned(),
                 },
                 clock: self.clock.clone(),
             },
             queues: self
                 .recorded_queues()
-                .map(|name, queue| disturbed(queue, &chaos, role, name) as Arc<dyn Queue>),
-            secrets: disturbed(&self.secrets, &chaos, role, "secrets"),
-            webhooks: disturbed(&self.webhooks, &chaos, role, "webhooks"),
-            model_providers: models_in_the_lab(self, &chaos),
-            programs: disturbed_programs(&chaos, role),
+                .map(|name, queue| disturbed(queue, chaos, role, name) as Arc<dyn Queue>),
+            secrets: disturbed(&self.secrets, chaos, role, "secrets"),
+            webhooks: disturbed(&self.webhooks, chaos, role, "webhooks"),
+            model_providers: models_in_the_lab(self, chaos),
+            programs: disturbed_programs(chaos, role),
             sandbox: parser_sandbox(env!("CARGO_BIN_EXE_local-pipeline").into()),
             starter_rules: chaos_rules(),
             wait_for_more: WAIT_FOR_MORE,
-        };
+        }
+    }
+
+    fn start(&self, role: Role, chaos: Arc<Chaos>) -> Process {
+        let seams = self.seams(role, &chaos);
         let program = match role {
             Role::Endpoint => Program::Endpoint(seams.endpoint()),
             Role::OwnLogSender => Program::OwnLogSender(seams.own_log_sender()),
@@ -334,10 +340,15 @@ impl World {
             })
         };
         Queues {
-            accepted: recorded(&self.queues.accepted, |j, body| j.logs.sent(body)),
+            accepted: recorded(&self.queues.accepted, |j, body| {
+                j.logs.sent(body);
+                j.on_the_way.sent(body);
+            }),
             announced: recorded(&self.queues.announced, |j, body| {
                 j.logs.file_announced(body);
-                j.raw_files.announced(body);
+                let file = j.raw_files.announced(body);
+                let part = file.reference.table_part;
+                j.on_the_way.announced(&file.record_ids(), part);
             }),
             parsed: self.queues.parsed.map(|_, queue| {
                 recorded(queue, |j, body| j.commits.of(part_of(body)).asked_for(body))
@@ -368,12 +379,12 @@ impl World {
     }
 }
 
-fn record_ids_in(raw_file: &[u8]) -> Vec<String> {
+fn headers_in(raw_file: &[u8]) -> Vec<EnvelopeHeader> {
     let framed = decompress(raw_file, &sha256(raw_file)).unwrap();
     let records = unpack(&framed).expect("a raw file is never damaged");
     records
         .iter()
-        .map(|record| record.envelope_header().unwrap().record_id.to_string())
+        .map(|record| record.envelope_header().unwrap())
         .collect()
 }
 
@@ -771,6 +782,7 @@ impl Run {
 
     /// All calls of the given processes are mixed with each other.
     async fn work_together(&mut self, processes: &mut [Process]) {
+        self.world.journal.on_the_way.next_round();
         let work: Vec<_> = processes
             .iter()
             .map(|process| {
@@ -929,7 +941,7 @@ impl Run {
             let Some(mut stored) = stored.remove(raw_object_id.as_str()) else {
                 continue;
             };
-            let mut records = file.record_ids;
+            let mut records = file.record_ids();
             stored.sort_unstable();
             records.sort_unstable();
             // Its raw file can go while a newer parser is on its way. The old failure then stays beside the event.
@@ -998,7 +1010,7 @@ impl Run {
         let mut counted_logs = HashSet::new();
         for file in self.world.journal.raw_files.all() {
             let raw_object_id = &file.reference.raw_object_id;
-            for record_id in file.record_ids {
+            for record_id in file.record_ids() {
                 for stage in STAGES {
                     if counted.contains(&(stage, raw_object_id))
                         || stage == "parse" && not_counted.contains(raw_object_id)

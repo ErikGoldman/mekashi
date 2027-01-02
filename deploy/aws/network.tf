@@ -6,18 +6,23 @@ data "aws_availability_zones" "available" {
 }
 
 resource "aws_vpc" "main" {
-  cidr_block           = "10.0.0.0/16"
-  enable_dns_hostnames = true
-  tags                 = { Name = var.name }
+  cidr_block = "10.0.0.0/16"
+  # Free. Without it, `watch` could not reach the load balancer as senders do, because nobody knows its IPv4 address before
+  # it starts.
+  assign_generated_ipv6_cidr_block = true
+  enable_dns_hostnames             = true
+  tags                             = { Name = var.name }
 }
 
 resource "aws_subnet" "public" {
   count = 2
 
-  vpc_id            = aws_vpc.main.id
-  cidr_block        = cidrsubnet(aws_vpc.main.cidr_block, 4, count.index)
-  availability_zone = data.aws_availability_zones.available.names[count.index]
-  tags              = { Name = "${var.name}-${count.index}" }
+  vpc_id                          = aws_vpc.main.id
+  cidr_block                      = cidrsubnet(aws_vpc.main.cidr_block, 4, count.index)
+  ipv6_cidr_block                 = cidrsubnet(aws_vpc.main.ipv6_cidr_block, 8, count.index)
+  assign_ipv6_address_on_creation = true
+  availability_zone               = data.aws_availability_zones.available.names[count.index]
+  tags                            = { Name = "${var.name}-${count.index}" }
 }
 
 resource "aws_internet_gateway" "main" {
@@ -30,6 +35,11 @@ resource "aws_route_table" "public" {
   route {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.main.id
+  }
+
+  route {
+    ipv6_cidr_block = "::/0"
+    gateway_id      = aws_internet_gateway.main.id
   }
 }
 
@@ -65,6 +75,15 @@ resource "aws_vpc_security_group_ingress_rule" "senders" {
   to_port           = 443
 }
 
+# Only the programs here have such an address.
+resource "aws_vpc_security_group_ingress_rule" "test_logs" {
+  security_group_id = aws_security_group.load_balancer.id
+  cidr_ipv6         = aws_vpc.main.ipv6_cidr_block
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+}
+
 resource "aws_vpc_security_group_egress_rule" "to_receivers" {
   security_group_id            = aws_security_group.load_balancer.id
   referenced_security_group_id = aws_security_group.program["receive"].id
@@ -86,6 +105,16 @@ resource "aws_vpc_security_group_egress_rule" "https" {
 
   security_group_id = aws_security_group.program[each.key].id
   cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+}
+
+resource "aws_vpc_security_group_egress_rule" "https_ipv6" {
+  for_each = local.services
+
+  security_group_id = aws_security_group.program[each.key].id
+  cidr_ipv6         = "::/0"
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443

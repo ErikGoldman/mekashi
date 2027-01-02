@@ -1,0 +1,38 @@
+{
+  "rule_id": "aws_firewall_opened",
+  "rule_version": 1,
+  "title": "Someone opened remote access to the whole internet",
+  "source_id": "cloudtrail",
+  "severity": "medium",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      {
+        "fields": { "status_id": 1, "api.service.name": "ec2.amazonaws.com", "api.operation": "AuthorizeSecurityGroupIngress" }
+      },
+      {
+        "one_item": {
+          "of": "unmapped.requestParameters.ipPermissions.items",
+          "is": {
+            "all": [
+              {
+                "any": [
+                  { "fields": { "ipRanges.items.cidrIp": "0.0.0.0/0" } },
+                  { "fields": { "ipv6Ranges.items.cidrIpv6": "::/0" } }
+                ]
+              },
+              {
+                "any": [
+                  { "fields": { "ipProtocol": "-1" } },
+                  { "fields": { "fromPort": 22 } },
+                  { "fields": { "fromPort": 3389 } }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

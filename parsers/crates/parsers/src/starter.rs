@@ -1,3 +1,5 @@
+use serde::Deserialize;
+use serde_json::Value;
 use siem_contracts::interfaces::Kv;
 use siem_contracts::{
     ActiveParser, ErrorKind, Id, NonEmptyText, Result, SchemaVersion, SourceId, kv_keys,
@@ -9,24 +11,58 @@ use crate::event_settings::AllEventSettings;
 pub struct StarterParser {
     pub source_id: &'static str,
     pub program: &'static str,
+    samples: &'static str,
 }
 
-pub const STARTER_PARSERS: [StarterParser; 4] = [
+/// A log and what rules see of its events.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SampleLog {
+    /// A text, or an object if the source sends JSON.
+    log: Value,
+    pub events: Vec<Value>,
+}
+
+impl SampleLog {
+    pub fn text(&self) -> String {
+        match &self.log {
+            Value::String(text) => text.clone(),
+            json => json.to_string(),
+        }
+    }
+}
+
+/// Logs that the starter parser of a source reads. None if the source has no such parser.
+pub fn sample_logs(source_id: &SourceId) -> Option<Vec<SampleLog>> {
+    let mut starters = STARTER_PARSERS.iter();
+    let starter = starters.find(|it| it.source_id == source_id.as_str())?;
+    Some(serde_json::from_str(starter.samples).expect("a test reads them"))
+}
+
+pub const STARTER_PARSERS: [StarterParser; 5] = [
     StarterParser {
         source_id: "cloudtrail",
         program: include_str!("../../../starter/cloudtrail.vrl"),
+        samples: include_str!("../../../starter/samples/cloudtrail.json"),
     },
     StarterParser {
         source_id: "google_workspace",
         program: include_str!("../../../starter/google_workspace.vrl"),
+        samples: include_str!("../../../starter/samples/google_workspace.json"),
     },
     StarterParser {
         source_id: "syslog",
         program: include_str!("../../../starter/syslog.vrl"),
+        samples: include_str!("../../../starter/samples/syslog.json"),
     },
     StarterParser {
         source_id: "mekashi_audit",
         program: include_str!("../../../starter/mekashi_audit.vrl"),
+        samples: include_str!("../../../starter/samples/mekashi_audit.json"),
+    },
+    StarterParser {
+        source_id: "mekashi_test",
+        program: include_str!("../../../starter/mekashi_test.vrl"),
+        samples: include_str!("../../../starter/samples/mekashi_test.json"),
     },
 ];
 

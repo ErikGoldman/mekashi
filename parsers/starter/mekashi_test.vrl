@@ -1,0 +1,14 @@
+# The system sends these logs to itself to see how long they take. See `test_log.rs` in `contracts/`.
+[{
+  "event_time": parse_timestamp!(.received_at, "%+"),
+  "ocsf": {
+    "category_uid": 0,
+    "class_uid": 0,
+    "activity_id": 0,
+    "type_uid": 0,
+    "severity_id": 1,
+    "metadata": { "version": "1.3.0", "product": { "name": "Mekashi", "vendor_name": "Mekashi" } },
+    "message": "A test log"
+  },
+  "unmapped": {}
+}]

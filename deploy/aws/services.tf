@@ -109,6 +109,12 @@ locals {
       takes  = [], sends = ["costs"]
       reads  = [], writes = [], deletes = [], tables = "none", secrets = []
     }
+    # Sends the test logs, and asks whether the endpoint is there. So it is there even if all others rest.
+    watch = {
+      stages = [], jobs = [], checks = {}, count = 1, most = null, cpu = 256, memory = 512
+      takes  = [], sends = []
+      reads  = [], writes = [], deletes = [], tables = "none", secrets = [local.test_credential]
+    }
   })
 
   # Each does for a later part of the tables what `store` does for the first one. They only run while there is so much work
@@ -152,7 +158,8 @@ locals {
     SIEM_COUNTS_TABLE                = aws_dynamodb_table.counts.name
     SIEM_QUEUE_PREFIX                = local.queue_prefix
     SIEM_MICROUSD_PER_MILLION_COUNTS = tostring(ceil(1000000 * var.dollars_per_million_database_changes))
-    SIEM_SECRET_PREFIX               = "${var.name}/"
+    SIEM_SECRET_PREFIX               = local.secret_prefix
+    SIEM_ADDRESS                     = "https://${var.host_name}"
     SIEM_LISTEN                      = "0.0.0.0:${local.receive_port}"
   }
 

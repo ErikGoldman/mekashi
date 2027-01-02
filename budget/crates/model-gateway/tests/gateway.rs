@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use siem_contracts::interfaces::{Budget, ModelGateway, Payment};
 use siem_contracts::testing::{ManualClock, MemoryKv, MemoryQueue, MemorySecrets, test_editor};
 use siem_contracts::{
-    ErrorKind, ModelOutcome, ModelRequest, ModelTask, RegisteredModel, Result, SettingEditor,
-    SpendContext,
+    ErrorKind, Microusd, ModelOutcome, ModelRequest, ModelTask, RegisteredModel, Result,
+    SettingEditor, SpendContext,
 };
 
 /// Gives the planned answers in order, and keeps what it was asked.
@@ -178,6 +178,7 @@ impl World {
 const USAGE: Usage = Usage {
     input_tokens: 1_000,
     output_tokens: 101,
+    searches: 0,
 };
 /// 1,000 tokens for a little more than 2 millionths of a dollar each, and 101 for 10. It is rounded up.
 const COST: u64 = 3_011;
@@ -188,6 +189,7 @@ fn object(value: Value) -> Map<String, Value> {
 
 fn ready() -> ProviderAnswer {
     ProviderAnswer::Output {
+        pages: Vec::new(),
         output: object(json!({ "ready": true })),
         usage: USAGE,
     }
@@ -195,6 +197,7 @@ fn ready() -> ProviderAnswer {
 
 fn answer(value: Value) -> ProviderAnswer {
     ProviderAnswer::Output {
+        pages: Vec::new(),
         output: object(value),
         usage: USAGE,
     }
@@ -557,4 +560,30 @@ async fn an_endpoint_without_encryption_is_refused() {
         let saved = save_model(&world.editor(), &model).await;
         assert_eq!(saved.is_ok(), is_fine, "{endpoint}");
     }
+}
+
+/// Searches cost money beside the tokens, and the model reads everything again after each step.
+#[tokio::test]
+async fn reading_the_web_is_paid_and_counts_for_the_limit() {
+    let world = World::with_two_models().await;
+    let mut request = question(ENOUGH);
+    let web = json!({ "max_searches": 2, "max_pages": 1, "max_tokens_of_a_page": 5_000 });
+    request.web = Some(serde_json::from_value(web).unwrap());
+    let usage = Usage {
+        searches: 2,
+        ..USAGE
+    };
+    world.plan([ProviderAnswer::Output {
+        output: object(json!({ "score": 7 })),
+        pages: Vec::new(),
+        usage,
+    }]);
+    let outcome = world.gateway.complete(&request).await.unwrap();
+    assert_eq!(completed(outcome).1, COST + 2 * 10_000);
+
+    // More than four readings of 25,000 tokens, which cost 200,000 at the least.
+    request.max_cost_microusd = Microusd(200_000);
+    let refused = world.gateway.complete(&request).await.unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::Permanent);
+    assert_eq!(world.asked().len(), 1);
 }

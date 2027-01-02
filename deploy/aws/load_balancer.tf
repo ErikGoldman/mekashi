@@ -1,6 +1,7 @@
 resource "aws_lb" "receive" {
   name                       = var.name
   load_balancer_type         = "application"
+  ip_address_type            = "dualstack"
   security_groups            = [aws_security_group.load_balancer.id]
   subnets                    = aws_subnet.public[*].id
   drop_invalid_header_fields = true

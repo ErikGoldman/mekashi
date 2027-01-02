@@ -1,0 +1,80 @@
+{
+  "names": [
+    {
+      "logsource": { "product": "linux" }
+    },
+    {
+      "logsource": { "product": "linux", "service": "syslog" }
+    },
+    {
+      "logsource": { "product": "linux", "service": "auth" },
+      "only": {
+        "any": [
+          {
+            "fields": { "unmapped.facility": 4 }
+          },
+          {
+            "fields": { "unmapped.facility": 10 }
+          }
+        ]
+      }
+    },
+    {
+      "logsource": { "product": "linux", "service": "sshd" },
+      "only": {
+        "any": [
+          {
+            "fields": { "unmapped.app_name": "sshd" }
+          },
+          {
+            "fields": { "unmapped.app_name": "sshd-session" }
+          }
+        ]
+      }
+    },
+    {
+      "logsource": { "product": "linux", "service": "sudo" },
+      "only": {
+        "fields": { "unmapped.app_name": "sudo" }
+      }
+    },
+    {
+      "logsource": { "product": "linux", "service": "cron" },
+      "only": {
+        "any": [
+          {
+            "fields": { "unmapped.app_name": "cron" }
+          },
+          {
+            "fields": { "unmapped.app_name": "CRON" }
+          },
+          {
+            "fields": { "unmapped.app_name": "crond" }
+          },
+          {
+            "fields": { "unmapped.app_name": "CROND" }
+          },
+          {
+            "fields": { "unmapped.app_name": "crontab" }
+          }
+        ]
+      }
+    }
+  ],
+  "source_id": "syslog",
+  "fields": {
+    "message": ["message"],
+    "command": ["process.cmd_line"],
+    "group": ["group.name"],
+    "hostname": ["device.hostname"],
+    "program": ["unmapped.app_name"],
+    "pid": ["unmapped.proc_id"],
+    "facility": ["unmapped.facility"],
+    "severity": ["unmapped.severity"],
+    "user": ["user.name", "actor.user.name"],
+    "src_ip": ["src_endpoint.ip"],
+    "src_port": ["src_endpoint.port"]
+  },
+  "words_in": ["message"],
+  "keeps_other_fields": false
+}

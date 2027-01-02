@@ -1,29 +1,24 @@
 //! When each sender was heard last. Whoever handles new logs notes it, so nobody has to look for it in the stored events.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::interfaces::{Kv, KvKey};
+use crate::noted_minutes::{NotedMinutes, end_of_minute};
 use crate::settings::{improve_record, read_record};
-use crate::{
-    Entity, ErrorKind, ExpectedSender, InterfaceError, Result, SourceId, Timestamp, kv_keys,
-};
-
-const MINUTE_MS: i64 = 60 * 1000;
+use crate::{Entity, ExpectedSender, Result, SourceId, Timestamp, kv_keys};
 
 /// Knows the end of the minute in which something arrived last. So a sender costs one write a minute, however much it
 /// sends, and nobody looks silent too early.
 pub struct LastArrivals {
     kv: Arc<dyn Kv>,
-    /// What this process knows to be noted. There is one for each sender.
-    noted: Mutex<HashMap<KvKey, Timestamp>>,
+    noted: NotedMinutes,
 }
 
 impl LastArrivals {
     pub fn new(kv: Arc<dyn Kv>) -> Self {
         Self {
             kv,
-            noted: Mutex::default(),
+            noted: NotedMinutes::default(),
         }
     }
 
@@ -36,8 +31,7 @@ impl LastArrivals {
     ) -> Result<()> {
         let key = kv_keys::last_arrival(source_id, entity);
         let arrival = end_of_minute(arrival)?;
-        let is_noted = |noted: &HashMap<_, _>| noted.get(&key).is_some_and(|it| *it >= arrival);
-        if is_noted(&self.noted.lock().expect("nobody panics with it")) {
+        if self.noted.have(&key, &arrival) {
             return Ok(());
         }
         let later = |known: Option<&Timestamp>| {
@@ -45,8 +39,7 @@ impl LastArrivals {
             is_later.then(|| (arrival.clone(), None))
         };
         improve_record(&*self.kv, &key, later).await?;
-        let mut noted = self.noted.lock().expect("nobody panics with it");
-        noted.insert(key, arrival);
+        self.noted.add(key, arrival);
         Ok(())
     }
 }
@@ -64,13 +57,6 @@ pub async fn last_arrivals(
     notes
         .map(|note| note.as_ref().map(read_record).transpose())
         .collect()
-}
-
-fn end_of_minute(time: &Timestamp) -> Result<Timestamp> {
-    let invalid = |error| InterfaceError::new(ErrorKind::Permanent, format!("{time:?}: {error}"));
-    let unix_ms = time.unix_ms().map_err(invalid)?;
-    let to_the_end = (-unix_ms).rem_euclid(MINUTE_MS);
-    Timestamp::from_unix_ms(unix_ms + to_the_end).map_err(invalid)
 }
 
 #[cfg(test)]

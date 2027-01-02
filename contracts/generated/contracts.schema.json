@@ -174,6 +174,8 @@
         "trace_id",
         "table",
         "table_part",
+        "source_id",
+        "newest_received_at",
         "raw_object_id",
         "snapshot_id",
         "event_files",
@@ -191,6 +193,13 @@
         },
         "table_part": {
           "$ref": "#/$defs/PartNumber"
+        },
+        "source_id": {
+          "$ref": "#/$defs/SourceId"
+        },
+        "newest_received_at": {
+          "description": "That of the raw object.",
+          "$ref": "#/$defs/Timestamp"
         },
         "raw_object_id": {
           "$ref": "#/$defs/Id"
@@ -1209,6 +1218,7 @@
             "outcome",
             "model_id",
             "output",
+            "pages",
             "cost_microusd"
           ],
           "properties": {
@@ -1223,6 +1233,13 @@
             "output": {
               "type": "object",
               "additionalProperties": true
+            },
+            "pages": {
+              "description": "All that were opened, also those that the model does not mention.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/WebPage"
+              }
             },
             "cost_microusd": {
               "$ref": "#/$defs/Microusd"
@@ -1304,6 +1321,10 @@
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "#/$defs/Microusd"
         },
+        "web": {
+          "description": "Without it, the model reads nothing from the web.",
+          "$ref": "#/$defs/WebReading"
+        },
         "not_by": {
           "description": "The model_id of a model that may not answer, because it wrote what this call reviews.",
           "$ref": "#/$defs/NonEmptyText"
@@ -1319,7 +1340,9 @@
         "investigate_simple",
         "investigate_complex",
         "draft_alert_payload",
-        "parser_review"
+        "parser_review",
+        "rule_writing",
+        "log_examples"
       ]
     },
     "NonEmptyText": {
@@ -1495,6 +1518,7 @@
         "schema_version",
         "trace_id",
         "source_id",
+        "newest_received_at",
         "raw_object_id",
         "raw_object_path",
         "table_part",
@@ -1515,6 +1539,10 @@
         },
         "source_id": {
           "$ref": "#/$defs/SourceId"
+        },
+        "newest_received_at": {
+          "description": "That of the raw object.",
+          "$ref": "#/$defs/Timestamp"
         },
         "raw_object_id": {
           "$ref": "#/$defs/Id"
@@ -1901,6 +1929,7 @@
         "raw_object_id",
         "path",
         "source_id",
+        "newest_received_at",
         "record_count",
         "sha256",
         "table_part"
@@ -1920,6 +1949,10 @@
         },
         "source_id": {
           "$ref": "#/$defs/SourceId"
+        },
+        "newest_received_at": {
+          "description": "When the newest envelope arrived. The time to live counts from here, and it says how far the logs of the source have come.",
+          "$ref": "#/$defs/Timestamp"
         },
         "record_count": {
           "type": "integer",
@@ -1945,7 +1978,6 @@
       "required": [
         "schema_version",
         "raw_object",
-        "newest_received_at",
         "record_states",
         "promotion_seq",
         "deletion_started"
@@ -1956,10 +1988,6 @@
         },
         "raw_object": {
           "$ref": "#/$defs/RawObjectRef"
-        },
-        "newest_received_at": {
-          "description": "The time to live counts from here.",
-          "$ref": "#/$defs/Timestamp"
         },
         "record_states": {
           "$ref": "#/$defs/RecordStates"
@@ -2850,6 +2878,48 @@
         "benign_expected",
         "undetermined"
       ]
+    },
+    "WebPage": {
+      "description": "A page that the provider opened, as it says and not as the model says.",
+      "type": "object",
+      "required": [
+        "url",
+        "title",
+        "text"
+      ],
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/NonEmptyText"
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "description": "Empty if the page is no text, such as a PDF.",
+          "type": "string"
+        }
+      }
+    },
+    "WebReading": {
+      "description": "The provider searches the web and opens pages for the model. What the model searches for leaves the system, so such a call must not hold logs.",
+      "type": "object",
+      "required": [
+        "max_searches",
+        "max_pages",
+        "max_tokens_of_a_page"
+      ],
+      "properties": {
+        "max_searches": {
+          "$ref": "#/$defs/TokenCount"
+        },
+        "max_pages": {
+          "$ref": "#/$defs/TokenCount"
+        },
+        "max_tokens_of_a_page": {
+          "description": "A longer page is cut off here.",
+          "$ref": "#/$defs/TokenCount"
+        }
+      }
     },
     "WindowHours": {
       "description": "Length of the window of event time that signals share. At most a year.",

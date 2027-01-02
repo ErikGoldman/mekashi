@@ -8,6 +8,7 @@ use siem_contracts::detected_files::DetectedFiles;
 use siem_contracts::interfaces::{
     BlobStore, Clock, Disposition, Handler, Kv, Message, Queue, RunningCounts,
 };
+use siem_contracts::progress::Progress;
 
 use crate::detect_services::DetectServices;
 use crate::look::read_committed;
@@ -45,6 +46,8 @@ pub struct Detector {
     pub stats: Arc<dyn Queue>,
     /// Read by the [`SilenceChecker`](crate::SilenceChecker).
     pub arrivals: WatchedArrivals,
+    /// Read by it too.
+    pub progress: Progress,
     /// Read by the [`LatenessChecker`](crate::LatenessChecker).
     pub gaps: NotedGaps,
     pub clock: Arc<dyn Clock>,

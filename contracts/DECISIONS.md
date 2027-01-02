@@ -158,6 +158,9 @@ Any stage puts an `Alert` on a queue. Console reads it and posts it to every ena
 
 ## Other choices
 
+- **`newest_received_at` is in the reference of a raw object**, and goes on with `ParsedBatch` and `BatchCommitted`. The detector notes with it how far it
+  is, also for a file without events. The status had it beside the reference before. It is required, so messages of an older version
+  cannot be read. Nothing is deployed yet.
 - **Timestamps** are text with exactly three decimals and a Z. Text order equals time order, and
   every service writes the same bytes. Finer precision survives only in the raw object.
 - **Scores** are whole numbers from 0 to 100. Proofs about them need no rounding, and a model's score

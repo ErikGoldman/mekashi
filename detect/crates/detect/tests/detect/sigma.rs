@@ -2,7 +2,7 @@ use detect::{NotImported, Rule, read_sigma_rule};
 use serde_json::{Value, json};
 use siem_contracts::Event;
 
-use crate::signals::golden_cloudtrail;
+use crate::signals::{golden_cloudtrail, golden_events};
 
 fn rule(detection: &str) -> String {
     let detection = detection.replace('\n', "\n  ");
@@ -318,6 +318,108 @@ fn a_rule_can_ask_for_a_field_to_be_missing() {
         let events = golden_cloudtrail();
         let found = events.iter().filter(|event| rule.is_completed_by(event));
         assert_eq!(found.count(), expected);
+    }
+}
+
+/// Which of the events a rule for these logs finds.
+fn finds(product: &str, service: &str, detection: &str, events: &[Event]) -> Vec<usize> {
+    let text = rule(detection)
+        .replace("product: aws", &format!("product: {product}"))
+        .replace("service: cloudtrail", &format!("service: {service}"));
+    let rule = read_sigma_rule(&text).unwrap_or_else(|error| panic!("{detection}: {error}"));
+    let found = events.iter().enumerate();
+    let found = found.filter(|(_, event)| rule.is_completed_by(event));
+    found.map(|(place, _)| place).collect()
+}
+
+/// Two logins, one of them failed, and a warning.
+#[test]
+fn a_rule_for_google_finds_what_it_describes() {
+    let events = golden_events("google_workspace");
+    for (detection, expected) in [
+        ("s:\n  eventName: login_failure\ncondition: s", vec![1]),
+        ("s:\n  eventName: login_*\ncondition: s", vec![0, 1]),
+        (
+            "s:\n  actor.email: bob@example.com\ncondition: s",
+            vec![0, 1, 2],
+        ),
+        ("s:\n  ipAddress: 192.0.2.44\ncondition: s", vec![0]),
+        (
+            "s:\n  parameters.login_type: google_password\ncondition: s",
+            vec![0, 1],
+        ),
+        // The value is there, but not under this name.
+        (
+            "s:\n  parameters.login_failure_type: google_password\ncondition: s",
+            vec![],
+        ),
+        (
+            "s:\n  parameters.login_challenge_method: security_key\ncondition: s",
+            vec![0],
+        ),
+        (
+            "s:\n  parameters.login_failure_type|exists: true\ncondition: s",
+            vec![1],
+        ),
+        (
+            "s:\n  parameters.login_failure_type: null\ncondition: s",
+            vec![0, 2],
+        ),
+    ] {
+        let found = |service| finds("gcp", service, detection, &events);
+        assert_eq!(found("google_workspace"), expected, "{detection}");
+        assert_eq!(found("google_workspace.login"), expected, "{detection}");
+        assert_eq!(found("google_workspace.admin"), [0; 0], "{detection}");
+    }
+}
+
+/// A line of cron, five failed logins and one that worked.
+#[test]
+fn a_rule_for_linux_finds_what_it_describes() {
+    let events = golden_events("syslog");
+    for (service, detection, expected) in [
+        (
+            "sshd",
+            "s:\n  message|startswith: Accepted\ncondition: s",
+            vec![6],
+        ),
+        (
+            "sshd",
+            "s:\n  user: deploy\n  src_port: 51007\ncondition: s",
+            vec![6],
+        ),
+        ("auth", "s: [accepted, hourly]\ncondition: s", vec![6]),
+        ("syslog", "s: [accepted, hourly]\ncondition: s", vec![0, 6]),
+        ("cron", "s: ['*']\ncondition: s", vec![0]),
+        ("sudo", "s: ['*']\ncondition: s", vec![]),
+        (
+            "syslog",
+            "s:\n  program: cron\ncondition: not s",
+            vec![1, 2, 3, 4, 5, 6],
+        ),
+    ] {
+        assert_eq!(
+            finds("linux", service, detection, &events),
+            expected,
+            "{detection}"
+        );
+    }
+}
+
+/// It would never find anything, and nobody would notice.
+#[test]
+fn a_field_that_these_logs_do_not_have_is_refused() {
+    for (product, service, field) in [
+        ("gcp", "google_workspace.admin", "eventService"),
+        ("gcp", "google_workspace", "new_value"),
+        ("gcp", "google_workspace", "parameters"),
+        ("linux", "syslog", "CommandLine"),
+    ] {
+        let text = rule(&format!("s:\n  {field}: x\ncondition: s"))
+            .replace("product: aws", &format!("product: {product}"))
+            .replace("service: cloudtrail", &format!("service: {service}"));
+        let error = read_sigma_rule(&text).expect_err(field).to_string();
+        assert!(error.ends_with(&format!("the field `{field}`")), "{error}");
     }
 }
 

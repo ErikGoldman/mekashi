@@ -1,0 +1,21 @@
+{
+  "rule_id": "linux_sudo_refused",
+  "rule_version": 1,
+  "title": "Someone without the right tried to act as root",
+  "source_id": "syslog",
+  "severity": "low",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "unmapped.app_name": "sudo", "status_id": 2 } },
+      {
+        "any": [
+          { "fields": { "message": { "like": "* : user NOT in sudoers ;*" } } },
+          { "fields": { "message": { "like": "* : user NOT authorized on host ;*" } } },
+          { "fields": { "message": { "like": "* : command not allowed ;*" } } }
+        ]
+      }
+    ]
+  }
+}

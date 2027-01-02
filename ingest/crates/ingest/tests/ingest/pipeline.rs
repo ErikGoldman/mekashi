@@ -11,6 +11,7 @@ use siem_contracts::decisions::{Batching, RecordState};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message};
 use siem_contracts::last_arrivals::LastArrivals;
+use siem_contracts::progress::Progress;
 use siem_contracts::raw_object::decompress;
 use siem_contracts::testing::{ManualClock, MemoryBlobStore, MemoryKv, MemoryQueue, unpack};
 use siem_contracts::{
@@ -70,6 +71,7 @@ impl Pipeline {
                 blobs: blobs.clone(),
                 queue: accepted.clone(),
                 clock: clock.clone(),
+                progress: Progress::new(kv.clone(), clock.clone()),
                 memory: UploadMemory::new(UPLOAD_MEMORY),
             }),
             batcher: batcher(&clock, &kv, &blobs, &announced, &counted),
@@ -185,6 +187,7 @@ fn batcher(
         announcements: announced.clone(),
         stats: counted.clone(),
         arrivals: LastArrivals::new(kv.clone()),
+        progress: Progress::new(kv.clone(), clock.clone()),
         parts: PartChoice::new(kv.clone(), clock.clone()),
         program: Arc::new(ProgramClient::<Batching>::of_stage(
             &built_programs(),

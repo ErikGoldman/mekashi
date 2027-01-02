@@ -12,6 +12,16 @@ pub struct SecretsManager {
     pub prefix: String,
 }
 
+impl SecretsManager {
+    /// Gives a value to a secret that exists already, such as one of an installation that has none yet.
+    pub async fn fill(&self, name: &str, value: &str) -> Result<()> {
+        let request = self.client.put_secret_value();
+        let request = request.secret_id(format!("{}{name}", self.prefix));
+        let filled = request.secret_string(value).send().await;
+        filled.map(|_| ()).map_err(interface_error)
+    }
+}
+
 #[async_trait]
 impl Secrets for SecretsManager {
     async fn get(&self, name: &str) -> Result<String> {

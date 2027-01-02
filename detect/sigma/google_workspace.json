@@ -1,0 +1,56 @@
+{
+  "names": [
+    {
+      "logsource": { "product": "gcp", "service": "google_workspace" }
+    },
+    {
+      "logsource": { "product": "gcp", "service": "google_workspace.admin" },
+      "only": {
+        "fields": { "metadata.log_name": "admin" }
+      }
+    },
+    {
+      "logsource": { "product": "gcp", "service": "google_workspace.drive" },
+      "only": {
+        "fields": { "metadata.log_name": "drive" }
+      }
+    },
+    {
+      "logsource": { "product": "gcp", "service": "google_workspace.login" },
+      "only": {
+        "fields": { "metadata.log_name": "login" }
+      }
+    },
+    {
+      "logsource": { "product": "gcp", "service": "google_workspace.token" },
+      "only": {
+        "fields": { "metadata.log_name": "token" }
+      }
+    },
+    {
+      "logsource": { "product": "gcp", "service": "google_workspace.user_accounts" },
+      "only": {
+        "fields": { "metadata.log_name": "user_accounts" }
+      }
+    }
+  ],
+  "source_id": "google_workspace",
+  "fields": {
+    "eventName": ["unmapped.name"],
+    "eventType": ["unmapped.type"],
+    "actor.email": ["user.name", "actor.user.name"],
+    "actor.profileId": ["user.uid", "actor.user.uid"],
+    "id.applicationName": ["metadata.log_name"],
+    "id.customerId": ["metadata.tenant_uid"],
+    "id.uniqueQualifier": ["metadata.uid"],
+    "ipAddress": ["src_endpoint.ip"]
+  },
+  "named_values": {
+    "parameters": {
+      "list": "unmapped.parameters",
+      "name": "name",
+      "values": ["value", "boolValue", "intValue", "multiValue", "multiIntValue"]
+    }
+  },
+  "keeps_other_fields": false
+}

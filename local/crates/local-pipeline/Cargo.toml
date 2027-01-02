@@ -25,6 +25,8 @@ serde_json = "1.0.157"
 model-gateway = { path = "../../../budget/crates/model-gateway" }
 pipeline = { path = "../../../deploy/crates/pipeline" }
 parsers = { path = "../../../parsers/crates/parsers" }
+log-guide = { path = "../../../detect/crates/log-guide" }
+rule-writer = { path = "../../../detect/crates/rule-writer" }
 score = { path = "../../../score/crates/score" }
 # "testing" can unpack a raw file for the page.
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }

@@ -8,6 +8,7 @@ mod fingerprint;
 mod give_up;
 mod group_fields;
 mod index_settings;
+mod log_reader;
 mod parse_services;
 mod parsed_object;
 mod promotion;
@@ -28,6 +29,7 @@ pub use index_settings::{
     FoundField, IndexSettingError, fields_of, index_field_settings, preview_index,
     save_index_fields, save_index_types,
 };
+pub use log_reader::LogReader;
 pub use promotion::{
     Candidate, CheckReport, ParserPromoter, PromotionError, PromotionReport, parser_tests,
     test_from_sample, versions,
@@ -41,5 +43,7 @@ pub use runtime::{MAX_EVENTS_PER_RECORD, ParsedEvent, Parser, TIME_LIMIT};
 pub use sandbox::{
     RecordResult, Sandbox, SandboxError, SandboxLimits, SandboxedParser, run_in_sandbox,
 };
-pub use starter::{STARTER_PARSERS, StarterParser, install_starter_parsers};
+pub use starter::{
+    STARTER_PARSERS, SampleLog, StarterParser, install_starter_parsers, sample_logs,
+};
 pub use worker::{CompiledParsers, ParseWorker};

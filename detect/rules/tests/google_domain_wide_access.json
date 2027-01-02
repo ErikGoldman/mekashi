@@ -1,0 +1,24 @@
+{
+  "finds": [
+    {
+      "about": "An app gets access to all mail",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "AUTHORIZE_API_CLIENT_ACCESS", "parameters": [{"name": "API_CLIENT_NAME", "value": "100000000000000000009"}, {"name": "API_SCOPES", "value": "https://mail.google.com/"}, {"name": "DOMAIN_NAME", "value": "example.com"}]}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "The access is taken away",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "REMOVE_API_CLIENT_ACCESS", "parameters": [{"name": "API_CLIENT_NAME", "value": "100000000000000000009"}]}}}
+      ]
+    },
+    {
+      "about": "One user lets an app in",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "token", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "authorize", "parameters": [{"name": "app_name", "value": "Calendar helper"}]}}}
+      ]
+    }
+  ]
+}

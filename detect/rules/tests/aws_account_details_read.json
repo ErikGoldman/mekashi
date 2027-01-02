@@ -1,0 +1,24 @@
+{
+  "finds": [
+    {
+      "about": "The whole list",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "GetAccountAuthorizationDetails", "service": {"name": "iam.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": null}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "AWS refused it",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "GetAccountAuthorizationDetails", "response": {"error": "AccessDenied"}, "service": {"name": "iam.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 600303, "unmapped": {"requestParameters": null}}}
+      ]
+    },
+    {
+      "about": "Only the users",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "ListUsers", "service": {"name": "iam.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": null}}}
+      ]
+    }
+  ]
+}

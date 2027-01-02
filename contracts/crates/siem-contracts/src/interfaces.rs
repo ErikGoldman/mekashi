@@ -286,12 +286,14 @@ pub trait Secrets: Send + Sync {
     async fn get(&self, name: &str) -> Result<String>;
 }
 
-/// Posts JSON to an address that a person chose.
+/// Posts JSON to an address that a person chose, or asks whether somebody is there.
 #[async_trait]
 pub trait Webhooks: Send + Sync {
     /// Succeeds only if the receiver accepted the body. After any error the receiver may still have it. No
     /// error names `url`, because whoever has the address can post to it.
     async fn post(&self, url: &str, authorization: Option<&str>, body: &Value) -> Result<()>;
+    /// Succeeds only if somebody is there and has no problem. It sends nothing.
+    async fn is_there(&self, url: &str) -> Result<()>;
 }
 
 pub trait Clock: Send + Sync {

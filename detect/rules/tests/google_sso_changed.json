@@ -1,0 +1,24 @@
+{
+  "finds": [
+    {
+      "about": "Another identity provider",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "CHANGE_SSO_SETTINGS", "parameters": [{"name": "DOMAIN_NAME", "value": "example.com"}]}}}
+      ]
+    },
+    {
+      "about": "Single sign-on is turned off",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "TOGGLE_SSO_ENABLED", "parameters": [{"name": "DOMAIN_NAME", "value": "example.com"}, {"name": "NEW_VALUE", "value": "false"}]}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "A setting of one user",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "admin", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "CHANGE_PASSWORD", "parameters": [{"name": "USER_EMAIL", "value": "bob@example.com"}]}}}
+      ]
+    }
+  ]
+}

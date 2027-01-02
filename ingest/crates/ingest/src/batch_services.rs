@@ -4,9 +4,11 @@ use async_trait::async_trait;
 use siem_contracts::decisions::{Batching, BatchingCall, BatchingReply, Services};
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::Message;
+use siem_contracts::progress::Step;
 use siem_contracts::raw_object::{
     self, RawObjectError, RawRecord, StoredObject, compress, decompress,
 };
+use siem_contracts::settings::find_record;
 use siem_contracts::{
     BlobPath, Envelope, EnvelopeBody, ErrorKind, Id, InterfaceError, RawObjectRef, RawObjectStatus,
     SchemaVersion, SourceId, Stage, StageStat, TimeWindow, Timestamp, TraceId, kv_keys,
@@ -39,6 +41,8 @@ struct SavedObject {
     reference: RawObjectRef,
     /// In the order of the object. There is at least one.
     logs: Vec<LoadedLog>,
+    /// Then its logs are in the table, and the sweeper also removes what this batcher has written.
+    is_deleted: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -144,12 +148,17 @@ impl<'a> BatchServices<'a> {
             raw_object_id,
             path,
             source_id: first.source_id.clone(),
+            newest_received_at: newest(&logs).clone(),
             record_count: logs.len() as u64,
             sha256: stored.sha256,
             table_part,
             is_replay: None,
         };
-        self.saved = Some(SavedObject { reference, logs });
+        self.saved = Some(SavedObject {
+            reference,
+            logs,
+            is_deleted: false,
+        });
         Ok(())
     }
 
@@ -177,31 +186,46 @@ impl<'a> BatchServices<'a> {
     }
 
     /// Leaves an existing status alone, because parsers may have updated it already.
-    async fn create_status(&self) -> Result<(), ServiceError> {
-        let SavedObject { reference, logs } = self.saved()?;
+    async fn create_status(&mut self) -> Result<(), ServiceError> {
+        let SavedObject { reference, .. } = self.saved()?;
         let key = kv_keys::raw_object_status(&reference.source_id, &reference.path);
-        let status = RawObjectStatus::all_waiting(reference.clone(), newest(logs).clone());
+        let status = RawObjectStatus::all_waiting(reference.clone());
         let created = self
             .batcher
             .kv
             .put_if_absent(&key, &to_json(&status), None)
             .await;
         match created {
-            Err(error) if error.kind == ErrorKind::Conflict => Ok(()),
+            Err(error) if error.kind == ErrorKind::Conflict => {
+                let known: Option<RawObjectStatus> = find_record(&*self.batcher.kv, &key).await?;
+                let saved = self.saved.as_mut().ok_or(ServiceError::Unknown)?;
+                saved.is_deleted = known.is_some_and(|it| it.deletion_started);
+                Ok(())
+            }
             created => Ok(created.map(|_| ())?),
         }
     }
 
+    /// Parsers were told of a deleted object before, because only then it can be deleted.
     async fn announce_file(&self) -> Result<(), ServiceError> {
+        if self.saved()?.is_deleted {
+            return Ok(());
+        }
         let message = to_json(&self.saved()?.reference);
         Ok(self.batcher.announcements.send(&message).await?)
     }
 
     async fn count_records(&self) -> Result<(), ServiceError> {
-        let SavedObject { reference, logs } = self.saved()?;
-        let arrivals = &self.batcher.arrivals;
-        let source_id = &reference.source_id;
-        arrivals.note(source_id, None, newest(logs)).await?;
+        let RawObjectRef {
+            source_id,
+            newest_received_at: newest,
+            table_part,
+            ..
+        } = &self.saved()?.reference;
+        self.batcher.arrivals.note(source_id, None, newest).await?;
+        // Afterwards, because whoever finds this note relies on the other one.
+        let step = Step::Bundled(*table_part);
+        self.batcher.progress.note(source_id, step, newest).await?;
         let message = to_json(&self.saved()?.stat());
         Ok(self.batcher.stats.send(&message).await?)
     }

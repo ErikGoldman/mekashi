@@ -27,6 +27,9 @@
 - **A failed answer and "not reviewed yet" have the same row** in the table if the score is the same. The page shows the newest reason.
 - **A case never splits.** A closed case opens again with each new signal, so a noisy entity comes back every day. A rule with
   too many false alarms has to be changed, because no verdict silences it.
+- **A closed case can lack the change "closed" in its history, in a very rare case.** The chaos test saw it once in 2,100 runs (`CHAOS_SEED=2035` at
+  commit 6b5de6a, `judging.rs`), and the seed alone does not repeat it. The likely reason: the key of a change has the time of the verdict and not its trace. So if
+  two people judge a case in the same millisecond, and a new signal opens it in between, the second "closed" counts as a copy of the first. The case itself is right.
 - **A verdict teaches nothing yet.** It is stored with the history, so that rules and models can be measured later.
 - **A signal that fails 20 times waits for a person.** One signal needs about 40 calls, so a long outage can cause that.
   Its group is still visible if it was counted.

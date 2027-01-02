@@ -1,5 +1,9 @@
 {
-  "logsource": { "product": "aws", "service": "cloudtrail" },
+  "names": [
+    {
+      "logsource": { "product": "aws", "service": "cloudtrail" }
+    }
+  ],
   "source_id": "cloudtrail",
   "fields": {
     "awsRegion": ["cloud.region"],
@@ -20,5 +24,6 @@
     "userIdentity.type": ["user.type", "actor.user.type"],
     "userIdentity.userName": ["user.name", "actor.user.name"]
   },
-  "not_kept": ["eventTime"]
+  "not_kept": ["eventTime"],
+  "keeps_other_fields": true
 }

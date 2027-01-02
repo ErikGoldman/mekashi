@@ -1,4 +1,4 @@
-//! Posts JSON over HTTP. It works the same on every cloud and on one machine.
+//! Posts JSON over HTTP, and asks whether a receiver is there. It works the same on every cloud and on one machine.
 
 use std::time::Duration;
 
@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use siem_contracts::interfaces::Webhooks;
 use siem_contracts::{ErrorKind, InterfaceError, Result, protected_address};
-use ureq::Agent;
-use ureq::http::{StatusCode, header};
+use ureq::http::{Response, StatusCode, header};
+use ureq::{Agent, Body};
 
 pub struct HttpWebhooks {
     agent: Agent,
@@ -40,12 +40,22 @@ impl Webhooks for HttpWebhooks {
             request = request.header(header::AUTHORIZATION, authorization);
         }
         let body = body.to_string();
-        let sent = tokio::task::spawn_blocking(move || request.send(body)).await;
-        match sent {
-            Ok(Ok(response)) => check_status(response.status()),
-            Ok(Err(error)) => Err(transport_error(&error)),
-            Err(_) => Err(retryable("the request was stopped")),
-        }
+        check_answer(move || request.send(body)).await
+    }
+
+    async fn is_there(&self, url: &str) -> Result<()> {
+        let request = self.agent.get(protected_address(url)?);
+        check_answer(move || request.call()).await
+    }
+}
+
+async fn check_answer(
+    ask: impl FnOnce() -> std::result::Result<Response<Body>, ureq::Error> + Send + 'static,
+) -> Result<()> {
+    match tokio::task::spawn_blocking(ask).await {
+        Ok(Ok(response)) => check_status(response.status()),
+        Ok(Err(error)) => Err(transport_error(&error)),
+        Err(_) => Err(retryable("the request was stopped")),
     }
 }
 

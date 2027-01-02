@@ -79,6 +79,10 @@ WHERE outdated.copies IS DISTINCT FROM listed.copies
 ORDER BY event_id LIMIT ?
 """
 
+# The system sends logs to itself to see how long they take. See `test_log.rs` in `contracts/`.
+# Every query leaves them out here, so they are in no search, no count and no report.
+_TEST_SOURCE = "mekashi_test"
+
 MEMORY_LIMIT = "2GB"
 # Each thread keeps a block of a file in memory. More threads were not faster.
 THREADS = 8
@@ -186,7 +190,10 @@ def _create_view(
     connection: duckdb.DuckDBPyConnection, view: str, table: Table, condition: str = "true"
 ) -> None:
     if table.files:
-        columns = ", ".join(f'"{name}"' for name, _ in table.columns)
+        names = [name for name, _ in table.columns]
+        if "source_id" in names:
+            condition += f" AND source_id IS DISTINCT FROM {quoted(_TEST_SOURCE)}"
+        columns = ", ".join(f'"{name}"' for name in names)
         rows = f"SELECT {columns} FROM {parquet(table.files)} WHERE {condition}"
     else:
         columns = ", ".join(f'NULL::{type_} AS "{name}"' for name, type_ in table.columns)

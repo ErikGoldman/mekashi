@@ -104,6 +104,7 @@ impl ModelGateway for Script {
 
 fn completed(next: Value, cost: u64) -> ModelOutcome {
     ModelOutcome::Completed {
+        pages: Vec::new(),
         model_id: "planned".parse().unwrap(),
         output: serde_json::from_value(json!({ "next": next })).unwrap(),
         cost_microusd: Microusd(cost),

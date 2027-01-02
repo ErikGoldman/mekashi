@@ -1,0 +1,36 @@
+{
+  "finds": [
+    {
+      "about": "With the short form",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketAcl", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"acl": [""], "bucketName": "reports", "x-amz-acl": ["public-read"]}}}}
+      ]
+    },
+    {
+      "about": "With a list of rights",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketAcl", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"AccessControlPolicy": {"AccessControlList": {"Grant": [{"Grantee": {"ID": "d25639", "xsi:type": "CanonicalUser"}, "Permission": "FULL_CONTROL"}, {"Grantee": {"URI": "http://acs.amazonaws.com/groups/global/AllUsers", "xsi:type": "Group"}, "Permission": "READ"}]}}, "acl": [""], "bucketName": "reports"}}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "AWS refused it",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketAcl", "response": {"error": "AccessDenied"}, "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 600303, "unmapped": {"requestParameters": {"bucketName": "reports", "x-amz-acl": ["public-read"]}}}}
+      ]
+    },
+    {
+      "about": "It is made private",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketAcl", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"bucketName": "reports", "x-amz-acl": ["private"]}}}}
+      ]
+    },
+    {
+      "about": "AWS may write its access logs there",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketAcl", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"AccessControlPolicy": {"AccessControlList": {"Grant": {"Grantee": {"URI": "http://acs.amazonaws.com/groups/s3/LogDelivery", "xsi:type": "Group"}, "Permission": "WRITE"}}}, "bucketName": "logs"}}}}
+      ]
+    }
+  ]
+}

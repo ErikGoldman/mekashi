@@ -5,6 +5,7 @@ use siem_contracts::batch::run_stage;
 use siem_contracts::decisions::{Batching, StageProgram};
 use siem_contracts::interfaces::{BlobStore, Disposition, Handler, Kv, Message, Queue};
 use siem_contracts::last_arrivals::LastArrivals;
+use siem_contracts::progress::Progress;
 use siem_contracts::raw_object::MAX_FRAMED_BYTES;
 use siem_contracts::{Envelope, EnvelopeBody, SourceId};
 
@@ -24,6 +25,7 @@ pub struct Batcher {
     /// Receives a [`StageStat`](siem_contracts::StageStat) for every raw object. Read by Storage.
     pub stats: Arc<dyn Queue>,
     pub arrivals: LastArrivals,
+    pub progress: Progress,
     pub parts: PartChoice,
     pub program: Arc<dyn StageProgram<Batching>>,
 }

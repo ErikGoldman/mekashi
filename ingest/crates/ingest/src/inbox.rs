@@ -13,10 +13,9 @@ use siem_contracts::decisions::{
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, KvKey, KvRecord};
 use siem_contracts::{BlobPath, ErrorKind, Id, InterfaceError, Timestamp};
 
-use crate::{DAY_MS, SweepReport};
+use crate::{DAY_MS, LONGER_THAN_ANY_MESSAGE_DAYS, SweepReport};
 
-/// Longer than any supported queue keeps a message. The longest is Pub/Sub, with 31 days.
-pub const KEEP_INBOX_DAYS: u32 = 35;
+pub const KEEP_INBOX_DAYS: u32 = LONGER_THAN_ANY_MESSAGE_DAYS;
 
 const FINISHED: &str = "ingest_inbox_finished";
 const PAGE_SIZE: usize = 500;

@@ -17,7 +17,7 @@ mod upload_memory;
 
 pub use batcher::Batcher;
 pub use endpoint::{Endpoint, MAX_BODY_BYTES, Rejection, Submission};
-pub use http::router;
+pub use http::{IS_RUNNING, router};
 pub use inbox::{InboxSweeper, KEEP_INBOX_DAYS, load as load_inbox_body};
 pub use own_log_sender::OwnLogSender;
 pub use part_choice::PartChoice;
@@ -40,3 +40,5 @@ pub struct SweepPreview {
 }
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Longer than any supported queue keeps a message. The longest is Pub/Sub, with 31 days.
+const LONGER_THAN_ANY_MESSAGE_DAYS: u32 = 35;

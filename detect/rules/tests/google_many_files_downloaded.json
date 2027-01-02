@@ -1,0 +1,31 @@
+{
+  "finds": [
+    {
+      "about": "200 files",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "drive", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "download", "parameters": [{"name": "doc_id", "value": "1abc"}, {"name": "doc_title", "value": "Plan"}], "type": "access"}}, "times": 200}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "199 are not enough",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "drive", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "download", "parameters": [{"name": "doc_id", "value": "1abc"}, {"name": "doc_title", "value": "Plan"}], "type": "access"}}, "times": 199}
+      ]
+    },
+    {
+      "about": "Two users share them",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "drive", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "download", "parameters": [{"name": "doc_id", "value": "1abc"}, {"name": "doc_title", "value": "Plan"}], "type": "access"}}, "times": 100},
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "bob@example.com", "name": "bob@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "drive", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "download", "parameters": [{"name": "doc_id", "value": "1abc"}], "type": "access"}}, "times": 100}
+      ]
+    },
+    {
+      "about": "The user only looks at them",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "drive", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "view", "parameters": [{"name": "doc_id", "value": "1abc"}], "type": "access"}}, "times": 200}
+      ]
+    }
+  ]
+}

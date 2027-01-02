@@ -1,0 +1,30 @@
+{
+  "finds": [
+    {
+      "about": "The protection is deleted",
+      "events": [
+        {"fields": {"activity_id": 4, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "DeleteBucketPublicAccessBlock", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600304, "unmapped": {"requestParameters": {"bucketName": "reports"}}}}
+      ]
+    },
+    {
+      "about": "One part of it is turned off",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketPublicAccessBlock", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"PublicAccessBlockConfiguration": {"BlockPublicAcls": true, "BlockPublicPolicy": false, "IgnorePublicAcls": true, "RestrictPublicBuckets": true}, "bucketName": "reports"}}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "AWS refused it",
+      "events": [
+        {"fields": {"activity_id": 4, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "DeleteBucketPublicAccessBlock", "response": {"error": "AccessDenied"}, "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 600304, "unmapped": {"requestParameters": {"bucketName": "reports"}}}}
+      ]
+    },
+    {
+      "about": "All of it is turned on",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "PutBucketPublicAccessBlock", "service": {"name": "s3.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"PublicAccessBlockConfiguration": {"BlockPublicAcls": true, "BlockPublicPolicy": true, "IgnorePublicAcls": true, "RestrictPublicBuckets": true}, "bucketName": "reports"}}}}
+      ]
+    }
+  ]
+}

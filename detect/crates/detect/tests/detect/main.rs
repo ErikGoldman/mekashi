@@ -3,11 +3,13 @@
 mod inventory;
 mod lateness;
 mod queries;
+mod rule_tests;
 mod rules;
 mod sigma;
 mod signals;
 mod silence;
 mod slow_attacks;
+mod starter_rules;
 mod volumes;
 
 use std::sync::Mutex;

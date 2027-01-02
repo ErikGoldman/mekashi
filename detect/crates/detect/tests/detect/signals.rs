@@ -19,6 +19,7 @@ use siem_contracts::interfaces::{
     BlobStore, Disposition, GroupCounts, Handler, Kv, KvKey, Message, RunningCounts,
 };
 use siem_contracts::last_arrivals::last_arrivals;
+use siem_contracts::progress::{Progress, progress_of};
 use siem_contracts::settings::save_record;
 use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::{
@@ -47,7 +48,16 @@ fn read<T: DeserializeOwned>(text: &str) -> Vec<T> {
 }
 
 pub fn golden_cloudtrail() -> Vec<Event> {
-    read(golden!("cloudtrail/events.json"))
+    golden_events("cloudtrail")
+}
+
+pub fn golden_events(source: &str) -> Vec<Event> {
+    read(match source {
+        "cloudtrail" => golden!("cloudtrail/events.json"),
+        "google_workspace" => golden!("google_workspace/events.json"),
+        "syslog" => golden!("syslog/events.json"),
+        _ => panic!("there are no golden events of {source}"),
+    })
 }
 
 pub fn detecting_program() -> Arc<ProgramClient<Detecting>> {
@@ -151,6 +161,7 @@ impl Detection {
             entity_rows: entity_rows.clone(),
             stats: stats.clone(),
             arrivals: WatchedArrivals::new(kv.clone(), clock.clone()),
+            progress: Progress::new(kv.clone(), clock.clone()),
             gaps: NotedGaps::new(kv.clone(), clock.clone()),
             clock: clock.clone(),
             program: detecting_program(),
@@ -227,6 +238,7 @@ impl Detection {
             "schema_version": 1,
             "trace_id": "0123456789abcdef0123456789abcdef",
             "table": "events", "table_part": 0,
+            "source_id": "syslog", "newest_received_at": NOW,
             "raw_object_id": raw_object_id,
             "snapshot_id": "7",
             "event_files": files.get(raw_object_id).cloned().unwrap_or_default(),
@@ -357,6 +369,59 @@ async fn only_the_machines_on_the_list_are_noted_with_their_arrival() {
     let arrivals = last_arrivals(&*detection.kv, &all).await.unwrap();
     let expected = "2026-01-16T08:31:00.000Z".parse().unwrap();
     assert_eq!(arrivals, [Some(expected), None, None]);
+}
+
+/// Otherwise somebody would rely on an arrival that is not there, and call the machine silent.
+#[tokio::test]
+async fn an_arrival_is_noted_before_the_progress_whatever_fails() {
+    let detection = Detection::new();
+    let mut event = login(0, "alice", true);
+    let entity: Entity =
+        serde_json::from_value(json!({ "type": "hostname", "value": "web-1" })).unwrap();
+    event.entities = vec![entity.clone()];
+    let sender = ExpectedSender {
+        schema_version: event.schema_version,
+        source_id: event.source_id.clone(),
+        entity: Some(entity),
+        silent_after_minutes: 60.try_into().unwrap(),
+        expected_since: NOW.parse().unwrap(),
+        is_retired: false,
+    };
+    let key = kv_keys::expected_sender(&sender.source_id, sender.entity.as_ref());
+    save_record(&*detection.kv, &key, &sender).await.unwrap();
+    let raw_object_id = event.raw_object_id.clone();
+    detection.commit(vec![event]).await;
+
+    let sources = [sender.source_id.clone()];
+    let senders = [sender];
+    for _ in 0..50 {
+        let faults = &detection.kv.faults;
+        faults.fail_next("kv.put_if_absent", ErrorKind::Retryable, FaultTiming::After);
+        let is_done = detection.detect(&raw_object_id).await.succeeded == ["m"];
+        let progress = progress_of(&*detection.kv, &sources).await.unwrap();
+        let arrivals = last_arrivals(&*detection.kv, &senders).await.unwrap();
+        assert!(progress[0].newest_detected().is_none() || arrivals[0].is_some());
+        if is_done {
+            return;
+        }
+    }
+    panic!("it was never finished");
+}
+
+/// A raw file whose logs no parser understood must not look as if it was still on its way.
+#[tokio::test]
+async fn the_detector_notes_how_far_it_is_also_without_events() {
+    let detection = Detection::new();
+    let source_id: SourceId = "syslog".parse().unwrap();
+    let newest_detected = async || {
+        let sources = [source_id.clone()];
+        let progress = progress_of(&*detection.kv, &sources).await.unwrap();
+        progress[0].newest_detected().map(|(log, _)| log.clone())
+    };
+    assert_eq!(newest_detected().await, None);
+    assert_eq!(detection.detect("nothing-parsed").await.succeeded, ["m"]);
+    let detected = newest_detected().await.unwrap();
+    assert_eq!(detected.received_at.as_str(), NOW);
 }
 
 #[test]

@@ -256,6 +256,8 @@ class ModelTask(StrEnum):
     investigate_complex = 'investigate_complex'
     draft_alert_payload = 'draft_alert_payload'
     parser_review = 'parser_review'
+    rule_writing = 'rule_writing'
+    log_examples = 'log_examples'
 
 
 type NonEmptyText = Annotated[str, Field(min_length=1)]
@@ -613,6 +615,32 @@ class VerdictLabel(StrEnum):
     undetermined = 'undetermined'
 
 
+class WebPage(ContractModel):
+    """
+    A page that the provider opened, as it says and not as the model says.
+    """
+
+    url: NonEmptyText
+    title: str
+    text: str
+    """
+    Empty if the page is no text, such as a PDF.
+    """
+
+
+class WebReading(ContractModel):
+    """
+    The provider searches the web and opens pages for the model. What the model searches for leaves the system, so such a call must not hold logs.
+    """
+
+    max_searches: TokenCount
+    max_pages: TokenCount
+    max_tokens_of_a_page: TokenCount
+    """
+    A longer page is cut off here.
+    """
+
+
 type WindowHours = Annotated[int, Field(ge=1, le=8760)]
 """
 Length of the window of event time that signals share. At most a year.
@@ -948,6 +976,10 @@ class ModelCompleted(ContractModel):
     What the provider calls the model that answered.
     """
     output: dict[str, Any]
+    pages: list[WebPage]
+    """
+    All that were opened, also those that the model does not mention.
+    """
     cost_microusd: Microusd
 
 
@@ -1035,6 +1067,10 @@ class ParsedBatch(ContractModel):
     schema_version: SchemaVersion
     trace_id: TraceId
     source_id: SourceId
+    newest_received_at: Timestamp
+    """
+    That of the raw object.
+    """
     raw_object_id: Id
     raw_object_path: BlobPath
     table_part: PartNumber
@@ -1091,6 +1127,10 @@ class RawObjectRef(ContractModel):
     raw_object_id: Id
     path: BlobPath
     source_id: SourceId
+    newest_received_at: Timestamp
+    """
+    When the newest envelope arrived. The time to live counts from here, and it says how far the logs of the source have come.
+    """
     record_count: Annotated[int, Field(ge=0)]
     sha256: Sha256
     """
@@ -1113,10 +1153,6 @@ class RawObjectStatus(ContractModel):
 
     schema_version: SchemaVersion
     raw_object: RawObjectRef
-    newest_received_at: Timestamp
-    """
-    The time to live counts from here.
-    """
     record_states: RecordStates
     promotion_seq: Annotated[int, Field(ge=0)]
     """
@@ -1360,6 +1396,11 @@ class BatchCommitted(ContractModel):
     trace_id: TraceId
     table: TableName
     table_part: PartNumber
+    source_id: SourceId
+    newest_received_at: Timestamp
+    """
+    That of the raw object.
+    """
     raw_object_id: Id
     snapshot_id: SnapshotId
     """
@@ -1454,6 +1495,10 @@ class ModelRequest(ContractModel):
     max_cost_microusd: Microusd
     """
     A call that could cost more is refused with a permanent error before it spends anything.
+    """
+    web: WebReading | None = None
+    """
+    Without it, the model reads nothing from the web.
     """
     not_by: NonEmptyText | None = None
     """

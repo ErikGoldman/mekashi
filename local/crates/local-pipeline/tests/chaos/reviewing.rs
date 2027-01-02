@@ -88,10 +88,12 @@ impl ModelInTheLab {
             None => (self.review(question, now), 1),
         };
         ProviderAnswer::Output {
+            pages: Vec::new(),
             output: serde_json::from_value(output).unwrap(),
             usage: Usage {
                 input_tokens: 0,
                 output_tokens,
+                searches: 0,
             },
         }
     }

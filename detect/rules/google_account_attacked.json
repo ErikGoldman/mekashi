@@ -1,0 +1,23 @@
+{
+  "rule_id": "google_account_attacked",
+  "rule_version": 1,
+  "title": "Google warns that someone attacked an account",
+  "source_id": "google_workspace",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "metadata.log_name": "login" } },
+      {
+        "any": [
+          { "fields": { "unmapped.name": "account_disabled_hijacked" } },
+          { "fields": { "unmapped.name": "account_disabled_password_leak" } },
+          { "fields": { "unmapped.name": "gov_attack_warning" } },
+          { "fields": { "unmapped.name": "suspicious_login_less_secure_app" } },
+          { "fields": { "unmapped.name": "suspicious_programmatic_login" } }
+        ]
+      }
+    ]
+  }
+}

@@ -30,8 +30,10 @@ map_values(lines) -> |line| {
     "device": { "hostname": fields.hostname }
   }
 
-  login, error = parse_regex(message, r'^(?P<result>Accepted|Failed) \S+ for (?:invalid user )?(?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+)')
-  if fields.appname == "sshd" && error == null {
+  # A newer OpenSSH logs in with a program of its own. rsyslog can write several equal messages as one. Whoever logs in
+  # chooses the name of the user, and it can look like an address, so only the last address counts.
+  login, error = parse_regex(message, r'^(?: ?message repeated (?P<count>\d+) times: \[ ?)?(?P<result>Accepted|Failed) \S+ for (?:invalid user )?(?P<user>.*) from (?P<ip>\S+) port (?P<port>\d+) ssh2')
+  if includes(["sshd", "sshd-session"], fields.appname) && error == null {
     ocsf.category_uid = 3
     ocsf.class_uid = 3002
     ocsf.activity_id = 1
@@ -39,6 +41,42 @@ map_values(lines) -> |line| {
     ocsf.status_id = if login.result == "Accepted" { 1 } else { 2 }
     ocsf.user = { "name": login.user }
     ocsf.src_endpoint = { "ip": login.ip, "port": to_int!(login.port) }
+    if login.count != null { ocsf.count = to_int!(login.count) }
+  }
+
+  command, error = parse_regex(message, r'^ *(?P<user>\S+) : (?:(?P<problem>[^=]+) ; )?(?:HOST|TTY|PWD|USER)=.*?(?:COMMAND=(?P<line>.*))?$')
+  if fields.appname == "sudo" && error == null {
+    ocsf.category_uid = 1
+    ocsf.class_uid = 1007
+    ocsf.activity_id = 1
+    ocsf.type_uid = 100701
+    ocsf.status_id = if is_empty(string(command.problem) ?? "") { 1 } else { 2 }
+    ocsf.actor = { "user": { "name": command.user } }
+    ocsf.process = { "cmd_line": command.line }
+  }
+
+  account, error = parse_regex(message, r'^new user: name=(?P<name>[^,]+), UID=(?P<uid>\d+),')
+  if fields.appname == "useradd" && error == null {
+    ocsf.category_uid = 3
+    ocsf.class_uid = 3001
+    ocsf.activity_id = 1
+    ocsf.type_uid = 300101
+    ocsf.user = { "name": account.name, "uid": account.uid }
+  }
+
+  # \x27 is a single quote.
+  member, error = parse_regex(message, r'^add \x27(?P<user>[^\x27]+)\x27 to group \x27(?P<group>[^\x27]+)\x27')
+  if error != null {
+    member, error = parse_regex(message, r'^user (?P<user>\S+) added by (?P<by>\S+) to group (?P<group>\S+)')
+  }
+  if includes(["useradd", "usermod", "gpasswd"], fields.appname) && error == null {
+    ocsf.category_uid = 3
+    ocsf.class_uid = 3006
+    ocsf.activity_id = 3
+    ocsf.type_uid = 300603
+    ocsf.user = { "name": member.user }
+    ocsf.group = { "name": member.group }
+    if member.by != null { ocsf.actor = { "user": { "name": member.by } } }
   }
 
   # What is left has no OCSF attribute here, and structured data is part of it.

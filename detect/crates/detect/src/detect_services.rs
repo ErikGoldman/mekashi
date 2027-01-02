@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use async_trait::async_trait;
 use siem_contracts::decisions::{Detecting, DetectingCall, DetectingReply, Services};
 use siem_contracts::interfaces::{KvKey, Message, Queue};
+use siem_contracts::progress::Step;
 use siem_contracts::{
     BatchCommitted, Id, InterfaceError, Sha256, Signal, Stage, StageStat, TimeWindow,
 };
@@ -118,11 +119,25 @@ impl<'a> DetectServices<'a> {
         let counter = GroupCounter(self.detector);
         counter.note_that_all_know(current.known_groups()).await?;
         self.detector.arrivals.note(&current.named.events).await?;
+        // Afterwards, because whoever finds this note relies on the arrivals.
+        self.note_progress(&current.named.committed).await?;
         self.detector.gaps.note(&current.named.events).await?;
         match current.stat() {
             Some(stat) => send(&*self.detector.stats, &stat).await,
             None => Ok(()),
         }
+    }
+
+    async fn note_progress(&self, committed: &BatchCommitted) -> Result<(), ServiceError> {
+        let BatchCommitted {
+            source_id,
+            newest_received_at,
+            table_part,
+            ..
+        } = committed;
+        let step = Step::Detected(*table_part);
+        let progress = &self.detector.progress;
+        Ok(progress.note(source_id, step, newest_received_at).await?)
     }
 
     fn current(&self) -> Result<&Current, ServiceError> {

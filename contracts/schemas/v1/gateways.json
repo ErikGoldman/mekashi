@@ -76,10 +76,31 @@
           "description": "A call that could cost more is refused with a permanent error before it spends anything.",
           "$ref": "gateways.json#/$defs/Microusd"
         },
+        "web": { "description": "Without it, the model reads nothing from the web.", "$ref": "gateways.json#/$defs/WebReading" },
         "not_by": {
           "description": "The model_id of a model that may not answer, because it wrote what this call reviews.",
           "$ref": "common.json#/$defs/NonEmptyText"
         }
+      }
+    },
+    "WebReading": {
+      "description": "The provider searches the web and opens pages for the model. What the model searches for leaves the system, so such a call must not hold logs.",
+      "type": "object",
+      "required": ["max_searches", "max_pages", "max_tokens_of_a_page"],
+      "properties": {
+        "max_searches": { "$ref": "gateways.json#/$defs/TokenCount" },
+        "max_pages": { "$ref": "gateways.json#/$defs/TokenCount" },
+        "max_tokens_of_a_page": { "description": "A longer page is cut off here.", "$ref": "gateways.json#/$defs/TokenCount" }
+      }
+    },
+    "WebPage": {
+      "description": "A page that the provider opened, as it says and not as the model says.",
+      "type": "object",
+      "required": ["url", "title", "text"],
+      "properties": {
+        "url": { "$ref": "common.json#/$defs/NonEmptyText" },
+        "title": { "type": "string" },
+        "text": { "description": "Empty if the page is no text, such as a PDF.", "type": "string" }
       }
     },
     "ModelOutcome": {
@@ -88,7 +109,7 @@
         {
           "title": "ModelCompleted",
           "type": "object",
-          "required": ["outcome", "model_id", "output", "cost_microusd"],
+          "required": ["outcome", "model_id", "output", "pages", "cost_microusd"],
           "properties": {
             "outcome": { "type": "string", "const": "completed" },
             "model_id": {
@@ -99,6 +120,7 @@
               "type": "object",
               "additionalProperties": true
             },
+            "pages": { "description": "All that were opened, also those that the model does not mention.", "type": "array", "items": { "$ref": "gateways.json#/$defs/WebPage" } },
             "cost_microusd": { "$ref": "gateways.json#/$defs/Microusd" }
           }
         },

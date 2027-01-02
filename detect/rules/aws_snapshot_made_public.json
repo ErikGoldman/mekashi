@@ -1,0 +1,44 @@
+{
+  "rule_id": "aws_snapshot_made_public",
+  "rule_version": 1,
+  "title": "Someone shared a copy of a disk or database with everybody",
+  "source_id": "cloudtrail",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "status_id": 1 } },
+      {
+        "any": [
+          {
+            "fields": {
+              "api.service.name": "ec2.amazonaws.com",
+              "api.operation": "ModifySnapshotAttribute",
+              "unmapped.requestParameters.createVolumePermission.add.items.group": "all"
+            }
+          },
+          {
+            "fields": {
+              "api.service.name": "ec2.amazonaws.com",
+              "api.operation": "ModifyImageAttribute",
+              "unmapped.requestParameters.launchPermission.add.items.group": "all"
+            }
+          },
+          {
+            "all": [
+              { "fields": { "api.service.name": "rds.amazonaws.com" } },
+              {
+                "any": [
+                  { "fields": { "api.operation": "ModifyDBSnapshotAttribute" } },
+                  { "fields": { "api.operation": "ModifyDBClusterSnapshotAttribute" } }
+                ]
+              },
+              { "fields": { "unmapped.requestParameters.valuesToAdd": "all" } }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

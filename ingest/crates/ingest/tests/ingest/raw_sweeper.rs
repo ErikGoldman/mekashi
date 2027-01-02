@@ -3,11 +3,11 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use ingest::{RawSweeper, SweepReport};
+use ingest::{KEEP_INBOX_DAYS, RawSweeper, SweepReport};
 use siem_contracts::decisions::{
     DecisionProgram, ProgramFailure, RawRetention, RetentionDecision, RetentionFacts,
 };
-use siem_contracts::interfaces::{BlobStore, Kv, KvKey};
+use siem_contracts::interfaces::{BlobStore, Kv, KvKey, Queue};
 use siem_contracts::own_logs::OwnSource;
 use siem_contracts::testing::{FakeDecisionProgram, FaultTiming, UnverifiedRetention};
 use siem_contracts::{
@@ -132,6 +132,12 @@ async fn a_finished_object_is_deleted_when_its_time_is_over_and_not_before() {
     pipeline.clock.advance_ms(1);
     assert_eq!(pipeline.sweep().await, ONE_DELETED);
     assert!(!pipeline.exists(&object).await);
+    assert_eq!(pipeline.sweep().await, NOTHING);
+
+    assert!(pipeline.status(&object).await.unwrap().deletion_started);
+    pipeline
+        .clock
+        .advance_ms(i64::from(KEEP_INBOX_DAYS) * DAY_MS);
     assert!(pipeline.status(&object).await.is_none());
     assert_eq!(pipeline.sweep().await, NOTHING);
 }
@@ -213,13 +219,9 @@ async fn an_interrupted_deletion_is_finished_by_the_next_run() {
             faults.fail_next(operation, ErrorKind::Retryable, timing);
 
             assert_eq!(pipeline.sweep().await, ONE_FAILED);
-            assert_eq!(
-                pipeline.sweep().await,
-                ONE_DELETED,
-                "{operation} {timing:?}"
-            );
+            assert_eq!(pipeline.sweep().await.failed, 0, "{operation} {timing:?}");
             assert!(!pipeline.exists(&object).await);
-            assert!(pipeline.status(&object).await.is_none());
+            assert!(pipeline.status(&object).await.unwrap().deletion_started);
         }
     }
 }
@@ -239,7 +241,28 @@ async fn a_started_deletion_is_finished_even_if_the_time_to_live_grows() {
     assert!(pipeline.status(&object).await.unwrap().deletion_started);
 
     pipeline.set_ttl(SourceScope::Global, RawTtl::Forever).await;
+    assert_eq!(pipeline.sweep().await.failed, 0);
+    assert!(!pipeline.exists(&object).await);
+}
+
+/// Its logs are in the table, so they must not wait for a parser again.
+#[tokio::test]
+async fn a_late_message_does_not_bring_a_deleted_object_back() {
+    let pipeline = Pipeline::new().await;
+    pipeline.send_until_accepted("syslog", "a", b"a log").await;
+    let message = pipeline.accepted.waiting_bodies().remove(0);
+    pipeline.run_batcher(10).await;
+    let object = pipeline.announcements().await.remove(0);
+    pipeline.set_states(&object, "p").await;
+    pipeline.set_ttl(SourceScope::Global, days(1)).await;
+    pipeline.clock.advance_ms(DAY_MS);
     assert_eq!(pipeline.sweep().await, ONE_DELETED);
+
+    pipeline.accepted.send(&message).await.unwrap();
+    pipeline.run_batcher(10).await;
+    assert_eq!(pipeline.announcements().await, []);
+    assert!(pipeline.status(&object).await.unwrap().deletion_started);
+    pipeline.sweep().await;
     assert!(!pipeline.exists(&object).await);
 }
 

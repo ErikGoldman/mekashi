@@ -12,14 +12,9 @@
 
 ## Known limits
 
-- **A raw file can stay behind forever, in a very rare case.** If a batcher stops after it announced a file, and its
-  message comes back only after the file passed its time to live and is being deleted, the batcher writes the file
-  again. If the sweeper removes the status in that moment, no status is left that would lead to it. Nothing is lost,
-  but the file is kept longer than it should be. A time to live is at least a day, and the message normally comes back
-  after a minute.
-  The same happens if the batcher brings a deleted file back and then stops before it announces it. The status stays, and says that its logs are
-  waiting, although their events are in the table. The chaos test saw this in 1 of 900 runs.
-
+- **A deletion that fails for 35 days in a row is not tried again**, because its status is gone then. The file stays. Each failed try is in the log.
+- **The endpoint writes a note once a minute for each source**, that logs of it are on their way. It does so while it stores the log, and the sender
+  gets the same answer if the note fails.
 - **The preview counts files and requests, not bytes**, because a status does not hold the size. It reads the status of every raw
   file, and more files can be old enough by the time that a person agrees.
 

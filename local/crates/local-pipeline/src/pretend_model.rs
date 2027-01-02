@@ -19,7 +19,7 @@ const REVIEWER_NAME: &str = "pretend-reviewer";
 const PRETEND_START_CHARACTERS: usize = 10;
 const CREDENTIAL: &str = "model-pretend-model-key";
 
-/// Answers from a fixed rule, so that a person can follow a review, an investigation and a parser repair without an
+/// Answers from a fixed rule, so that a person can follow a review, an investigation, a parser repair, the writing of a rule and the search for a log without an
 /// account and without paying. No task has it until a person assigns it, because it knows nothing about attacks.
 pub struct PretendModel;
 
@@ -29,9 +29,14 @@ impl ModelProvider for PretendModel {
         let usage = Usage {
             input_tokens: 0,
             output_tokens: 0,
+            searches: 0,
         };
         match answer(question) {
-            Some(output) => ProviderAnswer::Output { output, usage },
+            Some(output) => ProviderAnswer::Output {
+                output,
+                pages: Vec::new(),
+                usage,
+            },
             None => ProviderAnswer::NoOutput {
                 reason: "the pretend model does not know this task".to_owned(),
                 usage,
@@ -50,6 +55,10 @@ fn answer(question: &Question) -> Option<Map<String, Value>> {
         json!({ "next": next_step(&read(question)?) })
     } else if asks_for("answer") {
         json!({ "answer": repair(&read(question)?)? })
+    } else if asks_for("rule") {
+        json!({ "rule": rule(&read(question)?) })
+    } else if asks_for("example") {
+        json!({ "example": example(&read(question)?)? })
     } else if asks_for("review") {
         json!({ "review": review(&read(question)?) })
     } else {
@@ -197,6 +206,59 @@ fn review(data: &[UntrustedContent]) -> Value {
     }
 }
 
+const PRETEND_RULE: &str = "\
+title: Somebody changed who may use a storage bucket
+id: pretend-bucket-policy
+level: medium
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  change:
+    eventSource: s3.amazonaws.com
+    eventName: PutBucketPolicy
+  refused:
+    errorCode|exists: true
+  condition: change and not refused
+";
+
+/// Always the same one, whatever a person wishes.
+fn rule(data: &[UntrustedContent]) -> Value {
+    let is_for_aws = |entry: &UntrustedContent| {
+        *entry.label == *"the names for Sigma" && entry.content.contains("cloudtrail")
+    };
+    if !data.iter().any(is_for_aws) {
+        return json!({
+            "action": "give_up",
+            "reason": "Pretend answer: the pretend model knows only one rule, for AWS CloudTrail",
+        });
+    }
+    let example = |what: &str, error: Option<&str>| {
+        let log = json!({ "Records": [{
+            "eventVersion": "1.11", "eventID": "example", "eventTime": "2026-01-15T10:00:00Z",
+            "eventSource": "s3.amazonaws.com", "eventName": "PutBucketPolicy", "errorCode": error,
+            "awsRegion": "us-east-1", "sourceIPAddress": "192.0.2.7", "readOnly": false,
+            "userIdentity": { "type": "IAMUser", "userName": "alice" },
+            "requestParameters": { "bucketName": "example" },
+        }] });
+        json!({
+            "what": what,
+            "logs": [{ "log": log.to_string(), "times": 1 }],
+            "gives_signal": error.is_none(),
+        })
+    };
+    json!({
+        "action": "propose",
+        "sigma": PRETEND_RULE,
+        "explanation": "Pretend answer: this rule is always the same. It finds every change of a bucket policy.",
+        "misses": "Pretend answer: it does not look at what the policy allows.",
+        "examples": [
+            example("The policy of a bucket changes", None),
+            example("AWS refuses the change", Some("AccessDenied")),
+        ],
+    })
+}
+
 fn body_of(sample: &UntrustedContent) -> Option<&str> {
     Some(sample.content.split_once("\nbody:\n")?.1)
 }
@@ -251,4 +313,18 @@ fn pretend_model(name: &str, model_id: &str) -> RegisteredModel {
         // It runs in this process, so nothing leaves the machine.
         may_receive_log_content: true,
     }
+}
+
+/// The sample itself. It reads no web page, so nobody may trust it.
+fn example(data: &[UntrustedContent]) -> Option<Value> {
+    let sample = data
+        .iter()
+        .find(|entry| *entry.label == *"a log of this type")?;
+    Some(json!({
+        "action": "show",
+        "log": sample.content,
+        "telling_values": [],
+        "references": [],
+        "doubts": "Pretend answer: a pretend model reads no web page, so this is only a sample that it was shown",
+    }))
 }

@@ -1,0 +1,15 @@
+{
+  "rule_id": "linux_second_root_user",
+  "rule_version": 1,
+  "title": "Someone added a second root user to a Linux machine",
+  "source_id": "syslog",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "any": [
+      { "fields": { "unmapped.app_name": "useradd", "class_uid": 3001, "activity_id": 1, "user.uid": "0" } },
+      { "fields": { "unmapped.app_name": "usermod", "message": { "like": "change user '*' UID from '*' to '0'" } } }
+    ]
+  }
+}

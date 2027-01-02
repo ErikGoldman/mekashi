@@ -47,7 +47,11 @@ cases and alerts.
 - **Sudden changes in volume:** it shows which source suddenly sent far fewer or far more logs than usual. You can make
   up a past for a source to see one at once.
 - **Slow attacks:** it shows who did something small again and again for days or weeks.
-- **Rules:** you can add your own in the Sigma format, also ones that count events, try them on the last day, and switch any rule off.
+- **Rules:** you can add your own in the Sigma format for AWS, Google Workspace and Linux, also ones that count events, try them on the last day, and switch any rule off.
+  Each rule can have tests: parsed events that must give a signal and some that must give none, also for what has never happened.
+  Beside the rule you see every type of log with its fields. AI can find an example log on the web, and the page says whether an official page confirms it or it is a guess.
+  You can also say in your own words what you want to find. AI writes the rule with example logs, the real parser and detector check them, and
+  you decide whether to save it.
 - **Parsers:** you can change how a source is read, go back to an older version, and read old logs again. If logs cannot
   be read, it says why, and an AI model can repair the parser. A second one reviews the repair, and you choose how sure it must be before a parser
   goes live without you.

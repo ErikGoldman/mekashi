@@ -197,6 +197,11 @@ impl<T: Webhooks> Webhooks for Faulty<T> {
         let work = self.inner.post(url, authorization, body);
         self.faults.around("webhooks.post", work).await
     }
+
+    async fn is_there(&self, url: &str) -> Result<()> {
+        let work = self.inner.is_there(url);
+        self.faults.around("webhooks.is_there", work).await
+    }
 }
 
 #[async_trait]

@@ -40,4 +40,9 @@ impl Webhooks for MemoryWebhooks {
         };
         self.faults.around("webhooks.post", work).await
     }
+
+    async fn is_there(&self, _: &str) -> Result<()> {
+        let work = async { Ok(()) };
+        self.faults.around("webhooks.is_there", work).await
+    }
 }

@@ -3,6 +3,7 @@
 pub mod changed_formats;
 pub mod corpus;
 pub mod evaluation;
+pub mod rule_wishes;
 pub mod seeded_incidents;
 pub mod weak_groups;
 pub mod world;

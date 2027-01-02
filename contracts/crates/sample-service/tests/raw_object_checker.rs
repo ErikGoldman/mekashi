@@ -16,6 +16,7 @@ struct Fixture {
 /// Stores `stored` and queues a reference that promises `promised`.
 async fn fixture(stored: &[u8], promised: &[u8]) -> Fixture {
     let raw_object = RawObjectRef {
+        newest_received_at: "2026-01-15T10:00:00.000Z".parse().unwrap(),
         schema_version: SchemaVersion::try_from(1).unwrap(),
         trace_id: TraceId::try_from("0".repeat(32)).unwrap(),
         raw_object_id: Id::try_from("raw-1").unwrap(),

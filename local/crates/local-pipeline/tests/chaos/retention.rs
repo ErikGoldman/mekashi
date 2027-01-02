@@ -9,7 +9,7 @@ use siem_contracts::interfaces::{BlobStore, Clock, Kv};
 use siem_contracts::settings::find_record;
 use siem_contracts::table_parts::TablePart;
 use siem_contracts::testing::test_editor;
-use siem_contracts::{Event, Id, RawObjectRef, RawObjectStatus, TableName, kv_keys};
+use siem_contracts::{Event, Id, RawObjectRef, RawObjectStatus, TableName, TraceId, kv_keys};
 
 use crate::World;
 use crate::journal::RawFile;
@@ -18,31 +18,26 @@ use crate::journal::RawFile;
 /// that is not in the table. Here everything has come to an end, so the notes say exactly what the table has,
 /// and which logs a person gave up.
 pub async fn check_retention(world: &World, events: &[Event]) {
-    let mut stored: HashMap<&Id, HashSet<&str>> = HashMap::new();
-    for event in events {
-        let record_ids = stored.entry(&event.raw_object_id).or_default();
-        record_ids.insert(&event.record_id);
-    }
+    // A log that is sent again keeps its record ID, and can be in the same file. Only the first may have come in time.
+    let stored: HashSet<(&Id, &TraceId)> = events
+        .iter()
+        .map(|event| (&event.raw_object_id, &event.trace_id))
+        .collect();
     for file in world.journal.raw_files.all() {
         let path = &file.reference.path;
-        let has_events = |record_id: &String| {
-            let record_ids = stored.get(&file.reference.raw_object_id);
-            record_ids.is_some_and(|it| it.contains(record_id.as_str()))
-        };
         let may_be_given_up = |index| world.journal.raw_files.may_be_given_up(path, index);
         let was_deleted = world.journal.raw_files.was_ever_deleted(path);
-        // A late message brought it back, and Ingest then stopped before it told anybody. Its events are from before the deletion.
-        let is_forgotten = was_deleted && !file.is_deleted && !file.is_announced;
         let is_there = world.blobs.get(path).await.is_ok();
         assert_eq!(is_there, !file.is_deleted, "{path:?}");
         let status = status_of(world, &file).await;
         let noted = status.map_or_else(Vec::new, |status| status.record_states.states());
-        for (index, record_id) in file.record_ids.iter().enumerate() {
+        for (index, header) in file.headers.iter().enumerate() {
+            let has_events = stored.contains(&(&file.reference.raw_object_id, &header.trace_id));
             let is_right = match noted.get(index) {
-                None => was_deleted && (has_events(record_id) || may_be_given_up(index)),
+                None => was_deleted && (has_events || may_be_given_up(index)),
                 Some(RecordState::Discarded) => may_be_given_up(index),
-                Some(RecordState::Parsed) => has_events(record_id),
-                Some(RecordState::Pending) => !has_events(record_id) || is_forgotten,
+                Some(RecordState::Parsed) => has_events,
+                Some(RecordState::Pending) => !has_events,
             };
             assert!(is_right, "{path:?} {index}: {noted:?}");
         }
@@ -97,8 +92,8 @@ fn stored_failures(world: &World) -> HashMap<String, u64> {
     newest.collect()
 }
 
-/// None if the file is deleted, and also if a late message brought it back while its status was not. `check_retention` makes
-/// sure that the table has its logs then.
+/// None if the file was deleted so long ago that no message about it can come any more. `check_retention` makes sure that the
+/// table has its logs then.
 pub async fn status_of(world: &World, file: &RawFile) -> Option<RawObjectStatus> {
     let key = kv_keys::raw_object_status(&file.reference.source_id, &file.reference.path);
     find_record(&*world.kv, &key).await.unwrap()

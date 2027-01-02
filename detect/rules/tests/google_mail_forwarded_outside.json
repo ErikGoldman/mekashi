@@ -1,0 +1,18 @@
+{
+  "finds": [
+    {
+      "about": "All mail goes to an outside address",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "user_accounts", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "email_forwarding_out_of_domain", "parameters": [{"name": "email_forwarding_destination_address", "value": "alice@example.net"}], "type": "email_forwarding_change"}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "The user changes the password",
+      "events": [
+        {"fields": {"activity_id": 0, "actor": {"user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}, "category_uid": 0, "class_uid": 0, "metadata": {"log_name": "user_accounts", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "type_uid": 0, "unmapped": {"name": "password_edit", "type": "password_change"}}}
+      ]
+    }
+  ]
+}

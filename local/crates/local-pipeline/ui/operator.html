@@ -27,6 +27,7 @@
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th { text-align: left; font-weight: 500; color: var(--quiet); }
   th, td { padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: top; }
+  td.bad { color: var(--bad); }
   td.text { white-space: normal; overflow-wrap: anywhere; min-width: 240px; }
 </style>
 </head>
@@ -38,6 +39,13 @@
     <span id="problem" role="alert"></span>
     <a href="/">Back to the pipeline</a>
   </header>
+  <section class="card" aria-label="Test logs">
+    <p class="quiet">The system sends a log to itself once a minute while others send some. Otherwise it only looks whether the endpoint is there.</p>
+    <table id="test">
+      <thead><tr><th>Endpoint</th><th>Worked last (UTC)</th><th>Last log arrived (UTC)</th><th>From endpoint to detector</th><th>Of that, into a raw file</th><th>On its way for</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
   <section class="card" aria-label="Alarms">
     <p class="quiet" id="none" hidden>No alarm since the start.</p>
     <table id="alarms" hidden>
@@ -63,11 +71,34 @@ function row({ last_at, first_at, times, component, fields: { message, ...detail
   return made;
 }
 
-async function refresh() {
-  const response = await fetch("/api/alarms");
+const TOO_LONG_MS = 10 * 60 * 1000;
+const duration = (ms) => ms == null ? "" : `${(ms / 1000).toFixed(1)} s`;
+const howLong = (ms) => cell(duration(ms), ms > TOO_LONG_MS ? "bad" : "");
+
+function showTest({ state: { entrance, did_last_try_fail, waiting_since, last_trip }, now }) {
+  const made = document.createElement("tr");
+  const isKnown = entrance || did_last_try_fail;
+  made.append(
+    cell(did_last_try_fail ? "does not answer" : isKnown ? "answers" : "not tested yet", did_last_try_fail ? "bad" : ""),
+    cell(entrance ? shortTime(entrance.seen_open_at) : ""),
+    cell(last_trip ? shortTime(last_trip.arrived_at) : ""),
+    howLong(last_trip?.total_ms),
+    cell(duration(last_trip?.bundling_ms)),
+    howLong(waiting_since && new Date(now) - new Date(waiting_since)));
+  byId("test").tBodies[0].replaceChildren(made);
+}
+
+async function ask(path) {
+  const response = await fetch(path);
   if (response.status === 401) location.assign("/sign-in");
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);
+  return answer;
+}
+
+async function refresh() {
+  showTest(await ask("/api/test-log"));
+  const answer = await ask("/api/alarms");
   byId("alarms").tBodies[0].replaceChildren(...answer.map(row));
   byId("alarms").hidden = answer.length === 0;
   byId("none").hidden = answer.length > 0;

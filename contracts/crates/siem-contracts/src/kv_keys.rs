@@ -4,6 +4,7 @@ use std::num::NonZeroU64;
 
 use crate::identity::sha256;
 use crate::interfaces::KvKey;
+use crate::progress::Step;
 use crate::table_parts::TablePart;
 use crate::{
     BlobPath, BudgetScope, Entity, EntityType, EntityTypeScope, Id, ModelTask, NonEmptyText,
@@ -43,6 +44,31 @@ pub fn expected_sender(source_id: &SourceId, entity: Option<&Entity>) -> KvKey {
 /// The time at which the sender was heard last, as JSON. See [`last_arrivals`](crate::last_arrivals).
 pub fn last_arrival(source_id: &SourceId, entity: Option<&Entity>) -> KvKey {
     of_sender("last_arrival", source_id, entity)
+}
+
+/// Holds how far the endpoint is with each source, each as JSON. The endpoint may write nothing else.
+pub const NEWEST_RECEIVED: &str = "newest_received";
+
+/// See [`progress`](crate::progress).
+pub fn progress(source_id: &SourceId, step: Step) -> KvKey {
+    let of_part = |step, part| (step, format!("{}/{}", source_id.as_str(), u64::from(part)));
+    let (partition, sort) = match step {
+        Step::Received => (NEWEST_RECEIVED, source_id.to_string()),
+        Step::Bundled(part) => of_part("newest_bundled", part),
+        Step::Detected(part) => of_part("newest_detected", part),
+    };
+    KvKey {
+        partition: partition.into(),
+        sort,
+    }
+}
+
+/// See [`TestState`](crate::test_log::TestState).
+pub fn test_state() -> KvKey {
+    KvKey {
+        partition: "test_log".into(),
+        sort: "state".into(),
+    }
 }
 
 /// See [`DetectedFiles`](crate::detected_files::DetectedFiles). Each has a partition of its own, because there can be thousands a

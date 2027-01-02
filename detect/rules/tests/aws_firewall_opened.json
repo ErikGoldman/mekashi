@@ -1,0 +1,36 @@
+{
+  "finds": [
+    {
+      "about": "SSH",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "AuthorizeSecurityGroupIngress", "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"groupId": "sg-0123456789abcdef0", "ipPermissions": {"items": [{"fromPort": 22, "ipProtocol": "tcp", "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}, "toPort": 22}]}}}}}
+      ]
+    },
+    {
+      "about": "Everything, with IPv6",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "AuthorizeSecurityGroupIngress", "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"groupId": "sg-0123456789abcdef0", "ipPermissions": {"items": [{"ipProtocol": "-1", "ipv6Ranges": {"items": [{"cidrIpv6": "::/0"}]}}]}}}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "AWS refused it",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "AuthorizeSecurityGroupIngress", "response": {"error": "Client.UnauthorizedOperation"}, "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 2, "type_uid": 600303, "unmapped": {"requestParameters": {"groupId": "sg-0123456789abcdef0", "ipPermissions": {"items": [{"fromPort": 22, "ipProtocol": "tcp", "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}, "toPort": 22}]}}}}}
+      ]
+    },
+    {
+      "about": "A web server",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "AuthorizeSecurityGroupIngress", "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"groupId": "sg-0123456789abcdef0", "ipPermissions": {"items": [{"fromPort": 443, "ipProtocol": "tcp", "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}, "toPort": 443}]}}}}}
+      ]
+    },
+    {
+      "about": "The web is for everybody, but SSH only for one network",
+      "events": [
+        {"fields": {"activity_id": 3, "actor": {"user": {"account": {"uid": "111122223333"}, "credential_uid": "AKIAIOSFODNN7EXAMPLE", "name": "alice", "type": "IAMUser", "uid": "AIDAEXAMPLE", "uid_alt": "arn:aws:iam::111122223333:user/alice"}}, "api": {"operation": "AuthorizeSecurityGroupIngress", "service": {"name": "ec2.amazonaws.com"}}, "category_uid": 6, "class_uid": 6003, "cloud": {"provider": "AWS", "region": "us-east-1"}, "metadata": {"log_version": "1.11", "product": {"name": "CloudTrail", "vendor_name": "AWS"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 600303, "unmapped": {"requestParameters": {"groupId": "sg-0123456789abcdef0", "ipPermissions": {"items": [{"fromPort": 443, "ipProtocol": "tcp", "ipRanges": {"items": [{"cidrIp": "0.0.0.0/0"}]}, "toPort": 443}, {"fromPort": 22, "ipProtocol": "tcp", "ipRanges": {"items": [{"cidrIp": "198.51.100.0/24"}]}, "toPort": 22}]}}}}}
+      ]
+    }
+  ]
+}

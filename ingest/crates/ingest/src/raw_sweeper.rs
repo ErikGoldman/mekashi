@@ -12,7 +12,7 @@ use siem_contracts::{
     SourceScope, Timestamp, kv_keys,
 };
 
-use crate::{SweepPreview, SweepReport};
+use crate::{DAY_MS, LONGER_THAN_ANY_MESSAGE_DAYS, SweepPreview, SweepReport};
 
 const PAGE_SIZE: usize = 100;
 
@@ -72,8 +72,7 @@ impl RawSweeper {
                 .await?;
             for record in &found.records {
                 match self.sweep_object(record, ttl_days).await {
-                    Ok(RetentionDecision::Delete) => report.deleted += 1,
-                    Ok(RetentionDecision::Keep) => {}
+                    Ok(is_deleted) => report.deleted += u64::from(is_deleted),
                     Err(error) => {
                         tracing::warn!(%error, path = record.key.sort, "a raw object was not swept");
                         report.failed += 1;
@@ -132,22 +131,23 @@ impl RawSweeper {
         }
     }
 
+    /// Returns whether this was the sweep that deleted the object.
     async fn sweep_object(
         &self,
         record: &KvRecord,
         ttl_days: Option<u32>,
-    ) -> Result<RetentionDecision, SweepError> {
+    ) -> Result<bool, SweepError> {
         let status: RawObjectStatus = parse(record)?;
         if status.deletion_started {
-            self.finish_deletion(record, &status, &record.version)
-                .await?;
-            return Ok(RetentionDecision::Delete);
+            // The last sweep can have stopped in between, and a late message can have brought the object back.
+            self.blobs.delete(&status.raw_object.path).await?;
+            return Ok(false);
         }
         let decision = self.decide(&status, ttl_days).await?;
         if decision == RetentionDecision::Delete {
-            self.start_deletion(record, status).await?;
+            self.delete(record, status).await?;
         }
-        Ok(decision)
+        Ok(decision == RetentionDecision::Delete)
     }
 
     async fn decide(
@@ -158,7 +158,7 @@ impl RawSweeper {
         let now = self.clock.now();
         let facts = RetentionFacts {
             now: unix_ms(&now),
-            written_at: unix_ms(&status.newest_received_at),
+            written_at: unix_ms(&status.raw_object.newest_received_at),
             ttl_days,
             record_count: status.raw_object.record_count,
             records: status.record_states.states(),
@@ -168,34 +168,31 @@ impl RawSweeper {
 
     /// Announces the deletion in the status first. If a parser changed the status since it was read,
     /// for example because a replay failed, the write conflicts and the object stays.
-    async fn start_deletion(
+    ///
+    /// The status stays for as long as a message about the object can come. Otherwise a late one would give the object a new
+    /// status, in which its logs wait for ever.
+    async fn delete(
         &self,
         record: &KvRecord,
         mut status: RawObjectStatus,
     ) -> Result<(), SweepError> {
         status.deletion_started = true;
         let value = serde_json::to_string(&status).expect("a status is valid JSON");
-        let version = self
-            .kv
-            .compare_and_set(&record.key, &record.version, &value, None)
+        let forgotten_at = self.after_any_message();
+        self.kv
+            .compare_and_set(&record.key, &record.version, &value, Some(&forgotten_at))
             .await?;
-        self.finish_deletion(record, &status, &version).await
+        Ok(self.blobs.delete(&status.raw_object.path).await?)
     }
 
-    /// Removes the status last, so that a failure in between is tried again.
-    async fn finish_deletion(
-        &self,
-        record: &KvRecord,
-        status: &RawObjectStatus,
-        version: &str,
-    ) -> Result<(), SweepError> {
-        self.blobs.delete(&status.raw_object.path).await?;
-        let value = serde_json::to_string(status).expect("a status is valid JSON");
-        let already_over = self.clock.now();
-        self.kv
-            .compare_and_set(&record.key, version, &value, Some(&already_over))
-            .await?;
-        Ok(())
+    fn after_any_message(&self) -> Timestamp {
+        let now = self
+            .clock
+            .now()
+            .unix_ms()
+            .expect("the clock gives real days");
+        let end = now + i64::from(LONGER_THAN_ANY_MESSAGE_DAYS) * DAY_MS;
+        Timestamp::from_unix_ms(end).expect("a four-digit year")
     }
 }
 

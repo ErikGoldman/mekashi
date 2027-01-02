@@ -309,6 +309,8 @@ message! {
         /// The only one that sees no log content.
         DraftAlertPayload,
         ParserReview,
+        RuleWriting,
+        LogExamples,
     }
 }
 

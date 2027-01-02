@@ -8,7 +8,7 @@ use siem_contracts::decisions::{
     StageProgram,
 };
 use siem_contracts::interfaces::Clock;
-use siem_contracts::{Event, InterfaceError, Sha256, TimeWindow};
+use siem_contracts::{Event, InterfaceError, Sha256, SourceId, TimeWindow};
 
 use crate::candidates::{Candidate, candidates_among};
 use crate::findings::{earlier, new_trace_id};
@@ -54,17 +54,28 @@ pub enum TrialError {
 
 impl RuleTrials {
     pub async fn run(&self, sigma: &str) -> Result<Trial, TrialError> {
-        let rule = read_sigma_rule(sigma)?;
+        let source_id = read_sigma_rule(sigma)?.source_id;
+        let events = self.events_of_the_last_day(&source_id).await?;
+        self.run_on(sigma, &events).await
+    }
+
+    pub async fn events_of_the_last_day(
+        &self,
+        source_id: &SourceId,
+    ) -> Result<Vec<Event>, InterfaceError> {
         let now = self.clock.now();
         let window = TimeWindow {
             start: earlier(&now, DAY_MS)?,
             end: now,
         };
-        let events = self
-            .events
-            .in_window(&rule.source_id, &window, &new_trace_id())
-            .await?;
-        let mut examples = self.completing_events(&rule, &events).await?;
+        let trace_id = new_trace_id();
+        self.events.in_window(source_id, &window, &trace_id).await
+    }
+
+    /// As if these were all events of the last 24 hours.
+    pub async fn run_on(&self, sigma: &str, events: &[Event]) -> Result<Trial, TrialError> {
+        let rule = read_sigma_rule(sigma)?;
+        let mut examples = self.matches_among(&rule, events).await?;
         let matches = examples.len();
         examples.sort_by(|a, b| b.event_time.cmp(&a.event_time));
         examples.truncate(MAX_EXAMPLES);
@@ -77,7 +88,8 @@ impl RuleTrials {
         })
     }
 
-    async fn completing_events(
+    /// The events that complete a match. They need not be stored.
+    pub async fn matches_among(
         &self,
         rule: &Rule,
         events: &[Event],

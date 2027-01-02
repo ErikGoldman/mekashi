@@ -1,0 +1,18 @@
+{
+  "finds": [
+    {
+      "about": "Google warns",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 0, "type_uid": 300201, "unmapped": {"name": "suspicious_login", "parameters": [{"name": "affected_email_address", "value": "alice@example.com"}], "type": "account_warning"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "An ordinary login",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 1, "type_uid": 300201, "unmapped": {"name": "login_success", "parameters": [{"boolValue": false, "name": "is_suspicious"}], "type": "login"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}}
+      ]
+    }
+  ]
+}

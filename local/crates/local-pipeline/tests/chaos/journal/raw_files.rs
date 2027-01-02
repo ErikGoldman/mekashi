@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use siem_contracts::{BlobPath, RawObjectRef};
+use siem_contracts::{BlobPath, EnvelopeHeader, RawObjectRef};
 
 /// Every raw file that there ever was, because the sweeper deletes some during a run.
 #[derive(Default)]
@@ -10,7 +10,7 @@ pub struct RawFileJournal(Mutex<State>);
 #[derive(Default)]
 struct State {
     /// A record can be in a file twice.
-    record_ids: BTreeMap<BlobPath, Vec<String>>,
+    headers: BTreeMap<BlobPath, Vec<EnvelopeHeader>>,
     files: BTreeMap<BlobPath, RawFile>,
     /// Also those that came back.
     ever_deleted: BTreeSet<BlobPath>,
@@ -20,26 +20,38 @@ struct State {
 #[derive(Clone)]
 pub struct RawFile {
     pub reference: RawObjectRef,
-    pub record_ids: Vec<String>,
+    /// Of its records, in their order.
+    pub headers: Vec<EnvelopeHeader>,
     /// If Ingest stops before that, the logs are in another file too.
     pub is_announced: bool,
     pub is_deleted: bool,
 }
 
+impl RawFile {
+    pub fn record_ids(&self) -> Vec<String> {
+        record_ids(&self.headers)
+    }
+}
+
+pub fn record_ids(headers: &[EnvelopeHeader]) -> Vec<String> {
+    let record_ids = headers.iter().map(|header| header.record_id.to_string());
+    record_ids.collect()
+}
+
 impl RawFileJournal {
     /// A message that comes back after the deletion brings the file back, until the next sweep.
-    pub fn saved(&self, path: &BlobPath, record_ids: Vec<String>) {
+    pub fn saved(&self, path: &BlobPath, headers: Vec<EnvelopeHeader>) {
         let mut state = self.0.lock().unwrap();
         if let Some(file) = state.files.get_mut(path) {
             file.is_deleted = false;
         }
-        state.record_ids.insert(path.clone(), record_ids);
+        state.headers.insert(path.clone(), headers);
     }
 
     pub fn noted(&self, reference: RawObjectRef) {
         let mut state = self.0.lock().unwrap();
         let file = RawFile {
-            record_ids: state.record_ids[&reference.path].clone(),
+            headers: state.headers[&reference.path].clone(),
             is_announced: false,
             is_deleted: false,
             reference,
@@ -47,12 +59,13 @@ impl RawFileJournal {
         state.files.insert(file.reference.path.clone(), file);
     }
 
-    pub fn announced(&self, raw_object: &str) {
+    pub fn announced(&self, raw_object: &str) -> RawFile {
         let reference: RawObjectRef = serde_json::from_str(raw_object).unwrap();
         let mut state = self.0.lock().unwrap();
         let file = state.files.get_mut(&reference.path);
-        file.expect("only files with a status are announced")
-            .is_announced = true;
+        let file = file.expect("only files with a status are announced");
+        file.is_announced = true;
+        file.clone()
     }
 
     pub fn deleted(&self, path: &BlobPath) {
@@ -83,7 +96,7 @@ impl RawFileJournal {
         let state = self.0.lock().unwrap();
         let given_up = state.given_up.iter();
         given_up
-            .map(|(path, index)| state.record_ids[path][*index].clone())
+            .map(|(path, index)| state.headers[path][*index].record_id.to_string())
             .collect()
     }
 

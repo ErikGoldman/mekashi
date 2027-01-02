@@ -14,10 +14,12 @@ use detect::{
 use iceberg_tables::{TablePlace, TablePrograms, TableStore};
 use ingest::{Batcher, Endpoint, InboxSweeper, OwnLogSender, PartChoice, RawSweeper, UploadMemory};
 use investigate::{CASE_LIMIT, CaseIntake, Investigator};
+use log_guide::LogGuide;
 use model_gateway::{ModelProvider, RegisteredModels};
 use parsers::{
     CompiledParsers, ParseWorker, ParserPromoter, ParserRepairer, RecordMarker, Sandbox,
 };
+use rule_writer::RuleWriter;
 use score::{CaseOpener, CaseStatuses, GroupReviewer, INVESTIGATE_AT, Scorer, VerdictRecorder};
 use siem_contracts::decisions::{
     Alerting, Batching, CaseStatusRule, Committing, DecisionProgram, Detecting, InboxCleanup,
@@ -30,6 +32,7 @@ use siem_contracts::interfaces::{
     BlobStore, Clock, Kv, QueryEngine, Queue, RunningCounts, Secrets, Webhooks,
 };
 use siem_contracts::last_arrivals::LastArrivals;
+use siem_contracts::progress::Progress;
 use siem_contracts::table_parts::{PartNumber, PerPart, name_of_part};
 use siem_contracts::{
     CaseHistory, CostLogEntry, GroupReview, Signal, SignalEntity, StageStat, SystemClock,
@@ -285,8 +288,13 @@ impl Seams {
             blobs: self.blobs.clone(),
             queue: self.queues.accepted.clone(),
             clock: self.clock.clone(),
+            progress: self.progress(),
             memory: UploadMemory::default(),
         }
+    }
+
+    fn progress(&self) -> Progress {
+        Progress::new(self.kv.clone(), self.clock.clone())
     }
 
     pub fn batcher(&self) -> Batcher {
@@ -296,6 +304,7 @@ impl Seams {
             announcements: self.queues.announced.clone(),
             stats: self.queues.stats.clone(),
             arrivals: LastArrivals::new(self.kv.clone()),
+            progress: self.progress(),
             parts: PartChoice::new(self.kv.clone(), self.clock.clone()),
             program: self.programs.batcher.clone(),
         }
@@ -411,6 +420,24 @@ impl Seams {
         }
     }
 
+    pub fn rule_writer(&self) -> RuleWriter {
+        RuleWriter {
+            models: Arc::new(self.models()),
+            rules: self.rule_book(),
+            trials: self.rule_trials(),
+            sandbox: self.sandbox.clone(),
+        }
+    }
+
+    pub fn log_guide(&self) -> LogGuide {
+        LogGuide {
+            kv: self.kv.clone(),
+            models: Arc::new(self.models()),
+            trials: self.rule_trials(),
+            sandbox: self.sandbox.clone(),
+        }
+    }
+
     pub fn detector(&self) -> Detector {
         Detector {
             table_files: self.rows.files.blobs.clone(),
@@ -425,6 +452,7 @@ impl Seams {
             entity_rows: self.queues.entity_rows.clone(),
             stats: self.queues.stats.clone(),
             arrivals: WatchedArrivals::new(self.kv.clone(), self.clock.clone()),
+            progress: self.progress(),
             gaps: NotedGaps::new(self.kv.clone(), self.clock.clone()),
             clock: self.clock.clone(),
             program: self.programs.detector.clone(),

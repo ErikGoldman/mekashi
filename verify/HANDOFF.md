@@ -12,6 +12,7 @@ only with requests, like a sender or a person.
   stand-in model that does whatever the logs say. It dismisses every group, runs forbidden queries, writes a report without
   evidence, and proposes a parser that drops logs. None of it has an effect: all mandatory alerts arrive as the rule says, each
   log is an event or a recorded failure, and no parser, rule or file changes. This runs in `make check`.
+- **34 wishes for detection rules** show how well a model writes them, see `evaluations/README.md`. They are a draft.
 - **50 incidents with a known root cause** show how well a model investigates, see `evaluations/README.md`. They are a draft.
 - **300 groups of weak signals** show how well a model reviews groups, see `evaluations/README.md`. The labels are a draft.
 - **202 changed log formats** show how well a model repairs parsers, see `evaluations/README.md`. `make check` tries 24 of them

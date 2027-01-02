@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use detect::{RuleBook, RuleError, RuleTrials, Trial, starter_rules};
+use detect::{
+    RuleBook, RuleError, RuleTest, RuleTests, RuleTrials, TestEvent, Trial, starter_rules,
+};
 use serde_json::json;
 use siem_contracts::identity::sha256;
 use siem_contracts::testing::{FaultTiming, ManualClock, test_editor};
@@ -56,7 +58,7 @@ impl Book {
         let trial = self.try_out(sigma).await;
         Ok(self
             .rules()
-            .save(&self.editor(), trial)
+            .save(&self.editor(), trial, RuleTests::default())
             .await?
             .rule_version
             .get())
@@ -86,7 +88,7 @@ fn own(version: u64) -> (String, u64) {
 }
 
 fn starter() -> (String, u64) {
-    ("aws_cloudtrail_stopped".to_owned(), 1)
+    ("aws_cloudtrail_stopped".to_owned(), 2)
 }
 
 fn id(text: &str) -> Id {
@@ -287,4 +289,43 @@ async fn a_group_can_be_about_a_field_with_several_places() {
     let book = Book::new().await;
     book.detection.commit(events.to_vec()).await;
     assert_eq!(book.try_out(&by_user).await.matches, 1);
+}
+
+fn tests_with(action: &str) -> RuleTests {
+    let test = RuleTest {
+        about: "Somebody lists machines".to_owned(),
+        events: vec![TestEvent {
+            fields: json!({ "api": { "operation": action } }),
+            times: 1,
+        }],
+    };
+    RuleTests {
+        finds: vec![test],
+        ignores: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_rule_keeps_its_tests() {
+    let book = Book::new().await;
+    let rule_id: Id = "sigma_list-machines".parse().unwrap();
+    let save = async |tests: RuleTests| {
+        let trial = book.try_out(SIGMA).await;
+        book.rules().save(&book.editor(), trial, tests).await
+    };
+    let kept = async || {
+        let mut tests = book.rules().tests().await.unwrap();
+        tests.remove(&rule_id)
+    };
+    assert_eq!(kept().await, None);
+    save(tests_with("one")).await.unwrap();
+    assert_eq!(kept().await, Some(tests_with("one")));
+    save(tests_with("two")).await.unwrap();
+    assert_eq!(kept().await, Some(tests_with("two")));
+    save(RuleTests::default()).await.unwrap();
+    assert_eq!(kept().await, Some(RuleTests::default()));
+
+    let refused = save(tests_with(&"x".repeat(100_000))).await;
+    assert!(matches!(refused, Err(RuleError::TestsTooLarge(_))));
+    assert_eq!(kept().await, Some(RuleTests::default()));
 }

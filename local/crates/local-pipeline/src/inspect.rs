@@ -1,24 +1,26 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use budget::{LimitStatus, budgets};
 use console::{channels, who_has};
-use detect::{slow_attacks, volume_changes, watched_senders};
+use detect::{KnownLogs, slow_attacks, volume_changes, watched_senders};
 use local_adapters::{LocalQueue, QueueCounts, StoredMessage};
 use model_gateway::{assignments, models};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use siem_contracts::decisions::RecordState;
-use siem_contracts::interfaces::{BlobStore, Kv, KvKey, KvRecord};
+use siem_contracts::interfaces::{BlobStore, Clock, Kv, KvKey, KvRecord};
 use siem_contracts::raw_object::{RawRecord, decompress};
+use siem_contracts::settings::all_records;
+use siem_contracts::test_log::test_source;
 use siem_contracts::testing::unpack;
 use siem_contracts::{
     Alert, AlertChannel, BlobPath, Envelope, EnvelopeBody, ErrorKind, Event, FinishedFile,
     GroupModelResult, Id, InterfaceError, ParseFailure, ParsedBatch, RawObjectRef, RawObjectStatus,
-    Result, Signal, Stage, StageStat, kv_keys,
+    Result, Signal, Source, SourceId, Stage, StageStat, SystemClock, Timestamp, kv_keys,
 };
 use table_rows::{RowsError, read_events, read_failures};
 
@@ -65,6 +67,7 @@ impl Inspector {
         let requests = pipeline.queues.accepted.recent(ROWS_SHOWN).await?;
         let requests: Vec<Value> = requests
             .iter()
+            .filter(|message| !is_test_log(message))
             .map(|message| request_row(message, &file_of_record))
             .collect();
         let parsed = self.parsed_batches().await?;
@@ -105,6 +108,7 @@ impl Inspector {
             "unreviewed_count": unreviewed.count(),
             "groups": groups.iter().take(ROWS_SHOWN as usize).collect::<Vec<_>>(),
             "watched": watched_senders(&*pipeline.kv).await?,
+            "known_until": self.known_until().await?,
             "slow_attacks": slow_attacks(&*pipeline.kv).await?,
             "volume_changes": volume_changes(&*pipeline.kv).await?,
             "spending_limit": self.spending_limit().await?,
@@ -114,6 +118,20 @@ impl Inspector {
             "assignments": assignments(&*pipeline.kv).await?,
             "totals": self.totals(&parsed).await?,
         }))
+    }
+
+    /// For each source, until when nobody has to wait for more of its logs.
+    async fn known_until(&self) -> Result<BTreeMap<SourceId, Timestamp>> {
+        let kv = &*self.pipeline.kv;
+        let sources: Vec<Source> = all_records(kv, kv_keys::SOURCES).await?;
+        let sources = sources.into_iter().map(|source| source.source_id);
+        let sources: BTreeSet<SourceId> = sources.filter(|it| *it != test_source()).collect();
+        let known = KnownLogs::read(kv, sources.clone(), SystemClock.now()).await?;
+        let until = |source_id: SourceId| {
+            let until = known.of_machines_until(&source_id)?;
+            Ok((source_id, until))
+        };
+        sources.into_iter().map(until).collect()
     }
 
     async fn spending_limit(&self) -> Result<LimitStatus> {
@@ -390,6 +408,7 @@ impl Inspector {
         for (_, queue) in self.pipeline.queues.parsed.iter() {
             batches.extend(all_in(queue).await?);
         }
+        batches.retain(|batch: &ParsedBatch| batch.source_id != test_source());
         Ok(newest_by_raw_object(batches))
     }
 
@@ -405,7 +424,7 @@ impl Inspector {
             .into_iter()
             .filter_map(|message| {
                 let reference: RawObjectRef = serde_json::from_str(&message.body).ok()?;
-                Some((message, reference))
+                (reference.source_id != test_source()).then_some((message, reference))
             })
             .filter(|(_, reference)| seen.insert(reference.path.clone()))
             .collect())
@@ -479,7 +498,8 @@ impl Inspector {
             let Ok(stat) = serde_json::from_str::<StageStat>(&message.body) else {
                 continue;
             };
-            if stat.stage != Stage::Ingest || !counted.insert(stat.stat_id.clone()) {
+            let is_of_others = stat.stage == Stage::Ingest && stat.source_id != test_source();
+            if !is_of_others || !counted.insert(stat.stat_id.clone()) {
                 continue;
             }
             let source = totals.entry(stat.source_id.to_string()).or_default();
@@ -553,6 +573,11 @@ fn raw_file_row(
         "is_deleted": status.is_none_or(|status| status.deletion_started),
         "unfinished_count": unfinished,
     })
+}
+
+fn is_test_log(message: &StoredMessage) -> bool {
+    let envelope = serde_json::from_str::<Envelope>(&message.body);
+    envelope.is_ok_and(|envelope| envelope.source_id == test_source())
 }
 
 fn request_row(message: &StoredMessage, file_of_record: &HashMap<String, BlobPath>) -> Value {

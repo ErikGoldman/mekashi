@@ -12,8 +12,9 @@ use siem_contracts::{
 };
 use storage::{Commit, ListedCommits, Tables};
 
+use super::raw_files::record_ids;
 use super::{Journal, Note};
-use crate::record_ids_in;
+use crate::headers_in;
 
 /// A store that also writes to the journal.
 pub struct Recorded<T> {
@@ -65,9 +66,9 @@ impl<T: BlobStore> BlobStore for Recorded<T> {
         if path.starts_with("inbox/") {
             self.journal.logs.body(BodySaved, path);
         } else if path.starts_with("raw/") {
-            let record_ids = record_ids_in(data);
-            self.journal.raw_files.saved(path, record_ids.clone());
-            self.journal.logs.file_saved(path, record_ids);
+            let headers = headers_in(data);
+            self.journal.logs.file_saved(path, record_ids(&headers));
+            self.journal.raw_files.saved(path, headers);
         }
         Ok(())
     }
@@ -119,6 +120,7 @@ impl<T: Kv> Kv for Recorded<T> {
             let path = BlobPath::try_from(value).unwrap();
             self.journal.logs.body(BodyMarked, &path);
         }
+        self.journal.on_the_way.written(key, value);
         Ok(version)
     }
 
@@ -132,7 +134,9 @@ impl<T: Kv> Kv for Recorded<T> {
         let work = self
             .inner
             .compare_and_set(key, expected_version, value, expires_at);
-        work.await
+        let version = work.await?;
+        self.journal.on_the_way.written(key, value);
+        Ok(version)
     }
 
     async fn query(

@@ -121,7 +121,8 @@ data "aws_iam_policy_document" "program" {
     }
   }
 
-  # Whoever faces the internet can only look up the sources, and whoever scales only what waits for a job and what was spent.
+  # Whoever faces the internet can only look up the sources and how far it is with them, whoever scales only what waits for a job
+  # and what was spent, and whoever watches only how far all are.
   statement {
     sid = "Records"
     actions = lookup(
@@ -137,8 +138,9 @@ data "aws_iam_policy_document" "program" {
     dynamic "condition" {
       for_each = [
         for partitions in lookup({
-          receive = [["source"]]
+          receive = [["source", "newest_received"]]
           scale   = [["review_request", "waiting_case", "unread_logs", "spending_limit", "spent", "open_parts"]]
+          watch   = [["newest_received", "newest_bundled", "newest_detected", "test_log"]]
         }, each.key, []) : partitions
       ]
 
@@ -151,17 +153,19 @@ data "aws_iam_policy_document" "program" {
   }
 
   dynamic "statement" {
-    for_each = each.key == "scale" ? [1] : []
+    for_each = [
+      for partitions in lookup({ receive = [["newest_received"]], scale = [["open_parts"]] }, each.key, []) : partitions
+    ]
 
     content {
-      sid       = "OpenParts"
+      sid       = "ChangeOwnRecords"
       actions   = ["dynamodb:PutItem"]
       resources = [aws_dynamodb_table.records.arn]
 
       condition {
         test     = "ForAllValues:StringEquals"
         variable = "dynamodb:LeadingKeys"
-        values   = ["open_parts"]
+        values   = statement.value
       }
     }
   }

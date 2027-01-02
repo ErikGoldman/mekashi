@@ -64,8 +64,21 @@
   #sign-in-providers .wrapped { min-width: 0; }
   .link { border: 0; padding: 0; background: none; color: var(--accent); font: 12px ui-monospace, monospace; }
   .succeeded { color: var(--good); }
+  .with-guide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 16px; align-items: start; }
+  .guide { border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 10px; min-width: 0; position: sticky; top: 8px; max-height: calc(100vh - 16px); overflow: auto; }
+  .guide h3 { margin: 0; }
+  .guide textarea, .guide input[type=search] { width: 100%; }
+  .fields { max-height: 320px; overflow: auto; margin-top: 6px; }
+  .field { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; padding: 5px 2px; overflow-wrap: anywhere; }
+  .field small { display: block; }
+  .guide pre { max-height: 240px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .guide blockquote { margin: 4px 0; padding-left: 8px; border-left: 3px solid var(--line); }
+  @media (max-width: 900px) { .with-guide { grid-template-columns: minmax(0, 1fr); } .guide { position: static; max-height: none; } }
+  .rule-tests { border: 1px solid var(--line); border-radius: 8px; margin: 0; padding: 8px 12px; min-width: 0; }
+  .rule-test { border-bottom: 1px solid var(--line); padding-bottom: 8px; margin-bottom: 8px; }
+  .test-about { flex: 1 1 260px; }
   .waiting, .in_progress { color: var(--busy); }
-  .dead_letter { color: var(--bad); }
+  .dead_letter, .failed { color: var(--bad); }
   #details { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow: auto; }
   dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 0 0 12px; }
   dt { color: var(--quiet); }
@@ -278,10 +291,36 @@
   <section class="card" aria-label="Rules">
     <h2>Detection rules <span class="quiet">A change is used from the next raw file on. Older events are not looked at again</span></h2>
     <div class="scroll" id="rules" style="margin-bottom: 8px"></div>
-    <form id="rule" style="display: grid; gap: 8px">
-      <label>A rule in the Sigma format, for AWS CloudTrail, also one that counts events. One with the same ID is replaced
-        <textarea name="sigma" rows="10" required spellcheck="false" class="code"></textarea></label>
+    <div class="bar" style="margin-bottom: 16px">
+      <button id="test-all-rules" type="button">Run the tests of all rules</button>
+      <span id="all-rules-said" role="status"></span>
+    </div>
+    <div class="with-guide">
+    <div>
+    <form id="wish" style="display: grid; gap: 8px; margin-bottom: 16px">
+      <label>Say what you want to find, and AI writes the rule. It sees some recent events, and nothing is saved before you save it
+        <textarea name="wish" rows="3" required maxlength="2000" placeholder="Tell me when somebody makes a storage bucket public"></textarea></label>
       <div class="bar">
+        <label>In the logs of <select name="source"></select></label>
+        <label><input type="checkbox" style="min-width: 0" name="change"> Change the rule below instead of writing a new one</label>
+        <button name="write">Write the rule</button>
+        <span id="wish-said" role="status"></span>
+      </div>
+      <div id="draft"></div>
+    </form>
+    <form id="rule" style="display: grid; gap: 8px">
+      <label>A rule in the Sigma format, for AWS CloudTrail, Google Workspace or Linux, also one that counts events. One with the same ID is replaced
+        <textarea name="sigma" rows="10" required spellcheck="false" class="code"></textarea></label>
+      <p class="quiet" style="margin: 0">Tests are events with the fields that rules see, so they stay right when a source changes the format of its logs. Nothing like them has to have
+        happened yet. A log that you paste gives you the fields, and only those are kept. The rule is saved only if it passes all its tests</p>
+      <fieldset class="rule-tests"><legend>Events that must give a signal</legend>
+        <div id="tests-finds"></div>
+        <button name="add_finds" type="button">Add a test</button></fieldset>
+      <fieldset class="rule-tests"><legend>Events that must give no signal</legend>
+        <div id="tests-ignores"></div>
+        <button name="add_ignores" type="button">Add a test</button></fieldset>
+      <div class="bar">
+        <button name="test" type="button">Run the tests</button>
         <button name="try">Try on the last 24 hours</button>
         <button name="save" type="button">Save</button>
         <button name="example" type="button">Show an example</button>
@@ -290,6 +329,21 @@
       </div>
     </form>
     <div class="scroll" id="rule-examples"></div>
+    </div>
+    <aside class="guide" aria-label="Logs and fields">
+      <h3>Logs and fields</h3>
+      <div id="log-types"></div>
+      <h3>Find an example log</h3>
+      <form id="example-wish" style="display: grid; gap: 8px">
+        <label>AI looks on the web for the log that you describe, and every page it names is checked. What you write here goes to the model and
+          its web search, so paste no real logs
+          <textarea name="wish" rows="3" required maxlength="1000" placeholder="A user fails to log in"></textarea></label>
+        <label>Type of log <select name="source"></select></label>
+        <div class="bar"><button name="find">Find a log</button><span id="example-said" role="status"></span></div>
+      </form>
+      <div id="example-log"></div>
+    </aside>
+    </div>
   </section>
 
   <section class="card" aria-label="AI models">
@@ -365,6 +419,7 @@
         </div>
       </form>
     </details>
+    <p class="quiet" id="known-until"></p>
     <div class="scroll" id="watched"></div>
   </section>
 
@@ -633,7 +688,15 @@ function showSpendingLimit({ setting, is_reached }) {
   daily.value = setting.daily_limit_microusd / 1e6;
 }
 
-function showLists({ requests, raw_files, signals, cases, groups, watched, volume_changes, slow_attacks, alerts, channels, received_alerts, budgets, totals, models, use_of_models, assignments }) {
+// Later logs can still be on their way.
+function showKnownUntil(known_until) {
+  const nothingYet = new Date(0).toISOString();
+  const sources = Object.entries(known_until).map(([source_id, until]) =>
+    `${source_id} ${until === nothingYet ? "not yet" : `up to ${shortTime(until).slice(0, 16)}`}`);
+  byId("known-until").textContent = `All logs have arrived (UTC): ${sources.join(", ")}. Nobody counts as silent because of what comes after that.`;
+}
+
+function showLists({ requests, raw_files, signals, cases, groups, watched, volume_changes, slow_attacks, alerts, channels, received_alerts, budgets, known_until, totals, models, use_of_models, assignments }) {
   showTable("alerts", ["Raised", "Severity", "Alert", "Details", "Received by"], alerts.map(({ alert, told }) => ({
     cells: [
       time(alert.created_at), alert.severity, alert.title, element("div", { className: "wrapped" }, alert.body),
@@ -662,6 +725,7 @@ function showLists({ requests, raw_files, signals, cases, groups, watched, volum
       toldAt(spent),
     ],
   })), "Nothing was spent, and no budget is set. A budget only alerts people. Only the limit pauses work.");
+  showKnownUntil(known_until);
   showTable("watched", ["Source", "Logs about", "Silent after", "State", ""], watched.map(({ sender, silence }) => ({
     cells: [
       sender.source_id,
@@ -750,6 +814,8 @@ const MODEL_TASKS = {
   investigate_complex: "investigate hard cases",
   parser_repair: "repair parsers",
   parser_review: "review repaired parsers",
+  rule_writing: "write detection rules",
+  log_examples: "find example logs on the web",
 };
 // Of December 2026. A longer question to Haiku has a higher price, so it may not get one.
 const CLAUDE_MODELS = [
@@ -1717,7 +1783,7 @@ detection:
 
 async function showRules() {
   const rules = await api("/api/rules");
-  showTable("rules", ["Rule", "Source", "Severity", "Version", "Origin", ""], rules.map(({ rule, sigma, is_on }) => {
+  showTable("rules", ["Rule", "Source", "Severity", "Version", "Origin", "Tests", ""], rules.map(({ rule, sigma, is_on, tests }) => {
     const button = (text, onclick) => {
       const made = element("button", { onclick, ariaLabel: `${text}: ${rule.title}` }, text);
       made.dataset.key = `${text}/${rule.rule_id}`;
@@ -1727,22 +1793,28 @@ async function showRules() {
       cells: [
         element("details", { style: "margin: 0" },
           element("summary", {}, rule.title, " ", element("span", { className: "quiet" }, rule.rule_id)),
-          element("pre", { tabIndex: 0 }, sigma ?? JSON.stringify(rule, null, 2))),
+          element("pre", { tabIndex: 0 }, sigma ?? JSON.stringify(rule, null, 2)),
+          shownTests("Must give a signal", tests.finds),
+          shownTests("Must give no signal", tests.ignores)),
         rule.source_id,
         rule.mandatory_alert ? `${rule.severity}, always alerts` : rule.severity,
         String(rule.rule_version),
         sigma === null ? "installed" : "Sigma",
+        testState(rule.rule_id, tests),
         element("span", { className: "bar" },
           element("span", { className: is_on ? "succeeded" : "quiet" }, is_on ? "on" : "off"),
           button(is_on ? "Switch off" : "Switch on", () => switchRule(rule.rule_id, !is_on)),
-          sigma === null ? null : button("Edit", () => editRule(sigma))),
+          sigma === null ? null : button("Edit", () => editRule(sigma, tests))),
       ],
     };
   }), "There are no rules.");
 }
 
-function editRule(sigma) {
+function editRule(sigma, tests) {
   ruleForm.sigma.value = sigma;
+  for (const kind of TEST_KINDS) {
+    byId(`tests-${kind}`).replaceChildren(...tests[kind].map(testEditor));
+  }
   forgetTrial();
   ruleForm.sigma.focus();
 }
@@ -1750,7 +1822,134 @@ function editRule(sigma) {
 function forgetTrial() {
   byId("rule-said").textContent = "";
   byId("rule-examples").replaceChildren();
+  for (const said of ruleForm.querySelectorAll(".test-said")) said.replaceChildren();
 }
+
+const TEST_KINDS = ["finds", "ignores"];
+const fieldsText = (fields) => JSON.stringify(fields, null, 2);
+/** By the ID of the rule, what its last run on this page said. */
+const testRuns = new Map();
+
+const shownTests = (title, tests) => tests.length === 0 ? null : element("div", {},
+  element("b", {}, title),
+  ...tests.map(({ about, events }) => element("details", {},
+    element("summary", {}, about),
+    ...events.map(({ fields, times = 1 }) => element("pre", { tabIndex: 0 }, times === 1 ? fieldsText(fields) : `${count(times)} times: ${fieldsText(fields)}`)))));
+
+function testState(ruleId, tests) {
+  const all = tests.finds.length + tests.ignores.length;
+  if (all === 0) return element("span", { className: "failed" }, "none");
+  return element("span", { className: "bar" }, testRuns.get(ruleId) ?? plural(all, "test"));
+}
+
+function testEditor({ about, events }) {
+  const eventList = element("div", { className: "test-events" }, ...events.map(eventEditor));
+  const editor = element("div", { className: "rule-test" },
+    element("div", { className: "bar" },
+      element("input", { className: "test-about", value: about, required: true, placeholder: "What happens", ariaLabel: "What happens", oninput: forgetTrial }),
+      element("button", { type: "button", onclick: () => editor.remove() }, "Remove the test")),
+    eventList,
+    logReader(eventList, events.length === 0),
+    element("div", { className: "test-said", role: "status" }));
+  return editor;
+}
+
+/** Turns a pasted log into events of a test, because nobody wants to write all the fields. */
+function logReader(eventList, open) {
+  const log = element("textarea", { className: "code", rows: 4, spellcheck: false, placeholder: "A whole log, as the source sends it", ariaLabel: "Log" });
+  const said = element("span", { className: "failed", role: "status" });
+  const read = async () => {
+    said.textContent = "";
+    try {
+      const events = await sendJson("/api/rules/events", { sigma: ruleForm.sigma.value, log: log.value });
+      forgetTrial();
+      eventList.append(...events.map((fields) => eventEditor({ fields })));
+      log.value = "";
+    } catch (error) {
+      said.textContent = error.message;
+    }
+  };
+  return element("details", { open },
+    element("summary", {}, "Add an event from a log"),
+    log,
+    element("div", { className: "bar" }, element("button", { type: "button", onclick: read }, "Read the log"), said));
+}
+
+function eventEditor({ fields, times = 1 }) {
+  const editor = element("div", { className: "test-event" },
+    element("textarea", { className: "code", rows: 10, value: fieldsText(fields), required: true, spellcheck: false, ariaLabel: "Fields of the event", oninput: forgetTrial }),
+    element("div", { className: "bar" },
+      element("label", {}, "happens ", element("input", { type: "number", min: 1, max: 2000, value: times, required: true, className: "number-field", oninput: forgetTrial }), " times"),
+      element("button", { type: "button", onclick: () => editor.remove() }, "Remove the event")));
+  return editor;
+}
+
+function editedFields(text, about) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`The fields of “${about}” are no JSON: ${error.message}`);
+  }
+}
+
+const editedTests = (kind) => [...byId(`tests-${kind}`).children].map((test) => {
+  const about = test.querySelector(".test-about").value;
+  const events = [...test.querySelectorAll(".test-event")].map((event) => ({
+    fields: editedFields(event.querySelector("textarea").value, about),
+    times: Number(event.querySelector("input").value),
+  }));
+  return { about, events };
+});
+
+const editedRule = () => ({
+  sigma: ruleForm.sigma.value,
+  tests: Object.fromEntries(TEST_KINDS.map((kind) => [kind, editedTests(kind)])),
+});
+
+function shownOutcome({ outcome, should_find }) {
+  if (outcome.kind === "passed") return [element("span", { className: "succeeded" }, "✓ passed")];
+  if (outcome.kind === "invalid") return [element("span", { className: "failed" }, `✗ ${outcome.problem}`)];
+  const wrong = should_find ? "it gave no signal" : `it gave ${plural(outcome.signals, "signal")}`;
+  return [element("span", { className: "failed" }, `✗ ${wrong}`)];
+}
+
+const isPassed = ({ outcome }) => outcome.kind === "passed";
+
+function summaryOf(results) {
+  const passed = results.filter(isPassed).length;
+  return element("span", { className: passed === results.length ? "succeeded" : "failed" }, `${passed} of ${results.length} passed`);
+}
+
+/** The results come in the order of the tests on the page. */
+async function runTests() {
+  forgetTrial();
+  const editors = ruleForm.querySelectorAll(".rule-test");
+  if (editors.length === 0) {
+    byId("rule-said").textContent = "There are no tests. Add an event that must give a signal";
+    return;
+  }
+  const results = await sendJson("/api/rules/test", editedRule());
+  results.forEach((result, place) => editors[place].querySelector(".test-said").replaceChildren(...shownOutcome(result)));
+  byId("rule-said").replaceChildren(summaryOf(results));
+}
+
+byId("test-all-rules").onclick = async ({ target }) => {
+  target.disabled = true;
+  await guarded(async () => {
+    const rules = (await api("/api/rules")).filter(({ tests }) => TEST_KINDS.some((kind) => tests[kind].length > 0));
+    const failing = [];
+    for (const [place, { rule }] of rules.entries()) {
+      byId("all-rules-said").textContent = `${place + 1} of ${rules.length}: ${rule.title}`;
+      const results = await sendJson(`/api/rules/${rule.rule_id}/test`, null);
+      const wrong = results.filter((result) => !isPassed(result)).map(({ about }) => about);
+      testRuns.set(rule.rule_id, element("span", { title: wrong.join("\n") }, summaryOf(results)));
+      if (wrong.length > 0) failing.push(rule.title);
+    }
+    byId("all-rules-said").textContent = failing.length === 0 ? `All ${plural(rules.length, "rule")} with tests pass` : `These fail: ${failing.join(", ")}`;
+    await showRules();
+  });
+  target.disabled = false;
+};
 
 async function switchRule(ruleId, isOn) {
   await guarded(async () => {
@@ -1760,8 +1959,13 @@ async function switchRule(ruleId, isOn) {
 }
 
 ruleForm.sigma.oninput = forgetTrial;
-ruleForm.example.onclick = () => editRule(EXAMPLE_RULE);
-ruleForm.counting.onclick = () => editRule(COUNTING_RULE);
+const NO_TESTS = { finds: [], ignores: [] };
+ruleForm.example.onclick = () => editRule(EXAMPLE_RULE, NO_TESTS);
+ruleForm.counting.onclick = () => editRule(COUNTING_RULE, NO_TESTS);
+ruleForm.test.onclick = () => ruleForm.reportValidity() && guarded(runTests);
+for (const kind of TEST_KINDS) {
+  ruleForm[`add_${kind}`].onclick = () => byId(`tests-${kind}`).append(testEditor({ about: "", events: [] }));
+}
 
 ruleForm.onsubmit = async (submitted) => {
   submitted.preventDefault();
@@ -1781,12 +1985,187 @@ ruleForm.onsubmit = async (submitted) => {
 ruleForm.save.onclick = async () => {
   if (!ruleForm.reportValidity()) return;
   await guarded(async () => {
-    const { title, rule_version } = await sendJson("/api/rules", { sigma: ruleForm.sigma.value });
-    forgetTrial();
-    byId("rule-said").textContent = `Version ${rule_version} of “${title}” is saved`;
+    const edited = editedRule();
+    await runTests();
+    const { rule_id, title, rule_version } = await sendJson("/api/rules", edited);
+    testRuns.delete(rule_id);
+    const untested = edited.tests.finds.length === 0 ? ". No test shows that it gives a signal when it should" : "";
+    byId("rule-said").textContent = `Version ${rule_version} of “${title}” is saved${untested}`;
     await showRules();
   });
 };
+
+const wishForm = byId("wish");
+
+wishForm.onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  const change = wishForm.change.checked ? ruleForm.sigma.value : null;
+  byId("draft").replaceChildren();
+  byId("wish-said").textContent = "AI writes the rule and tries it. This can take a few minutes";
+  wishForm.write.disabled = true;
+  await guarded(async () => {
+    try {
+      const wish = { source_id: wishForm.source.value, wish: wishForm.wish.value, change };
+      showDraft(await sendJson("/api/rules/write", wish));
+    } catch (error) {
+      byId("wish-said").textContent = "";
+      throw error;
+    } finally {
+      wishForm.write.disabled = false;
+    }
+  });
+};
+
+function showDraft({ draft, cost_microusd }) {
+  const paid = `It cost ${exactDollars(cost_microusd)}`;
+  if (draft.kind === "gave_up") {
+    byId("wish-said").textContent = `AI wrote no rule. ${paid}`;
+    byId("draft").replaceChildren(element("p", {}, draft.reason));
+    return;
+  }
+  if (draft.sigma !== null) editRule(draft.sigma, draft.tests ?? NO_TESTS);
+  if (draft.kind === "failed") {
+    byId("wish-said").textContent = `No rule passed all checks. ${paid}`;
+    byId("draft").replaceChildren(element("p", {}, draft.sigma === null ? "" : "The last one is below. ", "What was wrong: ", draft.problem));
+    return;
+  }
+  byId("wish-said").textContent = `The rule is below. Look at it, and save it if it is right. ${paid}`;
+  const { events, matches } = draft.trial;
+  byId("draft").replaceChildren(
+    element("p", {}, draft.explanation),
+    element("p", {}, element("b", {}, "What it misses: "), draft.misses),
+    element("p", {}, `It would have given ${plural(matches, "signal")} for the ${plural(events, "event")} of the last 24 hours. AI also wrote the tests below, and it passes them. Check that the logs look like those of the real source.`));
+}
+
+/** Lists the types once. The fields of one are loaded when a person opens it. */
+async function showLogTypes() {
+  const types = await api("/api/log-types");
+  byId("log-types").replaceChildren(...types.map(logTypeEntry));
+  exampleForm.source.replaceChildren(...types.map(({ source_id, title }) => element("option", { value: source_id }, title)));
+}
+
+function logTypeEntry({ source_id, title, about, logsource }) {
+  const fields = element("div", {});
+  const entry = element("details", {}, element("summary", {}, title), fields);
+  entry.ontoggle = () => entry.open && guarded(async () => {
+    exampleForm.source.value = source_id;
+    fields.replaceChildren(element("p", { className: "quiet" }, "Loading…"));
+    const known = await api(`/api/log-types/${source_id}`);
+    const list = element("div", { className: "fields" });
+    const filter = element("input", { type: "search", placeholder: "Find a field", ariaLabel: `Find a field of ${title}` });
+    const show = () => {
+      const wanted = filter.value.toLowerCase();
+      const fits = ({ name, place }) => `${name ?? ""} ${place}`.toLowerCase().includes(wanted);
+      list.replaceChildren(...known.fields.filter(fits).map(fieldEntry));
+    };
+    filter.oninput = show;
+    show();
+    fields.replaceChildren(
+      element("p", { className: "quiet" }, about),
+      element("p", { className: "quiet" }, logsource === null
+        ? "No rule can be about these logs yet, because nobody has named their fields for Sigma."
+        : `logsource: ${logsource}. Click a field to put its name into the rule.`),
+      filter, list,
+      element("p", { className: "quiet" }, `● is in the ${plural(known.recent_events, "event")} of the last 24 hours that were looked at`));
+  });
+  return entry;
+}
+
+function fieldEntry({ name, place, example, is_recent }) {
+  const shown = example === null ? "no example yet" : `such as ${shortened(JSON.stringify(example))}`;
+  const inside = [`${is_recent ? "● " : ""}${name ?? place}`, element("small", { className: "quiet" }, name === null ? `no rule can name it, ${shown}` : `${place}, ${shown}`)];
+  return name === null
+    ? element("div", { className: "field" }, ...inside)
+    : element("button", { type: "button", className: "field", onclick: () => putIntoRule(name) }, ...inside);
+}
+
+const shortened = (text) => text.length > 80 ? `${text.slice(0, 80)}…` : text;
+
+function putIntoRule(text) {
+  const { selectionStart, selectionEnd } = ruleForm.sigma;
+  ruleForm.sigma.setRangeText(text, selectionStart, selectionEnd, "end");
+  forgetTrial();
+  ruleForm.sigma.focus();
+}
+
+const exampleForm = byId("example-wish");
+
+exampleForm.onsubmit = async (submitted) => {
+  submitted.preventDefault();
+  byId("example-log").replaceChildren();
+  byId("example-said").textContent = "AI looks on the web. This can take a few minutes";
+  exampleForm.find.disabled = true;
+  await guarded(async () => {
+    try {
+      const wish = exampleForm.wish.value;
+      const answer = await sendJson("/api/log-types/example", { source_id: exampleForm.source.value, wish });
+      showExampleLog(wish, answer);
+    } catch (error) {
+      byId("example-said").textContent = "";
+      throw error;
+    } finally {
+      exampleForm.find.disabled = false;
+    }
+  });
+};
+
+const TRUST = {
+  documented: ["succeeded", "High confidence: documented", "The quote is on an official page, and every field of the log is known."],
+  partly: ["waiting", "Medium confidence: partly documented", "A page that AI opened has the quote, but it is not official, or a field is on none of the pages."],
+  guess: ["failed", "Low confidence: a guess", "No page that AI opened confirms this log. Compare it with a real one before you rely on it."],
+};
+
+function showExampleLog(wish, { found, cost_microusd }) {
+  byId("example-said").textContent = `It cost ${exactDollars(cost_microusd)}`;
+  if (found.kind !== "example") {
+    const said = found.kind === "gave_up" ? found.reason : `No log passed the check: ${found.problem}`;
+    byId("example-log").replaceChildren(element("p", {}, said));
+    return;
+  }
+  const { log, events, evidence, doubts, rule } = found;
+  const [color, title, meaning] = TRUST[evidence.trust];
+  const test = { about: `${shortened(wish)} (${sourceOfTest(evidence)})`, events: events.map((fields) => ({ fields })) };
+  const addTest = (kind) => () => {
+    byId(`tests-${kind}`).append(testEditor(test));
+    forgetTrial();
+    byId("rule-said").textContent = "The log is a test now";
+  };
+  const startRule = () => editRule(rule, { finds: [test], ignores: [] });
+  byId("example-log").replaceChildren(
+    element("p", {}, element("b", { className: color }, title), element("br"), element("span", { className: "quiet" }, meaning)),
+    element("pre", { tabIndex: 0 }, readableLog(log)),
+    ...evidence.references.map(shownReference),
+    evidence.unknown_fields.length === 0 ? "" : element("p", {}, element("b", {}, "Fields that neither a page nor our parser knows: "), evidence.unknown_fields.join(", ")),
+    evidence.made_up_values.length === 0 ? "" : element("p", {}, element("b", {}, "On no page, so made up or from memory: "), evidence.made_up_values.join(", ")),
+    doubts === "" ? "" : element("p", {}, element("b", {}, "AI says: "), doubts),
+    element("div", { className: "bar" },
+      rule === null ? "" : element("button", { type: "button", onclick: startRule }, "Start a rule from it"),
+      element("button", { type: "button", onclick: addTest("finds") }, "Test: must give a signal"),
+      element("button", { type: "button", onclick: addTest("ignores") }, "Test: must give no signal")));
+}
+
+/** Stays with the test, so that later nobody takes a guess for a fact. */
+function sourceOfTest({ trust, references }) {
+  const confirmed = references.find(({ is_confirmed }) => is_confirmed);
+  return trust === "guess" || confirmed === undefined ? "the log is a guess of AI" : `from ${confirmed.url}`;
+}
+
+function readableLog(log) {
+  try {
+    return JSON.stringify(JSON.parse(log), null, 2);
+  } catch {
+    return log;
+  }
+}
+
+function shownReference({ url, title, quote, is_official, is_confirmed }) {
+  const isWeb = /^https?:\/\//.test(url);
+  const link = isWeb ? element("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, title === "" ? url : title) : url;
+  const state = is_confirmed
+    ? element("span", { className: "succeeded" }, `✓ the quote is on the page${is_official ? ", which is official" : ""}`)
+    : element("span", { className: "failed" }, "✗ the quote is not on any page that AI opened");
+  return element("div", {}, link, element("blockquote", {}, quote), state);
+}
 
 const rawTtlSetting = (sourceId, rawTtl) => ({ schema_version: 1, scope: sourceScope(sourceId), raw_ttl: rawTtl });
 
@@ -2089,9 +2468,12 @@ await guarded(async () => {
   }
   samples = await api("/api/samples");
   byId("source").replaceChildren(...Object.keys(samples).map((source) => element("option", {}, source)));
-  byId("parser-source").append(...allSources().map((source) => element("option", {}, source)));
+  for (const list of [byId("parser-source"), wishForm.source]) {
+    list.append(...allSources().map((source) => element("option", {}, source)));
+  }
   await showParsers();
   await showRules();
+  await showLogTypes();
   for (const form of ["watch", "import-machines"]) {
     byId(form).source_id.append(...allSources().map((source) => element("option", {}, source)));
   }

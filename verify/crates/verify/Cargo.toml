@@ -12,15 +12,17 @@ async-trait = "0.1.95"
 axum = "0.8.9"
 decision-programs = { path = "../../../core/crates/decision-programs" }
 pipeline = { path = "../../../deploy/crates/pipeline" }
+detect = { path = "../../../detect/crates/detect" }
 local-pipeline = { path = "../../../local/crates/local-pipeline" }
 model-gateway = { path = "../../../budget/crates/model-gateway" }
 parsers = { path = "../../../parsers/crates/parsers" }
+rule-writer = { path = "../../../detect/crates/rule-writer" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 siem-contracts = { path = "../../../contracts/crates/siem-contracts", features = ["testing"] }
 sign-in = { path = "../../../console/crates/sign-in", features = ["testing"] }
 tempfile = "3.27.0"
-tokio = { version = "1.55.1", features = ["rt", "sync"] }
+tokio = { version = "1.55.1", features = ["io-util", "process", "rt", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
 
 [dev-dependencies]

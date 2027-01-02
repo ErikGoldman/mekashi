@@ -1,0 +1,10 @@
+{
+  "rule_id": "linux_user_added",
+  "rule_version": 1,
+  "title": "Someone added a user to a Linux machine",
+  "source_id": "syslog",
+  "severity": "low",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": { "fields": { "unmapped.app_name": "useradd", "class_uid": 3001, "activity_id": 1 } }
+}

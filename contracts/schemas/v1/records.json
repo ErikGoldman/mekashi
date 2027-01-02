@@ -58,13 +58,17 @@
     "RawObjectRef": {
       "description": "Points to one immutable batch of envelopes under raw/. Written by Ingest.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "raw_object_id", "path", "source_id", "record_count", "sha256", "table_part"],
+      "required": ["schema_version", "trace_id", "raw_object_id", "path", "source_id", "newest_received_at", "record_count", "sha256", "table_part"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
         "path": { "$ref": "common.json#/$defs/BlobPath" },
         "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "newest_received_at": {
+          "description": "When the newest envelope arrived. The time to live counts from here, and it says how far the logs of the source have come.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
         "record_count": { "type": "integer", "minimum": 0 },
         "sha256": {
           "description": "Digest of the stored object's bytes, after framing and compression.",
@@ -83,14 +87,10 @@
     "RawObjectStatus": {
       "description": "Which records of a raw object are finished. Ingest creates it before it announces the object, Parsers update it, and the retention sweeper reads it. Without it a raw object is never deleted.",
       "type": "object",
-      "required": ["schema_version", "raw_object", "newest_received_at", "record_states", "promotion_seq", "deletion_started"],
+      "required": ["schema_version", "raw_object", "record_states", "promotion_seq", "deletion_started"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "raw_object": { "$ref": "records.json#/$defs/RawObjectRef" },
-        "newest_received_at": {
-          "description": "The time to live counts from here.",
-          "$ref": "common.json#/$defs/Timestamp"
-        },
         "record_states": { "$ref": "common.json#/$defs/RecordStates" },
         "promotion_seq": {
           "description": "The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.",
@@ -264,11 +264,15 @@
     "ParsedBatch": {
       "description": "What one version of a parser made of one raw object, in files that only have to be added to the tables. Written by Parsers, also when it gave no events or no failures, because both replace those of an older parser.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "source_id", "raw_object_id", "raw_object_path", "table_part", "parser_id", "promotion_seq", "event_files", "failure_files", "event_count", "failure_count", "record_states"],
+      "required": ["schema_version", "trace_id", "source_id", "newest_received_at", "raw_object_id", "raw_object_path", "table_part", "parser_id", "promotion_seq", "event_files", "failure_files", "event_count", "failure_count", "record_states"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
         "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "newest_received_at": {
+          "description": "That of the raw object.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
         "raw_object_path": { "$ref": "common.json#/$defs/BlobPath" },
         "table_part": {
@@ -495,12 +499,17 @@
     "BatchCommitted": {
       "description": "One raw object's rows are visible in a table. Written by Storage.",
       "type": "object",
-      "required": ["schema_version", "trace_id", "table", "table_part", "raw_object_id", "snapshot_id", "event_files", "is_replay"],
+      "required": ["schema_version", "trace_id", "table", "table_part", "source_id", "newest_received_at", "raw_object_id", "snapshot_id", "event_files", "is_replay"],
       "properties": {
         "schema_version": { "$ref": "common.json#/$defs/SchemaVersion" },
         "trace_id": { "$ref": "common.json#/$defs/TraceId" },
         "table": { "$ref": "tables.json#/$defs/TableName" },
         "table_part": { "$ref": "tables.json#/$defs/PartNumber" },
+        "source_id": { "$ref": "common.json#/$defs/SourceId" },
+        "newest_received_at": {
+          "description": "That of the raw object.",
+          "$ref": "common.json#/$defs/Timestamp"
+        },
         "raw_object_id": { "$ref": "common.json#/$defs/Id" },
         "snapshot_id": {
           "description": "Of this part of the table.",

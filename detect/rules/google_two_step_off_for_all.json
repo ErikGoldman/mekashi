@@ -1,0 +1,23 @@
+{
+  "rule_id": "google_two_step_off_for_all",
+  "rule_version": 1,
+  "title": "Google Workspace no longer asks for a second factor",
+  "source_id": "google_workspace",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "metadata.log_name": "admin" } },
+      {
+        "any": [
+          { "fields": { "unmapped.name": "ENFORCE_STRONG_AUTHENTICATION" } },
+          { "fields": { "unmapped.name": "ALLOW_STRONG_AUTHENTICATION" } }
+        ]
+      },
+      {
+        "one_item": { "of": "unmapped.parameters", "is": { "fields": { "name": "NEW_VALUE", "value": { "like": "false" } } } }
+      }
+    ]
+  }
+}

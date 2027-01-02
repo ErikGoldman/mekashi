@@ -1,0 +1,22 @@
+{
+  "rule_id": "google_super_admin_made",
+  "rule_version": 1,
+  "title": "Someone made a super admin of Google Workspace",
+  "source_id": "google_workspace",
+  "severity": "high",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "any": [
+      { "fields": { "metadata.log_name": "admin", "unmapped.name": "GRANT_ADMIN_PRIVILEGE" } },
+      {
+        "all": [
+          { "fields": { "metadata.log_name": "admin", "unmapped.name": "ASSIGN_ROLE" } },
+          {
+            "one_item": { "of": "unmapped.parameters", "is": { "fields": { "name": "ROLE_NAME", "value": "_SEED_ADMIN_ROLE" } } }
+          }
+        ]
+      }
+    ]
+  }
+}

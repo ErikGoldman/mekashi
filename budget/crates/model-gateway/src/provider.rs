@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use serde_json::{Map, Value};
-use siem_contracts::{Microusd, RegisteredModel};
+use siem_contracts::{Microusd, RegisteredModel, WebPage};
 
 use crate::Question;
 
@@ -20,6 +20,8 @@ pub trait ModelProvider: Send + Sync {
 pub enum ProviderAnswer {
     Output {
         output: Map<String, Value>,
+        /// That it opened for the model.
+        pages: Vec<WebPage>,
         usage: Usage,
     },
     /// It was paid, but there is nothing to use.
@@ -34,6 +36,16 @@ pub enum ProviderAnswer {
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Of the web.
+    pub searches: u64,
+}
+
+/// What Anthropic takes. Opening a page costs only its tokens.
+const MICROUSD_PER_SEARCH: u64 = 10_000;
+
+/// Also the most that a model of this provider can cost for its searches.
+pub(crate) fn price_of_searches(searches: u64) -> Microusd {
+    Microusd(searches.saturating_mul(MICROUSD_PER_SEARCH))
 }
 
 impl Usage {
@@ -43,6 +55,7 @@ impl Usage {
         let price = |tokens: u64, price: Microusd| u128::from(tokens) * u128::from(*price);
         let total = price(self.input_tokens, model.input_microusd_per_million_tokens)
             + price(self.output_tokens, model.output_microusd_per_million_tokens);
-        Microusd(u64::try_from(total.div_ceil(TOKENS_PER_PRICE)).unwrap_or(u64::MAX))
+        let tokens = u64::try_from(total.div_ceil(TOKENS_PER_PRICE)).unwrap_or(u64::MAX);
+        Microusd(tokens.saturating_add(*price_of_searches(self.searches)))
     }
 }

@@ -7,7 +7,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use model_gateway::{ModelProvider, ProviderAnswer, Question};
 use serde_json::{Value, json};
-use siem_contracts::RegisteredModel;
+use siem_contracts::{RegisteredModel, WebReading};
 use tokio::net::TcpListener;
 
 type Received = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
@@ -44,6 +44,10 @@ fn message(stop_reason: &str, text: &str) -> Value {
 }
 
 async fn ask(endpoint: &str) -> ProviderAnswer {
+    ask_with(endpoint, None).await
+}
+
+async fn ask_with(endpoint: &str, web: Option<WebReading>) -> ProviderAnswer {
     let model = json!({
         "schema_version": 1, "name": "large", "provider": "anthropic", "model_id": "claude-opus-5-6",
         "endpoint": endpoint, "credential_ref": "models/anthropic",
@@ -62,6 +66,7 @@ async fn ask(endpoint: &str) -> ProviderAnswer {
         data: "[]".to_owned(),
         output_schema: serde_json::from_value(schema).unwrap(),
         max_output_tokens: 1_000,
+        web,
     };
     let models = AnthropicModels {
         time_limit: Duration::from_millis(500),
@@ -72,7 +77,7 @@ async fn ask(endpoint: &str) -> ProviderAnswer {
 #[tokio::test]
 async fn the_question_arrives_as_the_api_wants_it() {
     let (address, received) = api(200, message("end_turn", r#"{"score": 7}"#)).await;
-    let ProviderAnswer::Output { output, usage } = ask(&address).await else {
+    let ProviderAnswer::Output { output, usage, .. } = ask(&address).await else {
         panic!("no output");
     };
     assert_eq!(Value::Object(output), json!({ "score": 7 }));
@@ -86,6 +91,7 @@ async fn the_question_arrives_as_the_api_wants_it() {
     assert_eq!(sent["model"], "claude-opus-5-6");
     assert_eq!(sent["max_tokens"], 1_000);
     assert_eq!(sent["system"], "Review the group.");
+    assert_eq!(sent.get("tools"), None);
     assert_eq!(
         sent["messages"],
         json!([{ "role": "user", "content": "[]" }])
@@ -110,6 +116,7 @@ async fn an_answer_without_a_usable_output_was_still_paid() {
         ("refusal", ""),
         ("max_tokens", r#"{"score": 7}"#),
         ("schema_enforcement_failed", r#"{"score": 7}"#),
+        ("pause_turn", r#"{"score": 7}"#),
         ("something_new", r#"{"score": 7}"#),
         ("end_turn", "Here is the score: 7"),
         ("end_turn", "7"),
@@ -156,4 +163,72 @@ async fn an_answer_that_does_not_arrive_may_have_been_paid() {
     let (address, _) = api(200, json!("not a message")).await;
     let answer = ask(&address).await;
     assert!(matches!(answer, ProviderAnswer::Lost { .. }), "{answer:?}");
+}
+
+/// Later checks compare what the model says with the text of the pages, so that text must come from the provider.
+#[tokio::test]
+async fn the_pages_that_the_model_opened_come_with_the_answer() {
+    let web = json!({ "max_searches": 2, "max_pages": 3, "max_tokens_of_a_page": 4_000 });
+    let direct = json!({ "type": "direct" });
+    let mut answer = message("end_turn", r#"{"score": 7}"#);
+    let content = answer["content"].as_array_mut().unwrap();
+    let page = |source: Value| {
+        json!({
+            "type": "web_fetch_tool_result", "tool_use_id": "s", "caller": direct,
+            "content": {
+                "type": "web_fetch_result", "url": "https://example.com/a", "retrieved_at": null,
+                "content": { "type": "document", "title": "A", "citations": null, "source": source },
+            },
+        })
+    };
+    let before = [
+        json!({ "type": "text", "text": "I look for it." }),
+        json!({ "type": "web_search_tool_result", "tool_use_id": "s", "caller": direct, "content": [
+            { "type": "web_search_result", "url": "https://example.com/b", "title": "B", "encrypted_content": "x",
+              "page_age": null },
+        ] }),
+        page(json!({ "type": "text", "media_type": "text/plain", "data": "The text" })),
+        page(json!({ "type": "base64", "media_type": "application/pdf", "data": "JVBE" })),
+        json!({ "type": "web_fetch_tool_result", "tool_use_id": "s", "caller": direct, "content": {
+            "type": "web_fetch_tool_result_error", "error_code": "url_not_accessible",
+        } }),
+    ];
+    content.splice(0..0, before);
+    answer["usage"]["server_tool_use"] =
+        json!({ "web_search_requests": 1, "web_fetch_requests": 3 });
+    answer["usage"]["cache_read_input_tokens"] = json!(1_000);
+    answer["usage"]["cache_creation_input_tokens"] = json!(100);
+    let (address, received) = api(200, answer).await;
+    let web = serde_json::from_value(web).unwrap();
+    let ProviderAnswer::Output {
+        output,
+        pages,
+        usage,
+    } = ask_with(&address, Some(web)).await
+    else {
+        panic!("no output");
+    };
+    assert_eq!(Value::Object(output), json!({ "score": 7 }));
+    let pages: Vec<_> = pages
+        .iter()
+        .map(|it| (it.url.as_str(), &*it.text))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            ("https://example.com/a", "The text"),
+            ("https://example.com/a", "")
+        ]
+    );
+    assert_eq!((usage.input_tokens, usage.searches), (120 + 1_000 + 125, 1));
+
+    let tools = &received.lock().unwrap()[0].1["tools"];
+    assert_eq!(
+        *tools,
+        json!([
+            { "type": "web_search_20260318", "name": "web_search", "allowed_callers": ["direct"], "max_uses": 2 },
+            { "type": "web_fetch_20260318", "name": "web_fetch", "allowed_callers": ["direct"], "max_uses": 3,
+              "max_content_tokens": 4_000 },
+        ])
+    );
 }

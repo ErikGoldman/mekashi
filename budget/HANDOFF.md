@@ -20,7 +20,7 @@
   lost when `scale` stops.
 - **If more comes every day than the limit pays for, the rest waits longer and longer.** After 14 days a queue forgets it. The raw files stay,
   but nothing reads them by itself. People get an e-mail long before, once work waits for an hour.
-- **After a pause, the checks can say that a sender is silent** although its logs only wait to be stored.
+- **During a pause no silence is told**, because logs can be among those that wait. It is told once the work has caught up.
 - **A clock that is far ahead moves the totals to a later day.** Then costs of today count for that day.
 - **A percent that was told is not told again** if somebody changes the amount on the same day.
 - **A crash between a paid answer and its record loses the cost.** The bill of the provider then has more than `cost_log`.

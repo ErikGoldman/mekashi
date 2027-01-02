@@ -16,6 +16,7 @@ use pipeline::{
     WEBHOOK_TIME_LIMIT, iceberg_tables, model_providers, parser_sandbox,
 };
 use siem_contracts::interfaces::Queue;
+use siem_contracts::progress::Progress;
 use siem_contracts::{Microusd, Result, SystemClock};
 use storage::{
     DuckDbEngine, LARGE_SEARCH_BYTES, RowWriter, SEARCH_TASK_BYTES, SharedSearches, StoragePlace,
@@ -27,11 +28,13 @@ mod new_source;
 mod receive;
 mod scale;
 mod stopping;
+mod watch;
 
 pub use new_source::new_source;
 pub use receive::receive;
 pub use scale::{ScaleSettings, scale};
 pub use stopping::Stopping;
+pub use watch::{WatchSettings, watch};
 
 const WAIT_FOR_MORE: Duration = Duration::from_secs(10);
 const PAUSE_AFTER_AN_ERROR: Duration = Duration::from_secs(2);
@@ -52,14 +55,30 @@ pub struct Places {
     pub queue_prefix: String,
 }
 
+/// Where the secrets are, as an environment variable too.
+#[derive(Clone, Debug, clap::Args)]
+pub struct SecretPlace {
+    /// Stands before the name of each secret, such as `siem/`.
+    #[arg(long, env = "SIEM_SECRET_PREFIX")]
+    pub secret_prefix: String,
+}
+
+impl SecretPlace {
+    pub fn open(&self, config: &SdkConfig) -> SecretsManager {
+        SecretsManager {
+            client: aws_sdk_secretsmanager::Client::new(config),
+            prefix: self.secret_prefix.clone(),
+        }
+    }
+}
+
 /// What the stages and the jobs need.
 #[derive(Clone, Debug, clap::Args)]
 pub struct AwsSettings {
     #[command(flatten)]
     pub places: Places,
-    /// Stands before the name of each secret, such as `siem/`.
-    #[arg(long, env = "SIEM_SECRET_PREFIX")]
-    pub secret_prefix: String,
+    #[command(flatten)]
+    pub secrets: SecretPlace,
     /// The Python program that runs the queries.
     #[arg(long, env = "SIEM_STORAGE_WORKER")]
     pub storage_worker: PathBuf,
@@ -146,10 +165,7 @@ impl AwsPipeline {
             gaps: Arc::new(NotedGaps::new(kv.clone(), clock)),
             queries: query_engine.clone(),
             queues: queues.map(|_, queue| queue.clone() as Arc<dyn Queue>),
-            secrets: Arc::new(SecretsManager {
-                client: aws_sdk_secretsmanager::Client::new(config),
-                prefix: settings.secret_prefix.clone(),
-            }),
+            secrets: Arc::new(settings.secrets.open(config)),
             webhooks: Arc::new(HttpWebhooks::new(WEBHOOK_TIME_LIMIT)),
             model_providers: model_providers(),
             programs: Programs::in_folder(&settings.programs),
@@ -237,11 +253,13 @@ impl Places {
     /// Opens only what the endpoint uses, so that whoever faces the internet needs no other rights.
     pub async fn endpoint(&self, config: &SdkConfig) -> Result<Endpoint> {
         let names = Queues::new(str::to_owned);
+        let (kv, clock) = (Arc::new(self.kv(config)), Arc::new(SystemClock));
         Ok(Endpoint {
-            kv: Arc::new(self.kv(config)),
+            progress: Progress::new(kv.clone(), clock.clone()),
+            kv,
             blobs: Arc::new(self.blobs(config)),
             queue: Arc::new(self.queue(config, &names.accepted).await?),
-            clock: Arc::new(SystemClock),
+            clock,
             memory: UploadMemory::default(),
         })
     }

@@ -214,6 +214,7 @@ fn test_question(task: ModelTask) -> ModelRequest {
         output_schema: serde_json::from_value::<Map<_, _>>(schema).expect("it is an object"),
         max_output_tokens: 2_000.try_into().expect("it is not zero"),
         max_cost_microusd: one_dollar,
+        web: None,
         not_by: None,
     }
 }

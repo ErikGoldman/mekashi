@@ -1,0 +1,30 @@
+{
+  "finds": [
+    {
+      "about": "Google locked an account that somebody took over",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 0, "type_uid": 300201, "unmapped": {"name": "account_disabled_hijacked", "parameters": [{"name": "affected_email_address", "value": "bob@example.com"}], "type": "account_warning"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}}
+      ]
+    },
+    {
+      "about": "A program logged in suspiciously",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 0, "type_uid": 300201, "unmapped": {"name": "suspicious_programmatic_login", "parameters": [{"name": "affected_email_address", "value": "bob@example.com"}], "type": "account_warning"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "Google locked an account that sent spam",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 0, "type_uid": 300201, "unmapped": {"name": "account_disabled_spamming", "parameters": [{"name": "affected_email_address", "value": "bob@example.com"}], "type": "account_warning"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}}
+      ]
+    },
+    {
+      "about": "Google asks for more proof",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "metadata": {"log_name": "login", "product": {"name": "Workspace", "vendor_name": "Google"}, "tenant_uid": "C00example", "uid": "1", "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9"}, "status_id": 0, "type_uid": 300201, "unmapped": {"name": "login_challenge", "type": "login"}, "user": {"email_addr": "alice@example.com", "name": "alice@example.com"}}}
+      ]
+    }
+  ]
+}

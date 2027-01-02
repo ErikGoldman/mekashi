@@ -1,11 +1,17 @@
+use std::num::NonZeroU64;
+
 use parsers::install_starter_parsers;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{Kv, KvKey};
 use siem_contracts::own_logs::is_own_source;
+use siem_contracts::settings::save_record;
+use siem_contracts::test_log::test_source;
 use siem_contracts::{
-    BudgetScope, ErrorKind, InterfaceError, NonEmptyText, Result, SchemaVersion, Source, SourceId,
-    SourceScope, Stage, kv_keys,
+    BudgetScope, ErrorKind, InterfaceError, NonEmptyText, RawTtl, RawTtlSetting, Result,
+    SchemaVersion, Source, SourceId, SourceScope, Stage, kv_keys,
 };
+
+use uuid::Uuid;
 
 const GROUP_FIELDS: &str = include_str!("../../../../contracts/fixtures/golden/group_fields.json");
 const INDEX_TYPES: &str = include_str!("../../../../contracts/fixtures/golden/index_types.json");
@@ -42,15 +48,38 @@ pub async fn add_source(
         let message = format!("{} is for the logs of Mekashi itself", source_id.as_str());
         return Err(InterfaceError::new(ErrorKind::Permanent, message));
     }
-    let source = Source {
+    let source = enabled_source(source_id, name, credential);
+    let value = serde_json::to_string(&source).expect("a source is valid JSON");
+    create(kv, &kv_keys::source(&source.source_id), &value).await
+}
+
+/// Each half has 122 random bits.
+pub fn new_credential() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+/// Lets in the test logs of this system itself. Their files are of no use to anybody, so they go after a day. It can be called
+/// again, also with another credential.
+pub async fn install_test_source(kv: &dyn Kv, credential: &str) -> Result<()> {
+    let name = NonEmptyText::try_from("Test logs of Mekashi itself").expect("it is not empty");
+    let source = enabled_source(test_source(), name, credential);
+    save_record(kv, &kv_keys::source(&source.source_id), &source).await?;
+    let raw_ttl = RawTtlSetting {
+        schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
+        scope: SourceScope::Source(source.source_id),
+        raw_ttl: RawTtl::Days(NonZeroU64::MIN),
+    };
+    save_record(kv, &kv_keys::raw_ttl(&raw_ttl.scope), &raw_ttl).await
+}
+
+fn enabled_source(source_id: SourceId, name: NonEmptyText, credential: &str) -> Source {
+    Source {
         schema_version: SchemaVersion::try_from(1).expect("version 1 exists"),
         source_id,
         name,
         enabled: true,
         credential_digests: vec![sha256(credential.as_bytes())],
-    };
-    let value = serde_json::to_string(&source).expect("a source is valid JSON");
-    create(kv, &kv_keys::source(&source.source_id), &value).await
+    }
 }
 
 async fn create(kv: &dyn Kv, key: &KvKey, value: &str) -> Result<()> {

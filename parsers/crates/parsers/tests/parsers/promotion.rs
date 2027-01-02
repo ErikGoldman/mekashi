@@ -118,7 +118,6 @@ impl Promotion {
         let status = serde_json::json!({
             "schema_version": 1,
             "raw_object": raw_object,
-            "newest_received_at": "2026-01-15T12:00:00.000Z",
             "record_states": "w".repeat(raw_object.record_count as usize),
             "promotion_seq": 0,
             "deletion_started": is_going,

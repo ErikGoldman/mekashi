@@ -1,0 +1,6 @@
+[
+  {
+    "log": "",
+    "events": [{"activity_id": 0, "category_uid": 0, "class_uid": 0, "message": "A test log", "metadata": {"product": {"name": "Mekashi", "vendor_name": "Mekashi"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 0, "unmapped": {}}]
+  }
+]

@@ -50,6 +50,8 @@
   records, they are missing from the trends.
 - **A record that no parser can read keeps its raw file until a person gives it up.** The local page offers that for one
   log at a time. It cannot be undone. The history of the settings says who did it.
+- **A log that a sender repeats can wait for a person although its first copy is stored**, if the limit for late logs passed in between. It
+  can cause a message about unlikely times. Giving it up loses nothing.
 - **A test keeps its log as it is**, so a person must not paste secrets. A repair by AI
   keeps the logs that the model saw. Nothing can remove a test yet.
 

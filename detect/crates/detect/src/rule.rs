@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use serde::{Deserialize, Serialize};
@@ -7,19 +8,57 @@ use siem_contracts::{
     Event, FieldPath, Id, NonEmptyText, Severity, SourceId, TimeWindow, Timestamp,
 };
 
+use crate::RuleTests;
 use crate::condition::Condition;
 use crate::fields::Fields;
 
-const STARTER_RULES: [&str; 9] = [
-    include_str!("../../../rules/aws_cloudtrail_stopped.json"),
-    include_str!("../../../rules/aws_root_login_without_mfa.json"),
-    include_str!("../../../rules/aws_access_key_created.json"),
-    include_str!("../../../rules/aws_account_details_read.json"),
-    include_str!("../../../rules/aws_console_login_failed.json"),
-    include_str!("../../../rules/google_suspicious_login.json"),
-    include_str!("../../../rules/google_many_failed_logins.json"),
-    include_str!("../../../rules/ssh_login_after_failures.json"),
-    include_str!("../../../rules/ssh_many_failed_logins.json"),
+/// Each has a file with the rule, and one with its tests.
+macro_rules! starter_files {
+    ($($name:literal,)*) => {
+        &[$((
+            include_str!(concat!("../../../rules/", $name, ".json")),
+            include_str!(concat!("../../../rules/tests/", $name, ".json")),
+        ),)*]
+    };
+}
+
+const STARTER_RULES: &[(&str, &str)] = starter_files![
+    "aws_access_key_created",
+    "aws_account_details_read",
+    "aws_bucket_made_public",
+    "aws_bucket_protection_removed",
+    "aws_cloudtrail_stopped",
+    "aws_console_login_failed",
+    "aws_console_password_set",
+    "aws_defense_change_refused",
+    "aws_firewall_opened",
+    "aws_left_organization",
+    "aws_logging_changed",
+    "aws_mfa_removed",
+    "aws_role_made_admin",
+    "aws_root_access_key_created",
+    "aws_root_login_without_mfa",
+    "aws_snapshot_made_public",
+    "aws_threat_detection_off",
+    "aws_user_made_admin",
+    "google_account_attacked",
+    "google_domain_wide_access",
+    "google_mail_forwarded_outside",
+    "google_mailbox_copied",
+    "google_many_failed_logins",
+    "google_many_files_downloaded",
+    "google_sso_changed",
+    "google_super_admin_made",
+    "google_suspicious_login",
+    "google_two_step_off_for_all",
+    "google_two_step_off_for_user",
+    "linux_admin_rights_given",
+    "linux_protection_stopped",
+    "linux_second_root_user",
+    "linux_sudo_refused",
+    "linux_user_added",
+    "ssh_login_after_failures",
+    "ssh_many_failed_logins",
 ];
 
 /// What to look for in the events of one source.
@@ -62,8 +101,18 @@ pub enum InvalidRule {
 
 /// The rules of a new installation.
 pub fn starter_rules() -> Vec<Rule> {
-    let rules = STARTER_RULES.iter().map(|text| Rule::from_json(text));
+    let rules = STARTER_RULES.iter().map(|(rule, _)| Rule::from_json(rule));
     rules.collect::<Result<_, _>>().expect("a test reads them")
+}
+
+/// By the ID of the rule.
+pub fn starter_tests() -> HashMap<Id, RuleTests> {
+    let tests = STARTER_RULES.iter().map(|(_, tests)| {
+        let tests: RuleTests = serde_json::from_str(tests).expect("a test reads them");
+        tests
+    });
+    let ids = starter_rules().into_iter().map(|rule| rule.rule_id);
+    ids.zip(tests).collect()
 }
 
 impl Rule {
@@ -97,9 +146,9 @@ impl Rule {
         if fields.event.source_id != self.source_id {
             return None;
         }
-        let completes = self.completes.is_met_by(fields);
+        let completes = self.completes.is_met_by(fields.all());
         let after = self.after.as_ref();
-        let counts = after.is_some_and(|after| after.counts.is_met_by(fields));
+        let counts = after.is_some_and(|after| after.counts.is_met_by(fields.all()));
         match (completes, counts) {
             (true, true) => Some(EventRole::CompletesAndCounts),
             (true, false) => Some(EventRole::Completes),
@@ -133,7 +182,7 @@ impl Earlier {
     /// None if one of the fields has no value.
     fn group_of(&self, fields: &Fields) -> Option<Group> {
         let values = |places: &Vec<FieldPath>| {
-            let values = places.iter().flat_map(|place| fields.values_at(place));
+            let values = places.iter().flat_map(|place| fields.all().at(place));
             let values: Vec<String> = values.map(Value::to_string).collect();
             (!values.is_empty()).then_some(values)
         };

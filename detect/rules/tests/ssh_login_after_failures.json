@@ -1,0 +1,34 @@
+{
+  "finds": [
+    {
+      "about": "The sixth attempt works",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Failed password for root from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}, "times": 5},
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Accepted password for root from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}}
+      ]
+    }
+  ],
+  "ignores": [
+    {
+      "about": "Somebody mistyped the password",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Failed password for root from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}, "times": 4},
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Accepted password for root from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}}
+      ]
+    },
+    {
+      "about": "The login was for another user",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Failed password for root from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}, "times": 5},
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Accepted password for alice from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "alice"}}}
+      ]
+    },
+    {
+      "about": "The login was on another machine",
+      "events": [
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-1"}, "message": "Failed password for root from 203.0.113.9 port 50022 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50022}, "status_id": 2, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}, "times": 5},
+        {"fields": {"activity_id": 1, "category_uid": 3, "class_uid": 3002, "device": {"hostname": "web-2"}, "message": "Accepted password for root from 203.0.113.9 port 50023 ssh2", "metadata": {"product": {"name": "syslog", "vendor_name": "IETF"}, "version": "1.3.0"}, "severity_id": 1, "src_endpoint": {"ip": "203.0.113.9", "port": 50023}, "status_id": 1, "type_uid": 300201, "unmapped": {"app_name": "sshd", "facility": 10, "proc_id": "7", "severity": 6}, "user": {"name": "root"}}}
+      ]
+    }
+  ]
+}

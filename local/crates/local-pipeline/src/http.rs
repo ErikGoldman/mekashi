@@ -7,31 +7,34 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use budget::{save_budget, save_spending_limit};
+use budget::{LimitError, save_budget, save_spending_limit};
 use console::{ChannelError, Judgment, give_verdict};
 use detect::{
-    ImportError, InventoryList, KnownRule, Rule, RuleError, Trial, TrialError, WatchRequest,
-    import_inventory,
+    ImportError, InventoryList, KnownRule, Rule, RuleError, RuleTests, TestResult, Trial,
+    TrialError, WatchRequest, import_inventory, read_sigma_rule,
 };
 use ingest::SweepReport;
+use log_guide::{ExampleWish, GuideError, LogType, LogTypeFields};
 use model_gateway::AssignmentError;
 use parsers::{
     PromotionError, PromotionReport, UnreadableRecord, give_up, parser_acceptances,
     remove_own_parser_acceptance, save_parser_acceptance,
 };
+use rule_writer::{Answer, RuleWish, WriteError};
 use score::{
     GroupingError, common_entities, groupings, mark_as_common, reset_grouping, save_grouping,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use siem_contracts::SystemClock;
-use siem_contracts::interfaces::Budget;
+use siem_contracts::interfaces::{Budget, Clock};
 use siem_contracts::settings::all_records;
+use siem_contracts::test_log::{TestState, test_source};
 use siem_contracts::{
     BlobPath, BudgetSetting, Entity, EntityTypeScope, ErrorKind, GroupingSetting, Id,
     InterfaceError, Microusd, ModelTask, NonEmptyText, ParserAcceptanceSetting, QueryPage,
-    RawTtlSetting, Sha256, SourceId, SpendContext, SpendingLimitSetting, Stage, TraceId, kv_keys,
-    setting_changes,
+    RawTtlSetting, Sha256, SourceId, SourceScope, SpendContext, SpendingLimitSetting, Stage,
+    TraceId, kv_keys, setting_changes,
 };
 use sign_in::{Pages, Person, SignInError, protect};
 use storage::TableSize;
@@ -134,6 +137,11 @@ pub fn router(pipeline: Arc<LocalPipeline>, alarms: HeardAlarms) -> Router {
         .route("/api/assignments/{task}/restore", post(restore))
         .route("/api/rules", get(show_rules).post(save_rule))
         .route("/api/rules/{rule_id}/on", post(switch_rule))
+        // For admins, because each answer costs money.
+        .route("/api/rules/write", post(write_rule))
+        .route("/api/log-types", get(show_log_types))
+        .route("/api/log-types/{source_id}", get(show_fields_of_log_type))
+        .route("/api/log-types/example", post(find_example_log))
         .route("/api/parsers/{source_id}", get(show_parsers))
         .route("/api/parsers/{source_id}/promote", post(promote_parser))
         .route("/api/parsers/{source_id}/roll-back", post(roll_back_parser))
@@ -168,6 +176,9 @@ pub fn router(pipeline: Arc<LocalPipeline>, alarms: HeardAlarms) -> Router {
         .route("/api/events/days", post(show_days_of_value))
         .route("/api/raw-ttl/preview", post(preview_raw_ttl))
         .route("/api/rules/try", post(try_rule))
+        .route("/api/rules/events", post(show_events_of_log))
+        .route("/api/rules/test", post(test_new_rule))
+        .route("/api/rules/{rule_id}/test", post(test_known_rule))
         .route("/api/parsers/{source_id}/check", post(check_parser))
         .with_state(app.clone());
     let for_admins = Router::new()
@@ -175,6 +186,7 @@ pub fn router(pipeline: Arc<LocalPipeline>, alarms: HeardAlarms) -> Router {
         // Whoever runs the system locally is an admin. Nobody else could repair it.
         .route("/operator", get(|| async { Html(OPERATOR_PAGE) }))
         .route("/api/alarms", get(show_alarms))
+        .route("/api/test-log", get(show_test))
         .with_state(app);
     let pages = Pages {
         usual: page,
@@ -272,7 +284,7 @@ impl From<RuleError> for ApiError {
             RuleError::Unknown => {
                 InterfaceError::new(ErrorKind::NotFound, error.to_string()).into()
             }
-            RuleError::TooManyMatches(_) => Self::bad_request(&error),
+            RuleError::TooManyMatches(_) | RuleError::TestsTooLarge(_) => Self::bad_request(&error),
         }
     }
 }
@@ -285,6 +297,34 @@ impl From<TrialError> for ApiError {
                 InterfaceError::new(ErrorKind::Retryable, error.to_string()).into()
             }
             TrialError::NotImported(_) => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<WriteError> for ApiError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Trial(error) => error.into(),
+            _ => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<GuideError> for ApiError {
+    fn from(error: GuideError) -> Self {
+        match error {
+            GuideError::Interface(error) => error.into(),
+            GuideError::Trial(error) => error.into(),
+            _ => Self::bad_request(&error),
+        }
+    }
+}
+
+impl From<LimitError> for ApiError {
+    fn from(error: LimitError) -> Self {
+        match error {
+            LimitError::Interface(error) => error.into(),
+            LimitError::Program(_) => Self::internal(&error),
         }
     }
 }
@@ -326,6 +366,12 @@ async fn overview(State(app): State<Arc<App>>) -> ApiResult {
 
 async fn show_alarms(State(app): State<Arc<App>>) -> Json<Vec<Alarm>> {
     Json(app.alarms.all())
+}
+
+/// How long logs take, and whether senders can reach the system.
+async fn show_test(State(app): State<Arc<App>>) -> ApiResult {
+    let state = TestState::read(&*app.pipeline.kv).await?;
+    Ok(Json(json!({ "state": state, "now": SystemClock.now() })))
 }
 
 async fn request(State(app): State<Arc<App>>, Path(message_id): Path<String>) -> ApiResult {
@@ -472,7 +518,8 @@ async fn set_spending_limit(
 
 async fn show_settings(State(app): State<Arc<App>>) -> ApiResult {
     let kv = &*app.pipeline.kv;
-    let raw_ttls: Vec<RawTtlSetting> = all_records(kv, kv_keys::RAW_TTLS).await?;
+    let mut raw_ttls: Vec<RawTtlSetting> = all_records(kv, kv_keys::RAW_TTLS).await?;
+    raw_ttls.retain(|setting| setting.scope != SourceScope::Source(test_source()));
     let changes = setting_changes(kv).await?;
     let newest: Vec<_> = changes.iter().rev().take(CHANGES_SHOWN).collect();
     Ok(Json(json!({
@@ -729,14 +776,29 @@ async fn reset_parser_acceptance(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn show_rules(State(app): State<Arc<App>>) -> Result<Json<Vec<KnownRule>>, ApiError> {
-    Ok(Json(app.pipeline.rule_book.rules().await?))
+#[derive(Serialize)]
+struct ShownRule {
+    #[serde(flatten)]
+    known: KnownRule,
+    tests: RuleTests,
+}
+
+async fn show_rules(State(app): State<Arc<App>>) -> Result<Json<Vec<ShownRule>>, ApiError> {
+    let book = &app.pipeline.rule_book;
+    let mut tests = book.tests().await?;
+    let rules = book.rules().await?.into_iter().map(|known| ShownRule {
+        tests: tests.remove(&known.rule.rule_id).unwrap_or_default(),
+        known,
+    });
+    Ok(Json(rules.collect()))
 }
 
 /// A rule in the Sigma format.
 #[derive(Deserialize)]
 struct NewRule {
     sigma: String,
+    #[serde(default)]
+    tests: RuleTests,
 }
 
 async fn try_rule(
@@ -746,16 +808,106 @@ async fn try_rule(
     Ok(Json(app.pipeline.rule_trials.run(&new.sigma).await?))
 }
 
+async fn test_new_rule(
+    State(app): State<Arc<App>>,
+    Json(new): Json<NewRule>,
+) -> Result<Json<Vec<TestResult>>, ApiError> {
+    let rule = read_sigma_rule(&new.sigma).map_err(TrialError::from)?;
+    let trials = &app.pipeline.rule_trials;
+    Ok(Json(trials.test(&rule, &new.tests).await?))
+}
+
+#[derive(Deserialize)]
+struct PastedLog {
+    /// It says which source the log is from.
+    sigma: String,
+    log: String,
+}
+
+/// What a rule sees of a log, so that a person does not have to write the fields of a test. It stores nothing.
+async fn show_events_of_log(
+    State(app): State<Arc<App>>,
+    Json(pasted): Json<PastedLog>,
+) -> Result<Json<Vec<Value>>, ApiError> {
+    let rule = read_sigma_rule(&pasted.sigma).map_err(TrialError::from)?;
+    let guide = &app.pipeline.log_guide;
+    let events = guide.read_log(&rule.source_id, &pasted.log).await?;
+    let events = events.map_err(|problem| {
+        ApiError::bad_request(&format!("the parser cannot read it: {problem}"))
+    })?;
+    Ok(Json(events))
+}
+
+async fn test_known_rule(
+    State(app): State<Arc<App>>,
+    Path(rule_id): Path<Id>,
+) -> Result<Json<Vec<TestResult>>, ApiError> {
+    let book = &app.pipeline.rule_book;
+    let mut rules = book.rules().await?.into_iter();
+    let known = rules.find(|it| it.rule.rule_id == rule_id);
+    let known = known.ok_or(RuleError::Unknown)?;
+    let tests = book.tests().await?.remove(&rule_id).unwrap_or_default();
+    let trials = &app.pipeline.rule_trials;
+    Ok(Json(trials.test(&known.rule, &tests).await?))
+}
+
+/// Asks a model, which can take minutes. The person saves the draft, or does not.
+async fn write_rule(
+    State(app): State<Arc<App>>,
+    Json(wish): Json<RuleWish>,
+) -> Result<Json<Answer>, ApiError> {
+    refuse_at_the_spending_limit(&app).await?;
+    Ok(Json(app.pipeline.rule_writer.write(&wish).await?))
+}
+
+async fn refuse_at_the_spending_limit(app: &App) -> Result<(), ApiError> {
+    match app.pipeline.spending_limit.status().await?.is_reached {
+        true => Err(ApiError::bad_request(
+            &"the spending limit of today is reached, so no model is asked",
+        )),
+        false => Ok(()),
+    }
+}
+
+async fn show_log_types(State(app): State<Arc<App>>) -> Result<Json<Vec<LogType>>, ApiError> {
+    Ok(Json(app.pipeline.log_guide.log_types().await?))
+}
+
+async fn show_fields_of_log_type(
+    State(app): State<Arc<App>>,
+    Path(source_id): Path<SourceId>,
+) -> Result<Json<LogTypeFields>, ApiError> {
+    Ok(Json(app.pipeline.log_guide.fields(&source_id).await?))
+}
+
+/// A model reads the web, which can take minutes. Nothing is saved.
+async fn find_example_log(
+    State(app): State<Arc<App>>,
+    Json(wish): Json<ExampleWish>,
+) -> Result<Json<log_guide::Answer>, ApiError> {
+    refuse_at_the_spending_limit(&app).await?;
+    Ok(Json(app.pipeline.log_guide.find_example(&wish).await?))
+}
+
 async fn save_rule(
     State(app): State<Arc<App>>,
     person: Person,
     Json(new): Json<NewRule>,
 ) -> Result<Json<Rule>, ApiError> {
     let trial = app.pipeline.rule_trials.run(&new.sigma).await?;
+    let results = app.pipeline.rule_trials.test(&trial.rule, &new.tests);
+    let results = results.await?;
+    let failed = results.iter().filter(|it| !it.is_passed()).count();
+    if failed > 0 {
+        return Err(ApiError::bad_request(&format!(
+            "the rule is not saved, because it fails {failed} of its {} tests",
+            results.len()
+        )));
+    }
     Ok(Json(
         app.pipeline
             .rule_book
-            .save(&app.pipeline.editor(&person), trial)
+            .save(&app.pipeline.editor(&person), trial, new.tests)
             .await?,
     ))
 }

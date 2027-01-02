@@ -1,12 +1,12 @@
 [
   {
     "rule_id": "aws_cloudtrail_stopped",
-    "rule_version": 1,
+    "rule_version": 2,
     "source_id": "cloudtrail",
     "severity": "high",
     "mandatory_alert": true,
     "window_seconds": 60,
-    "condition": "One event where ocsf.api.service.name is cloudtrail.amazonaws.com and ocsf.api.operation is StopLogging. One signal per event."
+    "condition": "One event where ocsf.status_id is 1, ocsf.api.service.name is cloudtrail.amazonaws.com and ocsf.api.operation is StopLogging or DeleteTrail. One signal per event."
   },
   {
     "rule_id": "aws_root_login_without_mfa",

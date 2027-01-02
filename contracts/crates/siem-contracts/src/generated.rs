@@ -246,10 +246,13 @@ pub struct BatchCommitted {
     ///The same as in ParsedBatch, so that a reader of new events needs no query. The files never change.
     pub event_files: ::std::vec::Vec<FinishedFile>,
     pub is_replay: bool,
+    ///That of the raw object.
+    pub newest_received_at: Timestamp,
     pub raw_object_id: Id,
     pub schema_version: SchemaVersion,
     ///Of this part of the table.
     pub snapshot_id: SnapshotId,
+    pub source_id: SourceId,
     pub table: TableName,
     pub table_part: crate::checked::Bounded<0, 7>,
     pub trace_id: TraceId,
@@ -1265,6 +1268,8 @@ pub enum ModelOutcome {
         ///What the provider calls the model that answered.
         model_id: NonEmptyText,
         output: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+        ///All that were opened, also those that the model does not mention.
+        pages: ::std::vec::Vec<WebPage>,
     },
     /**ModelFailed
 
@@ -1299,6 +1304,13 @@ pub struct ModelRequest {
     ///JSON Schema the output must satisfy.
     pub output_schema: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     pub purpose: ModelTask,
+    ///Without it, the model reads nothing from the web.
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub web: ::std::option::Option<WebReading>,
 }
 ///What a model call is for. Code names a task and never a model.
 #[derive(
@@ -1326,6 +1338,10 @@ pub enum ModelTask {
     DraftAlertPayload,
     #[serde(rename = "parser_review")]
     ParserReview,
+    #[serde(rename = "rule_writing")]
+    RuleWriting,
+    #[serde(rename = "log_examples")]
+    LogExamples,
 }
 impl ::std::convert::TryFrom<&str> for ModelTask {
     type Error = self::error::ConversionError;
@@ -1350,6 +1366,8 @@ impl ::std::fmt::Display for ModelTask {
             Self::InvestigateComplex => f.write_str("investigate_complex"),
             Self::DraftAlertPayload => f.write_str("draft_alert_payload"),
             Self::ParserReview => f.write_str("parser_review"),
+            Self::RuleWriting => f.write_str("rule_writing"),
+            Self::LogExamples => f.write_str("log_examples"),
         }
     }
 }
@@ -1363,6 +1381,8 @@ impl ::std::str::FromStr for ModelTask {
             "investigate_complex" => Ok(Self::InvestigateComplex),
             "draft_alert_payload" => Ok(Self::DraftAlertPayload),
             "parser_review" => Ok(Self::ParserReview),
+            "rule_writing" => Ok(Self::RuleWriting),
+            "log_examples" => Ok(Self::LogExamples),
             _ => Err("invalid value".into()),
         }
     }
@@ -1552,6 +1572,8 @@ pub struct ParsedBatch {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub is_replay: ::std::option::Option<bool>,
+    ///That of the raw object.
+    pub newest_received_at: Timestamp,
     pub parser_id: Id,
     ///Increases with every parser promotion or rollback. The highest value wins.
     pub promotion_seq: u64,
@@ -1793,6 +1815,8 @@ pub struct RawObjectRef {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub is_replay: ::std::option::Option<bool>,
+    ///When the newest envelope arrived. The time to live counts from here, and it says how far the logs of the source have come.
+    pub newest_received_at: Timestamp,
     pub path: BlobPath,
     pub raw_object_id: Id,
     pub record_count: u64,
@@ -1809,8 +1833,6 @@ pub struct RawObjectRef {
 pub struct RawObjectStatus {
     ///When true, the object may already be gone. Do not parse or replay it.
     pub deletion_started: bool,
-    ///The time to live counts from here.
-    pub newest_received_at: Timestamp,
     ///The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.
     pub promotion_seq: u64,
     pub raw_object: RawObjectRef,
@@ -3091,6 +3113,24 @@ impl ::std::str::FromStr for VerdictLabel {
             _ => Err("invalid value".into()),
         }
     }
+}
+///A page that the provider opened, as it says and not as the model says.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub struct WebPage {
+    ///Empty if the page is no text, such as a PDF.
+    pub text: ::std::string::String,
+    pub title: ::std::string::String,
+    pub url: NonEmptyText,
+}
+///The provider searches the web and opens pages for the model. What the model searches for leaves the system, so such a call must not hold logs.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WebReading {
+    pub max_pages: crate::checked::Bounded<1, 4294967295>,
+    pub max_searches: crate::checked::Bounded<1, 4294967295>,
+    ///A longer page is cut off here.
+    pub max_tokens_of_a_page: crate::checked::Bounded<1, 4294967295>,
 }
 /// Error types.
 pub mod error {

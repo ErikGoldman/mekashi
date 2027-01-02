@@ -77,7 +77,7 @@ pub(crate) fn to_parsed_object(
                     events: u32::try_from(events.len()).expect("a record gives few events"),
                 });
                 let events = (0..).zip(events).map(|(position, event)| {
-                    to_event(position, event, &header, reference, version)
+                    to_event(position, event, &header, &reference.raw_object_id, version)
                 });
                 parsed.events.extend(events);
             }
@@ -91,11 +91,11 @@ pub(crate) fn to_parsed_object(
     parsed
 }
 
-fn to_event(
+pub(crate) fn to_event(
     position: u64,
     event: ParsedEvent,
     header: &EnvelopeHeader,
-    reference: &RawObjectRef,
+    raw_object_id: &Id,
     version: &ParserVersion,
 ) -> Event {
     let ocsf = serde_json::to_value(&event.ocsf).expect("OCSF fields are valid JSON");
@@ -105,8 +105,8 @@ fn to_event(
         event_id: event_id(&header.record_id, position),
         record_id: header.record_id.clone(),
         position,
-        raw_object_id: reference.raw_object_id.clone(),
-        source_id: reference.source_id.clone(),
+        raw_object_id: raw_object_id.clone(),
+        source_id: header.source_id.clone(),
         parser_id: version.parser_id.clone(),
         promotion_seq: version.promotion_seq,
         entities: entities(&ocsf, &event.unmapped, &version.settings.group_fields),

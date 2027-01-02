@@ -96,6 +96,7 @@ pub(crate) fn question(
         output_schema: schema(progress.can_go_deeper, progress.is_last),
         max_output_tokens: MAX_OUTPUT_TOKENS.try_into().expect("it is not zero"),
         max_cost_microusd,
+        web: None,
         not_by: None,
     }
 }

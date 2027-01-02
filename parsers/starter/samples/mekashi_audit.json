@@ -1,0 +1,10 @@
+[
+  {
+    "log": {"time": "2026-01-15T10:00:00Z", "kind": "sign_in", "user": "alex", "is_success": false},
+    "events": [{"activity_id": 1, "category_uid": 3, "class_uid": 3002, "message": "alex failed to sign in", "metadata": {"log_name": "audit", "product": {"name": "Mekashi", "vendor_name": "Mekashi"}, "version": "1.3.0"}, "severity_id": 1, "status_id": 2, "type_uid": 300201, "unmapped": {"kind": "sign_in"}, "user": {"name": "alex"}}]
+  },
+  {
+    "log": {"time": "2026-01-15T10:00:00Z", "kind": "setting_change", "user": "alex", "action": "update", "what": "rule", "old_value": {"is_on": true}, "new_value": {"is_on": false}},
+    "events": [{"activity_id": 3, "actor": {"user": {"name": "alex"}}, "category_uid": 3, "class_uid": 3004, "entity": {"data": {"is_on": true}, "type": "rule"}, "entity_result": {"data": {"is_on": false}, "type": "rule"}, "message": "alex: update rule", "metadata": {"log_name": "audit", "product": {"name": "Mekashi", "vendor_name": "Mekashi"}, "version": "1.3.0"}, "severity_id": 1, "type_uid": 300403, "unmapped": {"kind": "setting_change"}}]
+  }
+]

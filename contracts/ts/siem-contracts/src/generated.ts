@@ -173,7 +173,9 @@ export type ModelTask =
   | "investigate_simple"
   | "investigate_complex"
   | "draft_alert_payload"
-  | "parser_review";
+  | "parser_review"
+  | "rule_writing"
+  | "log_examples";
 /**
  * Tokens of a model.
  */
@@ -334,6 +336,11 @@ export interface BatchCommitted {
   trace_id: TraceId;
   table: TableName;
   table_part: PartNumber;
+  source_id: SourceId;
+  /**
+   * That of the raw object.
+   */
+  newest_received_at: Timestamp;
   raw_object_id: Id;
   /**
    * Of this part of the table.
@@ -718,7 +725,22 @@ export interface ModelCompleted {
   output: {
     [k: string]: unknown;
   };
+  /**
+   * All that were opened, also those that the model does not mention.
+   */
+  pages: WebPage[];
   cost_microusd: Microusd;
+}
+/**
+ * A page that the provider opened, as it says and not as the model says.
+ */
+export interface WebPage {
+  url: NonEmptyText;
+  title: string;
+  /**
+   * Empty if the page is no text, such as a PDF.
+   */
+  text: string;
 }
 /**
  * The model was asked and paid, but refused, was cut off, or gave something that does not match output_schema.
@@ -754,6 +776,10 @@ export interface ModelRequest {
    */
   max_cost_microusd: Microusd;
   /**
+   * Without it, the model reads nothing from the web.
+   */
+  web?: WebReading;
+  /**
    * The model_id of a model that may not answer, because it wrote what this call reviews.
    */
   not_by?: NonEmptyText;
@@ -772,6 +798,17 @@ export interface SpendContext {
    * Absent when the work belongs to no single source.
    */
   source_id?: SourceId;
+}
+/**
+ * The provider searches the web and opens pages for the model. What the model searches for leaves the system, so such a call must not hold logs.
+ */
+export interface WebReading {
+  max_searches: TokenCount;
+  max_pages: TokenCount;
+  /**
+   * A longer page is cut off here.
+   */
+  max_tokens_of_a_page: TokenCount;
 }
 /**
  * Where the rows of raw objects go. An object belongs to the parts that were open when its newest log was received, so whoever stores it again, however late, chooses the same part. The scaler opens more parts when those that are open are not fast enough, and closes some when there is little to do. Readers look at all parts. Read by Ingest. Without it, only part 0 is open.
@@ -822,6 +859,10 @@ export interface ParsedBatch {
   schema_version: SchemaVersion;
   trace_id: TraceId;
   source_id: SourceId;
+  /**
+   * That of the raw object.
+   */
+  newest_received_at: Timestamp;
   raw_object_id: Id;
   raw_object_path: BlobPath;
   /**
@@ -993,6 +1034,10 @@ export interface RawObjectRef {
   raw_object_id: Id;
   path: BlobPath;
   source_id: SourceId;
+  /**
+   * When the newest envelope arrived. The time to live counts from here, and it says how far the logs of the source have come.
+   */
+  newest_received_at: Timestamp;
   record_count: number;
   /**
    * Digest of the stored object's bytes, after framing and compression.
@@ -1013,10 +1058,6 @@ export interface RawObjectRef {
 export interface RawObjectStatus {
   schema_version: SchemaVersion;
   raw_object: RawObjectRef;
-  /**
-   * The time to live counts from here.
-   */
-  newest_received_at: Timestamp;
   record_states: RecordStates;
   /**
    * The parser that record_states is about. Parsers write it before they hand on what this parser made of the object, and all other than discarded records are waiting then. 0 before that, or if the source has no parser.

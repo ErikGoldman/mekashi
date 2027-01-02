@@ -93,7 +93,10 @@ impl RegisteredModels {
         let mut lost = Microusd(0);
         loop {
             let facts = ModelFacts {
-                max_cost_microusd: request.max_cost_microusd.saturating_sub(*lost),
+                max_cost_microusd: request
+                    .max_cost_microusd
+                    .saturating_sub(*lost)
+                    .saturating_sub(*question.most_for_searches()),
                 ..facts(request, &question, &candidates)
             };
             let chosen = match self.program.ask(&facts).await.map_err(retryable)? {
@@ -147,12 +150,17 @@ impl RegisteredModels {
             found => found?,
         };
         Ok(match provider.ask(model, &credential, question).await {
-            ProviderAnswer::Output { output, usage } => {
+            ProviderAnswer::Output {
+                output,
+                pages,
+                usage,
+            } => {
                 let cost_microusd = self.record(context, model, usage).await;
                 Attempt::Finished(match mismatch(&question.output_schema, &output) {
                     None => ModelOutcome::Completed {
                         model_id: model.model_id.clone(),
                         output,
+                        pages,
                         cost_microusd,
                     },
                     Some(reason) => failed(&reason, cost_microusd),
@@ -167,6 +175,10 @@ impl RegisteredModels {
                 let most = Usage {
                     input_tokens: question.most_input_tokens().into(),
                     output_tokens: question.max_output_tokens.into(),
+                    searches: question
+                        .web
+                        .as_ref()
+                        .map_or(0, |web| web.max_searches.into()),
                 };
                 let cost = self.record(context, model, most).await;
                 Attempt::Down { reason, cost }

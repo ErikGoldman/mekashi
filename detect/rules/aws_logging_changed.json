@@ -1,0 +1,43 @@
+{
+  "rule_id": "aws_logging_changed",
+  "rule_version": 1,
+  "title": "Someone changed or stopped a log of AWS",
+  "source_id": "cloudtrail",
+  "severity": "medium",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "status_id": 1 } },
+      {
+        "any": [
+          {
+            "all": [
+              { "fields": { "api.service.name": "cloudtrail.amazonaws.com" } },
+              {
+                "any": [
+                  { "fields": { "api.operation": "UpdateTrail" } },
+                  { "fields": { "api.operation": "PutEventSelectors" } },
+                  { "fields": { "api.operation": "StopEventDataStoreIngestion" } },
+                  { "fields": { "api.operation": "DeleteEventDataStore" } }
+                ]
+              }
+            ]
+          },
+          {
+            "all": [
+              { "fields": { "api.service.name": "config.amazonaws.com" } },
+              {
+                "any": [
+                  { "fields": { "api.operation": "StopConfigurationRecorder" } },
+                  { "fields": { "api.operation": "DeleteConfigurationRecorder" } }
+                ]
+              }
+            ]
+          },
+          { "fields": { "api.service.name": "ec2.amazonaws.com", "api.operation": "DeleteFlowLogs" } }
+        ]
+      }
+    ]
+  }
+}

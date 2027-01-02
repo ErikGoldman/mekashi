@@ -4,6 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use siem_contracts::identity::sha256;
 use siem_contracts::interfaces::{BlobStore, Clock, Kv, MAX_MESSAGE_BYTES, Queue};
+use siem_contracts::progress::{Progress, Step};
 use siem_contracts::settings::find_record;
 use siem_contracts::{
     Envelope, EnvelopeBody, EnvelopeHeader, Id, InterfaceError, NonEmptyText, SchemaVersion,
@@ -23,6 +24,7 @@ pub struct Endpoint {
     /// Read by the [`Batcher`](crate::Batcher).
     pub queue: Arc<dyn Queue>,
     pub clock: Arc<dyn Clock>,
+    pub progress: Progress,
     /// For the bodies that arrive at the same time.
     pub memory: UploadMemory,
 }
@@ -101,7 +103,16 @@ impl Endpoint {
             received_at: self.clock.now(),
             content_type: submission.content_type,
         };
-        hand_over(&*self.queue, &*self.blobs, envelope, &submission.body).await?;
+        // The log counts even if nobody can note that it is on its way.
+        let (source_id, received_at) = (envelope.source_id.clone(), envelope.received_at.clone());
+        let (stored, noted) = tokio::join!(
+            hand_over(&*self.queue, &*self.blobs, envelope, &submission.body),
+            self.progress.note(&source_id, Step::Received, &received_at),
+        );
+        if let Err(error) = noted {
+            tracing::warn!(%error, "nobody noted that a log is on its way");
+        }
+        stored?;
         Ok(record_id)
     }
 

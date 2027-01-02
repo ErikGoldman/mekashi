@@ -39,10 +39,12 @@ impl ModelProvider for StandIn {
             false => json!({ "answer": self.repair(question) }),
         };
         ProviderAnswer::Output {
+            pages: Vec::new(),
             output: serde_json::from_value(answer).unwrap(),
             usage: Usage {
                 input_tokens: 0,
                 output_tokens: 0,
+                searches: 0,
             },
         }
     }

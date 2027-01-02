@@ -186,6 +186,7 @@ impl Stores {
             "path": format!("raw/{source_id}/2026-01-15/{raw_object_id}.zst"),
             "raw_object_id": raw_object_id,
             "source_id": source_id,
+            "newest_received_at": "2026-01-15T12:00:00.000Z",
             "record_count": record_count,
             "sha256": stored.sha256,
             "table_part": 0,
@@ -197,8 +198,7 @@ impl Stores {
 
     pub async fn announce_stored(&self, reference: &RawObjectRef, stored: &[u8]) {
         self.blobs.put_new(&reference.path, stored).await.unwrap();
-        let received_at = Timestamp::try_from("2026-01-15T12:00:00.000Z").unwrap();
-        let status = RawObjectStatus::all_waiting(reference.clone(), received_at);
+        let status = RawObjectStatus::all_waiting(reference.clone());
         let key = kv_keys::raw_object_status(&reference.source_id, &reference.path);
         self.write(&key, &serde_json::to_string(&status).unwrap())
             .await;

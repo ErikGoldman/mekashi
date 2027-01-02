@@ -17,13 +17,16 @@ mod interface_error;
 pub mod interfaces;
 pub mod kv_keys;
 pub mod last_arrivals;
+mod noted_minutes;
 pub mod own_logs;
+pub mod progress;
 pub mod query;
 pub mod raw_object;
 mod raw_object_status;
 mod setting_changes;
 pub mod settings;
 pub mod table_parts;
+pub mod test_log;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod time;

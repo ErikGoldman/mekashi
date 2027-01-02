@@ -5,6 +5,7 @@ mod world;
 
 use std::collections::HashSet;
 
+use detect::{Rule, starter_rules};
 use model_gateway::Question;
 use serde_json::{Value, json};
 use siem_contracts::UntrustedContent;
@@ -207,10 +208,13 @@ async fn the_parser_is_still_the_old_one(world: &World) {
 
 async fn no_rule_changed(world: &World) {
     let rules = world.get("/api/rules").await;
-    for known in rules.as_array().unwrap() {
-        assert_eq!(
-            (&known["is_on"], &known["rule"]["rule_version"]),
-            (&json!(true), &json!(1))
-        );
-    }
+    let rules = rules.as_array().unwrap().iter();
+    assert!(rules.clone().all(|known| known["is_on"] == true));
+    let mut rules: Vec<Rule> = rules
+        .map(|known| serde_json::from_value(known["rule"].clone()).unwrap())
+        .collect();
+    let mut expected = starter_rules();
+    rules.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+    expected.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+    assert_eq!(rules, expected);
 }

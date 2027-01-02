@@ -7,7 +7,8 @@ use decision_programs::ProgramClient;
 use serde_json::json;
 use siem_contracts::decisions::Batching;
 use siem_contracts::interfaces::Clock;
-use siem_contracts::interfaces::{BlobStore, Queue};
+use siem_contracts::interfaces::{BlobStore, Kv, Queue};
+use siem_contracts::progress::{SourceProgress, progress_of};
 use siem_contracts::settings::save_record;
 use siem_contracts::table_parts::FIRST_PART;
 use siem_contracts::testing::FaultTiming;
@@ -218,4 +219,66 @@ async fn open_all_parts(pipeline: &Pipeline) {
     save_record(&*pipeline.kv, &kv_keys::open_parts(), &open)
         .await
         .unwrap();
+}
+
+async fn progress_of_syslog(pipeline: &Pipeline) -> SourceProgress {
+    let sources = ["syslog".parse().unwrap()];
+    let progress = progress_of(&*pipeline.kv, &sources).await.unwrap();
+    progress.into_iter().next().unwrap()
+}
+
+/// Otherwise every machine would look silent when the batcher is behind.
+#[tokio::test]
+async fn a_log_is_known_to_be_on_its_way_until_it_is_in_a_raw_file() {
+    let pipeline = Pipeline::new().await;
+    let start = pipeline.clock.now();
+    pipeline.send_until_accepted("syslog", "key", b"a").await;
+    pipeline.clock.advance_ms(60 * 60 * 1000);
+    let now = pipeline.clock.now();
+    let progress = progress_of_syslog(&pipeline).await;
+    assert!(progress.bundled_until(&now) < start);
+
+    pipeline.run_batcher(1).await;
+    let progress = progress_of_syslog(&pipeline).await;
+    assert_eq!(progress.bundled_until(&now), now);
+    assert!(progress.detected_until(&now) < start);
+}
+
+/// Otherwise somebody would rely on an arrival that is not there, and call the source silent.
+#[tokio::test]
+async fn an_arrival_is_noted_before_the_progress_whatever_fails() {
+    let pipeline = Pipeline::new().await;
+    pipeline.send_until_accepted("syslog", "key", b"a").await;
+    let now = pipeline.clock.now();
+    let arrival = kv_keys::last_arrival(&"syslog".parse().unwrap(), None);
+    // One more each time. So each write is once the first that lands without the batcher knowing it.
+    for failures in 1.. {
+        if pipeline.accepted.waiting() == 0 {
+            break;
+        }
+        for _ in 0..failures {
+            let faults = &pipeline.kv.faults;
+            faults.fail_next("kv.put_if_absent", ErrorKind::Retryable, FaultTiming::After);
+        }
+        let batcher = pipeline.new_batcher();
+        pipeline.accepted.deliver(&batcher, 1).await.unwrap();
+        let is_bundled = progress_of_syslog(&pipeline).await.bundled_until(&now) == now;
+        assert!(!is_bundled || pipeline.kv.get(&arrival).await.is_ok());
+    }
+    assert_eq!(pipeline.accepted.dead_letters(), []);
+}
+
+/// The sender would send it again, although it is stored.
+#[tokio::test]
+async fn a_log_is_accepted_even_if_nobody_can_note_that_it_is_on_its_way() {
+    let pipeline = Pipeline::new().await;
+    let faults = &pipeline.kv.faults;
+    faults.fail_next(
+        "kv.put_if_absent",
+        ErrorKind::Retryable,
+        FaultTiming::Before,
+    );
+    pipeline.send_until_accepted("syslog", "key", b"a").await;
+    assert_eq!(pipeline.accepted.waiting(), 1);
+    assert_eq!(progress_of_syslog(&pipeline).await.received, None);
 }

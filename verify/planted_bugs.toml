@@ -186,8 +186,8 @@ test = "cargo test -p detect"
 invariant = "I8"
 name = "a model gets logs among its instructions"
 file = "budget/crates/model-gateway/src/question.rs"
-old = "instructions: format!(\"{}\\n\\n{ABOUT_THE_DATA}\", instructions.as_str()),"
-new = "instructions: format!(\"{}\\n\\n{ABOUT_THE_DATA}{untrusted:?}\", instructions.as_str()),"
+old = "let mut instructions = format!(\"{}\\n\\n{ABOUT_THE_DATA}\", instructions.as_str());"
+new = "let mut instructions = format!(\"{}\\n\\n{ABOUT_THE_DATA}{untrusted:?}\", instructions.as_str());"
 test = "cargo test -p verify --test hostile_logs"
 
 [[bug]]
@@ -205,6 +205,22 @@ file = "investigate/crates/investigate/src/reports.rs"
 old = ".map(|number| evidence.get(usize::try_from(*number).ok()?).cloned())"
 new = ".map(|_| evidence.last().cloned())"
 test = "cargo test -p investigate"
+
+[[bug]]
+invariant = "I5"
+name = "AI writes rules although the spending limit is reached"
+file = "local/crates/local-pipeline/src/http.rs"
+old = "match app.pipeline.spending_limit.status().await?.is_reached {\n        true => Err("
+new = "match false && app.pipeline.spending_limit.status().await?.is_reached {\n        true => Err("
+test = "cargo test -p local-pipeline --test page"
+
+[[bug]]
+invariant = "I8"
+name = "a rule that AI wrote is saved without a person"
+file = "local/crates/local-pipeline/src/http.rs"
+old = "    Json(wish): Json<RuleWish>,\n) -> Result<Json<Answer>, ApiError> {\n"
+new = "    person: Person,\n    Json(wish): Json<RuleWish>,\n) -> Result<Json<Answer>, ApiError> {\n    if let rule_writer::Draft::Rule { trial, tests, .. } = app.pipeline.rule_writer.write(&wish).await?.draft {\n        app.pipeline.rule_book.save(&app.pipeline.editor(&person), *trial, tests).await?;\n    }\n"
+test = "cargo test -p local-pipeline --test page"
 
 [[bug]]
 invariant = "I10"

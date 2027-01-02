@@ -72,3 +72,26 @@
   in the output of a program are not checked for that yet.
 - **The audit log arrives within about 10 minutes on AWS**, because a check sends it. A job would need a program that always
   runs. Locally it takes 5 seconds.
+
+## Test logs
+
+- **The system sends a log to itself once a minute**, through the public address and with a credential, like any sender. Operators see how long it takes to the
+  detector. The queues cannot show that: a queue that is empty also looks fine if nothing reaches it.
+- **Only while others send logs too.** A log a minute would keep `collect`, `parse`, `store` and `detect` awake for ever, which costs roughly 200 to 250 dollars a
+  month by the prices that I remember. While nobody sends, the test only asks the endpoint whether it is there, and wakes nobody.
+- **After a failure only a real log opens the entrance again**, even if nobody else sends. That an endpoint answers does not show that it
+  can store a log.
+- **One failed try means nothing.** Silences wait, and operators hear of it, only after 5 minutes without a try that worked.
+- **`watch` is a service of its own that is always there.** It costs about 13 dollars a month. In `scale` it would cost nothing, but then the
+  one that starts all others would have a credential and talk to the internet, and nobody would notice if both stop.
+- **`watch` comes in by IPv6.** The load balancer only lets in the senders that somebody allowed, and a program on Fargate has another IPv4 address at
+  each start. A NAT gateway with a fixed one would cost about 36 dollars a month more. IPv6 is free, and the load balancer allows exactly the network of
+  this installation. The logs use the public name, the certificate and the same rules as all others, but do not leave the network of AWS. So the test does not
+  show whether the internet before it works.
+- **The source of the test logs is `mekashi_test`.** Nobody can add a source with such a name. One condition where every query reads its tables hides it,
+  so it is in no search, no count and no comparison. No rule looks at it. Its raw files go after a day. Its events stay in the table: a tiny row a minute, only
+  while others send.
+- **The credential is made by `add-source`**, when it is run for the first time, and is never printed. OpenTofu only creates an empty secret, because
+  everything that it writes into a secret is also in its state.
+- **Once there are accounts, the source belongs to the one of the operators.** With fair queues its logs overtake those of a busy customer. So they
+  measure the system, and the notes of each source measure what one customer waits for.

@@ -38,6 +38,7 @@ fn reference(source: &str, stored: &StoredObject) -> RawObjectRef {
         "raw_object_id": raw_object_id,
         "path": path(&source_id, written_at, &raw_object_id),
         "source_id": source_id,
+        "newest_received_at": written_at,
         "record_count": envelopes.len(),
         "sha256": stored.sha256,
         "table_part": 0,

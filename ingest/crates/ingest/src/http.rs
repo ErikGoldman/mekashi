@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::StreamExt;
 use serde_json::json;
@@ -17,12 +17,16 @@ use crate::upload_memory::Reserved;
 
 const RETRY_AFTER_SECONDS: &str = "5";
 
+/// Asks nothing of anybody else. During an outage of AWS, a load balancer would otherwise replace every process.
+pub const IS_RUNNING: &str = "/healthz";
+
 /// `POST /v1/logs/{source_id}` with `Authorization: Bearer <credential>`, and optionally an
 /// `Idempotency-Key`.
 pub fn router(endpoint: Arc<Endpoint>) -> Router {
     Router::new()
         .route("/v1/logs/{source_id}", post(receive))
         .with_state(endpoint)
+        .route(IS_RUNNING, get(|| async {}))
 }
 
 async fn receive(

@@ -83,6 +83,8 @@ impl Committer for EventCommitter {
                 trace_id: batch.trace_id.clone(),
                 table: TableName::Events,
                 table_part: batch.table_part,
+                source_id: batch.source_id.clone(),
+                newest_received_at: batch.newest_received_at.clone(),
                 raw_object_id: batch.raw_object_id.clone(),
                 snapshot_id: (*snapshot_id).clone(),
                 event_files: batch.event_files.clone(),

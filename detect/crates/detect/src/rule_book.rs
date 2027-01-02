@@ -3,15 +3,20 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use siem_contracts::interfaces::{Kv, KvKey};
-use siem_contracts::settings::all_records;
+use siem_contracts::settings::{all_records, find_record};
 use siem_contracts::{Id, InterfaceError, SettingEditor, SettingName};
 
-use crate::{Rule, Trial};
+use crate::{Rule, RuleTests, Trial, starter_tests};
 
 const OWN_RULES: &str = "own_rule";
+/// Apart from the rules, because the detector reads those again and again, and never needs the tests.
+const OWN_TESTS: &str = "own_rule_tests";
 const SWITCHES: &str = "rule_switch";
 /// Each match is a signal. A rule with more would hide other signals from people and from the search for slow attacks.
-const MAX_MATCHES_A_DAY: usize = 100;
+pub const MAX_MATCHES_A_DAY: usize = 100;
+
+/// The history has the old and the new tests in one record.
+const MAX_TESTS_BYTES: usize = 100_000;
 
 /// The rules that come with a new installation, and those that people added.
 #[derive(Clone)]
@@ -25,6 +30,12 @@ struct OwnRule {
     rule: Rule,
     /// What the person entered.
     sigma: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct OwnTests {
+    rule_id: Id,
+    tests: RuleTests,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,6 +83,8 @@ pub enum RuleError {
          a condition that leaves out what is normal"
     )]
     TooManyMatches(usize),
+    #[error("the tests have {0} bytes. {MAX_TESTS_BYTES} are allowed")]
+    TestsTooLarge(usize),
     #[error("there is no such rule")]
     Unknown,
     #[error(transparent)]
@@ -133,11 +146,26 @@ impl RuleBook {
         Ok(())
     }
 
-    /// Adds the rule, or changes the one with the same ID.
-    pub async fn save(&self, editor: &SettingEditor<'_>, trial: Trial) -> Result<Rule, RuleError> {
+    /// The tests of all rules that have some.
+    pub async fn tests(&self) -> Result<HashMap<Id, RuleTests>, InterfaceError> {
+        let own: Vec<OwnTests> = all_records(&*self.kv, OWN_TESTS).await?;
+        let mut tests = starter_tests();
+        tests.extend(own.into_iter().map(|own| (own.rule_id, own.tests)));
+        Ok(tests)
+    }
+
+    /// Adds the rule, or changes the one with the same ID. Whoever calls this has run the tests.
+    pub async fn save(
+        &self,
+        editor: &SettingEditor<'_>,
+        trial: Trial,
+        tests: RuleTests,
+    ) -> Result<Rule, RuleError> {
         if trial.matches > MAX_MATCHES_A_DAY {
             return Err(RuleError::TooManyMatches(trial.matches));
         }
+        // First the tests. If the rule then cannot be saved, the old one still works, and the person tries again.
+        self.save_tests(editor, &trial.rule.rule_id, tests).await?;
         let key = key(OWN_RULES, &trial.rule.rule_id);
         let replace = |known: Option<OwnRule>| {
             Ok(OwnRule {
@@ -152,6 +180,34 @@ impl RuleBook {
             .change(SettingName::DetectionRule, &key, replace)
             .await?;
         Ok(own.rule)
+    }
+
+    async fn save_tests(
+        &self,
+        editor: &SettingEditor<'_>,
+        rule_id: &Id,
+        tests: RuleTests,
+    ) -> Result<(), RuleError> {
+        let key = key(OWN_TESTS, rule_id);
+        let own = OwnTests {
+            rule_id: rule_id.clone(),
+            tests,
+        };
+        let size = serde_json::to_vec(&own)
+            .expect("tests are valid JSON")
+            .len();
+        if size > MAX_TESTS_BYTES {
+            return Err(RuleError::TestsTooLarge(size));
+        }
+        let known: Option<OwnTests> = find_record(&*self.kv, &key).await?;
+        let is_news = match &known {
+            None => !own.tests.is_empty(),
+            Some(known) => *known != own,
+        };
+        if is_news {
+            editor.save(SettingName::DetectionRule, &key, &own).await?;
+        }
+        Ok(())
     }
 }
 

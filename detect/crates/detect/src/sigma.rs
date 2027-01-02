@@ -4,6 +4,7 @@
 mod correlation;
 mod expression;
 mod log_source;
+mod rule_fields;
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -20,6 +21,9 @@ use crate::pattern::Pattern;
 use correlation::{Counting, read_counting};
 use expression::Expression;
 use log_source::{LogSource, LogSourceName};
+
+pub use log_source::{logsource_for_sigma, names_for_sigma};
+pub use rule_fields::{RuleField, fields_in, named_fields};
 
 const MAX_BYTES: usize = 64_000;
 /// Of a rule that counts nothing. Each event that matches is a signal of its own, so the window only has to be the
@@ -82,9 +86,10 @@ fn read_rule(correlation: Option<Value>, search: Value) -> Result<Rule> {
     let outermost = correlation.as_ref().unwrap_or(&search);
     let Heading { title, id, level } = read(outermost.clone())?;
     let search: Search = read(search)?;
-    let source = LogSource::named(&search.logsource)?;
+    let (source, only) = LogSource::named(&search.logsource)?;
     let severity = level.ok_or(NotImported::NoLevel)?;
-    let completes = read_detection(search.detection.clone(), &source)?;
+    let detection = read_detection(search.detection.clone(), &source)?;
+    let completes = all_of(only.into_iter().chain([detection]).collect())?;
     let counting = correlation
         .map(|document| read_counting(document, &search, completes.clone(), &source))
         .transpose()?;
@@ -151,7 +156,14 @@ fn read_search(search: &Value, source: &LogSource) -> Result<Condition> {
             let choices = choices.iter().map(|choice| read_search(choice, source));
             any_of(choices.collect::<Result<_>>()?)
         }
-        _ => Err(not_supported("words that can stand anywhere in a log")),
+        Value::Array(words) => {
+            let tests = words.iter().map(|word| {
+                let like = to_pattern(word, Place::Anywhere)?;
+                source.condition_on_text(&Test::Like { like })
+            });
+            any_of(tests.collect::<Result<_>>()?)
+        }
+        _ => Err(not_supported("a search that is no list and has no fields")),
     }
 }
 
@@ -198,7 +210,7 @@ fn read_field(key: &str, value: &Value, source: &LogSource) -> Result<Condition>
         Value::Null => has_value(field, false, source),
         value => {
             let like = to_pattern(value, place)?;
-            any_place(field, &Test::Like { like }, source)
+            source.condition(field, &Test::Like { like })
         }
     });
     let tests = tests.collect::<Result<_>>()?;
@@ -224,18 +236,8 @@ fn to_pattern(value: &Value, place: Place) -> Result<Pattern> {
     })
 }
 
-/// A parser can put one field of a log into different places, depending on the kind of event.
-fn any_place(field: &str, test: &Test, source: &LogSource) -> Result<Condition> {
-    let places = source.places_of(field)?.into_iter();
-    any_of(
-        places
-            .map(|place| Condition::field(place, test.clone()))
-            .collect(),
-    )
-}
-
 fn has_value(field: &str, exists: bool, source: &LogSource) -> Result<Condition> {
-    let somewhere = any_place(field, &Test::Exists { exists: true }, source)?;
+    let somewhere = source.condition(field, &Test::Exists { exists: true })?;
     Ok(match exists {
         true => somewhere,
         false => Condition::Not(Box::new(somewhere)),

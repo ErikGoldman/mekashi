@@ -22,7 +22,8 @@ pub fn has_something_at(ocsf: &Value, unmapped: &Map<String, Value>, field: &Fie
     !everything_at(ocsf, unmapped, field).is_empty()
 }
 
-fn everything_at<'a>(
+/// Like [`values_at`], and also what has fields of its own, such as each item of a list of objects.
+pub fn everything_at<'a>(
     ocsf: &'a Value,
     unmapped: &'a Map<String, Value>,
     field: &FieldPath,

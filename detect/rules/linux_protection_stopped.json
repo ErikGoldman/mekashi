@@ -1,0 +1,51 @@
+{
+  "rule_id": "linux_protection_stopped",
+  "rule_version": 1,
+  "title": "Someone stopped a log or a protection of a Linux machine",
+  "source_id": "syslog",
+  "severity": "medium",
+  "mandatory_alert": false,
+  "window_seconds": 60,
+  "match": {
+    "all": [
+      { "fields": { "unmapped.app_name": "sudo", "status_id": 1 } },
+      {
+        "any": [
+          { "fields": { "process.cmd_line": { "like": "*/setenforce 0" } } },
+          { "fields": { "process.cmd_line": { "like": "*/ufw disable" } } },
+          { "fields": { "process.cmd_line": { "like": "*/auditctl -e*0" } } },
+          {
+            "all": [
+              {
+                "any": [
+                  { "fields": { "process.cmd_line": { "like": "*/systemctl *" } } },
+                  { "fields": { "process.cmd_line": { "like": "*/service *" } } }
+                ]
+              },
+              {
+                "any": [
+                  { "fields": { "process.cmd_line": { "like": "* stop*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* disable*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* mask*" } } }
+                ]
+              },
+              {
+                "any": [
+                  { "fields": { "process.cmd_line": { "like": "* auditd*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* rsyslog*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* syslog-ng*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* firewalld*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* ufw*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* nftables*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* iptables*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* apparmor*" } } },
+                  { "fields": { "process.cmd_line": { "like": "* fail2ban*" } } }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -36,6 +36,8 @@
 - **The registry holds the prices.** They are not read from the provider, so a person must keep them right.
 - **The most tokens are guessed from the bytes of the question**, plus 5,000. That is more than any question needs, so a call
   can be refused as too expensive that would have been cheap enough.
+- **A question can let the provider read the web**, within limits for searches, pages and the length of a page. The provider sends the text of each page with the
+  answer. The most tokens are then the whole question again for each step, so the limit of such a question is far above what it usually costs.
 - **Saving an assignment asks each model a small test question**, which costs a little with a real model.
 - **A new model may not receive log content** until a person allows it. Without that it gets no task that sees logs.
 - **Anthropic may not choose another model for us.** Its API can answer with another model when the asked one refuses. We leave that

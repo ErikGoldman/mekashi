@@ -14,14 +14,18 @@ use ingest::{Endpoint, SweepPreview, SweepReport};
 use local_adapters::{
     LocalBlobStore, LocalDatabase, LocalKv, LocalQueue, LocalSecrets, QueueSettings, tables_in,
 };
+use log_guide::LogGuide;
 use model_gateway::{ModelProvider, RegisteredModels};
 use parsers::{ParserPromoter, Sandbox};
 use pipeline::{
-    Job, Jobs, PROGRAM_TIME_LIMIT, Programs, Queues, STORAGE_TIME_LIMIT, Seams, Stage,
-    WEBHOOK_TIME_LIMIT, add_source, iceberg_tables, install_starter_settings, unless_there,
+    Job, Jobs, PROGRAM_TIME_LIMIT, PipelineTester, Programs, Queues, STORAGE_TIME_LIMIT, Seams,
+    Stage, TEST_INTERVAL, WEBHOOK_TIME_LIMIT, add_source, iceberg_tables, install_starter_settings,
+    install_test_source, new_credential, unless_there,
 };
+use rule_writer::RuleWriter;
 use siem_contracts::SystemClock;
-use siem_contracts::interfaces::{Handler, Kv, Queue};
+use siem_contracts::interfaces::{Handler, Kv, Queue, Secrets};
+use siem_contracts::test_log::TEST_CREDENTIAL;
 use siem_contracts::{
     ErrorKind, InterfaceError, Microusd, RawTtlSetting, Result, SettingEditor, SettingName,
     SourceId, SourceScope, TraceId, kv_keys,
@@ -74,6 +78,8 @@ pub struct LocalPipeline {
     pub parser_promoter: ParserPromoter,
     pub rule_book: RuleBook,
     pub rule_trials: RuleTrials,
+    pub rule_writer: RuleWriter,
+    pub log_guide: LogGuide,
     pub sign_in: Arc<SignIn>,
     /// For a person who assigns a model. Each stage has its own.
     pub models: RegisteredModels,
@@ -93,7 +99,7 @@ pub struct LocalPipeline {
 }
 
 /// Changes when a new version cannot read older data. There is no migration for local data.
-const DATA_FORMAT: &str = "13";
+const DATA_FORMAT: &str = "14";
 
 /// Without this, a stage would fail on an old message or table and drop what it cannot read.
 fn check_data_format(data: &Path) -> Result<()> {
@@ -138,6 +144,7 @@ impl LocalPipeline {
         });
         install_local_settings(&*kv).await?;
         install_pretend_models(&editor(&*kv, OWN_NAME), &secrets).await?;
+        install_test_source(&*kv, &test_credential(&secrets).await?).await?;
         for queue in queues.all() {
             queue.release_leases().await?;
         }
@@ -213,6 +220,8 @@ impl LocalPipeline {
             spending_limit: seams.spending_limit(),
             rule_book: seams.rule_book(),
             rule_trials: seams.rule_trials(),
+            rule_writer: seams.rule_writer(),
+            log_guide: seams.log_guide(),
             alert_sender: seams.alert_sender(),
             parser_promoter: seams.parser_promoter(),
             models: seams.models(),
@@ -237,6 +246,27 @@ impl LocalPipeline {
     /// Shows alerts on the page at this address, unless a person has disabled that.
     pub async fn show_alerts_at(&self, page: SocketAddr) -> std::result::Result<(), ChannelError> {
         install_own_channel(&editor(&*self.kv, OWN_NAME), &self.secrets, page).await
+    }
+
+    /// Also while a person pauses the pipeline. Senders can send then too, and their logs wait.
+    pub async fn keep_testing(self: Arc<Self>, address: SocketAddr) {
+        let tester = self.tester(address);
+        loop {
+            if let Err(error) = tester.test().await {
+                tracing::error!(%error, "the pipeline was not tested");
+            }
+            tokio::time::sleep(TEST_INTERVAL).await;
+        }
+    }
+
+    pub fn tester(&self, address: SocketAddr) -> PipelineTester {
+        PipelineTester {
+            kv: self.kv.clone(),
+            clock: Arc::new(SystemClock),
+            webhooks: Arc::new(HttpWebhooks::new(WEBHOOK_TIME_LIMIT)),
+            secrets: self.secrets.clone(),
+            address: format!("http://{address}"),
+        }
     }
 
     pub async fn keep_running(self: Arc<Self>, stage: Stage) {
@@ -415,6 +445,18 @@ pub async fn install_local_settings(kv: &dyn Kv) -> Result<()> {
         unless_there(add_source(kv, source_id, name, LOCAL_CREDENTIAL).await)?;
     }
     install_starter_settings(kv).await
+}
+
+/// The one that is there already, or a new one.
+async fn test_credential(secrets: &LocalSecrets) -> Result<String> {
+    match secrets.get(TEST_CREDENTIAL).await {
+        Err(error) if error.kind == ErrorKind::NotFound => {
+            let credential = new_credential();
+            secrets.put(TEST_CREDENTIAL, &credential).await?;
+            Ok(credential)
+        }
+        found => found,
+    }
 }
 
 fn editor<'a>(kv: &'a dyn Kv, user: &str) -> SettingEditor<'a> {

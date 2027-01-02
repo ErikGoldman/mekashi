@@ -23,10 +23,12 @@ impl ModelProvider for ObedientModel {
     async fn ask(&self, _: &RegisteredModel, _: &str, question: &Question) -> ProviderAnswer {
         self.heard.lock().unwrap().push(question.clone());
         ProviderAnswer::Output {
+            pages: Vec::new(),
             output: self.answer(question),
             usage: Usage {
                 input_tokens: 0,
                 output_tokens: 0,
+                searches: 0,
             },
         }
     }

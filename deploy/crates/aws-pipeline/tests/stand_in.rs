@@ -7,13 +7,13 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
 use aws_adapters::testing::{
     StandIn, config, create_bucket, create_database, create_queue, create_table, environment,
 };
-use aws_pipeline::{AwsPipeline, AwsSettings, Places, Stopping, new_source};
+use aws_pipeline::{AwsPipeline, AwsSettings, Places, SecretPlace, Stopping, new_source};
 use aws_sdk_sqs::types::QueueAttributeName;
 use budget::save_spending_limit;
 use decision_programs::built_programs;
@@ -22,6 +22,7 @@ use pipeline::{Job, Queues, Seams};
 use serde_json::{Value, json};
 use siem_contracts::interfaces::KvKey;
 use siem_contracts::query::run_to_end;
+use siem_contracts::test_log::TEST_CREDENTIAL;
 use siem_contracts::testing::{accept_old_logs, test_editor};
 use siem_contracts::{ExpectedSender, QueryRequest, SourceId, kv_keys};
 use tempfile::TempDir;
@@ -52,7 +53,10 @@ impl RunningProgram {
     fn pipeline(url: &str, settings: &AwsSettings) -> Self {
         let price = settings.microusd_per_million_counts.to_string();
         let others = [
-            ("SIEM_SECRET_PREFIX", settings.secret_prefix.as_ref()),
+            (
+                "SIEM_SECRET_PREFIX",
+                settings.secrets.secret_prefix.as_ref(),
+            ),
             ("SIEM_STORAGE_WORKER", settings.storage_worker.as_os_str()),
             ("SIEM_PROGRAMS", settings.programs.as_os_str()),
             ("SIEM_COUNTS_TABLE", settings.counts_table.as_ref()),
@@ -77,7 +81,37 @@ impl RunningProgram {
     }
 }
 
+/// The program that sends the test logs.
+struct Watching {
+    _program: RunningProgram,
+    output: BufReader<ChildStdout>,
+}
+
+impl Watching {
+    fn next_report(&mut self) -> Value {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
 impl RunningProgram {
+    fn watch(url: &str, settings: &AwsSettings, address: &str) -> Watching {
+        let others = [
+            (
+                "SIEM_SECRET_PREFIX",
+                settings.secrets.secret_prefix.as_ref(),
+            ),
+            ("SIEM_ADDRESS", address.as_ref()),
+        ];
+        let mut program = Self::start(url, "watch", &settings.places, &others);
+        let output = program.0.stdout.take().unwrap();
+        Watching {
+            _program: program,
+            output: BufReader::new(output),
+        }
+    }
+
     fn stop_as_aws_does(mut self) {
         let process = self.0.id().to_string();
         let asked = Command::new("kill").args(["-TERM", &process]).status();
@@ -141,7 +175,9 @@ fn settings(storage_worker: PathBuf) -> AwsSettings {
             table: NAME.to_owned(),
             queue_prefix: QUEUE_PREFIX.to_owned(),
         },
-        secret_prefix: "siem/".to_owned(),
+        secrets: SecretPlace {
+            secret_prefix: "siem/".to_owned(),
+        },
         storage_worker,
         programs: built_programs(),
         counts_table: COUNTS_TABLE.to_owned(),
@@ -149,14 +185,16 @@ fn settings(storage_worker: PathBuf) -> AwsSettings {
     }
 }
 
-async fn expect_a_silent_machine(seams: &Seams, source_id: &SourceId, host: &str) {
+/// Of a source without any logs. Otherwise the check could wait until all logs on their way have arrived.
+async fn expect_a_silent_machine(seams: &Seams, host: &str) {
+    let source_id: SourceId = "quiet".parse().unwrap();
     let sender: ExpectedSender = serde_json::from_value(json!({
         "schema_version": 1, "source_id": source_id,
         "entity": { "type": "hostname", "value": host }, "is_retired": false,
         "silent_after_minutes": 10, "expected_since": "2026-01-01T00:00:00.000Z",
     }))
     .unwrap();
-    let key = kv_keys::expected_sender(source_id, sender.entity.as_ref());
+    let key = kv_keys::expected_sender(&source_id, sender.entity.as_ref());
     let value = serde_json::to_string(&sender).unwrap();
     seams.kv.put_if_absent(&key, &value, None).await.unwrap();
 }
@@ -205,12 +243,15 @@ async fn logs_and_silence_become_signals() {
         .unwrap();
     let source_id: SourceId = "cloudtrail".parse().unwrap();
     let name = "Test".parse().unwrap();
-    let credential = new_source(&settings.places, &config, source_id.clone(), name)
-        .await
-        .unwrap();
+    let secrets = settings.secrets.open(&config);
+    let test_secret = secrets.client.create_secret();
+    let test_secret = test_secret.name(format!("siem/{TEST_CREDENTIAL}"));
+    test_secret.send().await.unwrap();
+    let credential = new_source(&settings.places, &secrets, &config, source_id.clone(), name);
+    let credential = credential.await.unwrap();
     accept_old_logs(&*ours.seams.kv).await;
     ours.seams.parser_promoter().apply_settings().await.unwrap();
-    expect_a_silent_machine(&ours.seams, &source_id, "gone").await;
+    expect_a_silent_machine(&ours.seams, "gone").await;
     let pipeline = RunningProgram::pipeline(&stand_in.url, &settings);
     let (_endpoint, address) = RunningProgram::endpoint(&stand_in.url, &settings.places);
     assert!(ureq::get(format!("{address}/healthz")).call().is_ok());
@@ -223,6 +264,7 @@ async fn logs_and_silence_become_signals() {
     for log in &logs {
         assert_eq!(send(&address, &credential, log), 202);
     }
+    let mut watch = RunningProgram::watch(&stand_in.url, &settings, &address);
 
     let signals = "SELECT DISTINCT rule_id FROM signals ORDER BY rule_id";
     let expected = [
@@ -239,7 +281,16 @@ async fn logs_and_silence_become_signals() {
     let arrived = tokio::time::timeout(TIME_LIMIT, arrive).await;
     let events = rows(&ours.seams, "SELECT count(*) FROM events_current").await;
     let failures = rows(&ours.seams, "SELECT error FROM parse_failures").await;
-    assert!(arrived.is_ok(), "{events:?} events, failures: {failures:?}");
+    let found = rows(&ours.seams, signals).await;
+    assert!(
+        arrived.is_ok(),
+        "{found:?}, {events:?} events, failures: {failures:?}"
+    );
+
+    let first = json!({ "is_entrance_open": true });
+    assert_eq!(watch.next_report(), first);
+    let delay = watch.next_report()["delay_seconds"].as_u64();
+    assert!(delay.is_some_and(|seconds| seconds < 60), "{delay:?}");
 
     for log in logs.iter().cycle().take(10) {
         assert_eq!(send(&address, &credential, log), 202);
@@ -252,7 +303,7 @@ async fn logs_and_silence_become_signals() {
     assert_eq!(messages_in_work(&sqs).await, BTreeMap::new());
 
     // Once the limit for a day is spent, the check that a schedule starts does nothing.
-    expect_a_silent_machine(&ours.seams, &source_id, "gone_too").await;
+    expect_a_silent_machine(&ours.seams, "gone_too").await;
     spend_something(&ours.seams).await;
     for (enabled, noticed) in [(true, 1), (false, 2)] {
         set_limit(&ours.seams, enabled).await;
